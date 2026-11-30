@@ -10,7 +10,8 @@ fi
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 version=$(<"$root/VERSION")
 # Debian sorts a prerelease before its corresponding final version.
-version=${version/-/\~}
+deb_version=${version/-/\~}
+dpkg --validate-version "$deb_version"
 arch=$(dpkg --print-architecture)
 mkdir -p -- "$1"
 output=$(cd -- "$1" && pwd)
@@ -25,7 +26,7 @@ meson install -C "$work/build" --no-rebuild --destdir "$stage"
 mkdir -p -- "$stage/DEBIAN"
 cat > "$stage/DEBIAN/control" <<EOF
 Package: valareborn
-Version: $version
+Version: $deb_version
 Architecture: $arch
 Maintainer: ValaReborn <71882794+guyyannvectol@users.noreply.github.com>
 Section: devel
@@ -35,4 +36,9 @@ Description: ValaReborn SSR application starter and development library
  Generates, builds and runs a Vala web application with server-side rendering.
  Includes the static library, Vala bindings, header and pkg-config metadata.
 EOF
-dpkg-deb --root-owner-group --build "$stage" "$output/valareborn_${version}_${arch}.deb"
+
+# Use the upstream version in the filename because GitHub rewrites tildes.
+package="valareborn_${version}_${arch}.deb"
+dpkg-deb --root-owner-group --build "$stage" "$work/$package"
+(cd -- "$work" && sha256sum -- "$package" > "$package.sha256")
+mv -- "$work/$package" "$work/$package.sha256" "$output/"

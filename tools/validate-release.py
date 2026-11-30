@@ -128,8 +128,16 @@ def validate_deb(package, work):
                    if "=" in line)
     if release.get("ID") != "debian" or release.get("VERSION_ID", "").strip('"') != "13":
         raise RuntimeError("utilisez une instance Debian 13 propre")
+    if output("dpkg", "--print-architecture") != "amd64":
+        raise RuntimeError("utilisez une instance Debian 13 amd64")
     if shutil.which("valareborn") or shutil.which("valac"):
         raise RuntimeError("ValaReborn et la chaîne Vala doivent être absents avant le test")
+
+    deb_version = output("dpkg-deb", "--field", package, "Version")
+    version = deb_version.replace("~", "-", 1)
+    assert output("dpkg-deb", "--field", package, "Package") == "valareborn"
+    assert output("dpkg-deb", "--field", package, "Architecture") == "amd64"
+    assert package.name == f"valareborn_{version}_amd64.deb", package.name
 
     apt_env = {**ENV, "DEBIAN_FRONTEND": "noninteractive"}
     run("apt-get", "update", env=apt_env)
@@ -138,7 +146,9 @@ def validate_deb(package, work):
         assert not shutil.which(tool), f"Outil inattendu : {tool}"
     assert not list(Path("/usr/lib").glob("wasm32-wasi*/libc.a")), "Un sysroot WASI est installé"
 
-    run("valareborn", "--version")
+    reported = output("valareborn", "--version")
+    assert reported == f"valareborn {version}", reported
+    print(reported, flush=True)
     run("valareborn", "new", "mon-app", cwd=work)
     app = work / "mon-app"
     sys.path.insert(0, str(ROOT / "tests"))

@@ -1,15 +1,17 @@
-name: Validation de la candidate
+name: Validation et publication de la candidate
 
 on:
   pull_request:
     branches: [main]
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+']
 
 permissions:
   contents: read
 
 jobs:
   validate:
-    name: Validation et archive source
+    name: Validation complète (Compose/Nginx inclus) et archive source
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -18,6 +20,10 @@ jobs:
         with:
           fetch-depth: 0 # Le validateur reconstruit la référence de migration v4.
           persist-credentials: false
+
+      - name: Vérifier la version du tag
+        if: github.ref_type == 'tag'
+        run: test "$GITHUB_REF_NAME" = "v$(cat VERSION)"
 
       - name: Installer les dépendances
         run: |
@@ -62,13 +68,18 @@ jobs:
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/src:ro" \
             -v "$RUNNER_TEMP/valareborn-deb:/out" \
-            debian:trixie-slim bash -euc '
+            --platform linux/amd64 debian:trixie-slim bash -euc '
               apt-get update
               apt-get install -y --no-install-recommends \
                 build-essential valac meson ninja-build pkg-config \
                 libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
               bash /src/tools/package-deb.sh /out
             '
+          version=$(cat VERSION)
+          package="valareborn_${version}_amd64.deb"
+          cd "$RUNNER_TEMP/valareborn-deb"
+          test "$(dpkg-deb --field "$package" Version)" = "${version/-/\~}"
+          sha256sum --check --strict -- "$package.sha256"
 
       - name: Installer et tester sans accès aux sources
         run: |
@@ -79,15 +90,56 @@ jobs:
           docker run --rm \
             -v "$test_dir:/validation:ro" \
             -v "$RUNNER_TEMP/valareborn-deb:/packages:ro" \
-            debian:trixie-slim bash -euc '
+            --platform linux/amd64 debian:trixie-slim bash -euc '
               apt-get update
               apt-get install -y --no-install-recommends python3
               python3 /validation/tools/validate-release.py --deb /packages/*.deb
             '
 
-      - name: Conserver le paquet testé comme artefact CI
+      - name: Mettre le paquet testé et sa somme à disposition
         uses: actions/upload-artifact@v7
         with:
           name: valareborn-debian-13-amd64
-          path: ${{ runner.temp }}/valareborn-deb/*.deb
+          path: |
+            ${{ runner.temp }}/valareborn-deb/*.deb
+            ${{ runner.temp }}/valareborn-deb/*.deb.sha256
           if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publier la préversion GitHub
+    if: github.ref_type == 'tag'
+    needs: [validate, debian]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: valareborn-source
+          path: ${{ runner.temp }}/valareborn-assets
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: valareborn-debian-13-amd64
+          path: ${{ runner.temp }}/valareborn-assets
+
+      - name: Vérifier et publier les fichiers testés
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat VERSION)
+          archive="valareborn-$version.tar.gz"
+          package="valareborn_${version}_amd64.deb"
+          cd "$RUNNER_TEMP/valareborn-assets"
+          sha256sum --check --strict -- "$archive.sha256" "$package.sha256"
+          gh release create "$GITHUB_REF_NAME" \
+            "$archive" "$archive.sha256" "$package" "$package.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "ValaReborn $version" --notes-file "$GITHUB_WORKSPACE/RELEASE-NOTES.md" \
+            --prerelease --latest=false
