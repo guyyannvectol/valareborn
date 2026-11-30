@@ -1,4 +1,4 @@
-project('valareborn', ['vala', 'c'], version: '0.1.0', meson_version: '>=1.2.0')
+project('valareborn', ['vala', 'c'], version: files('VERSION'), meson_version: '>=1.2.0')
 
 gio = dependency('gio-2.0', version: '>=2.70')
 soup = dependency('libsoup-3.0')
@@ -79,7 +79,13 @@ if build_demo
 endif
 
 if not meson.is_subproject()
-  install_data('tools/valareborn', install_dir: get_option('bindir'), install_mode: 'rwxr-xr-x')
+  configure_file(
+    input: 'tools/valareborn',
+    output: 'valareborn',
+    configuration: {'VR_VERSION': meson.project_version()},
+    install_dir: get_option('bindir'),
+    install_mode: 'rwxr-xr-x',
+  )
 endif
 
 if get_option('site')

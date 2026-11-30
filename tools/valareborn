@@ -6,6 +6,9 @@ from pathlib import Path
 import tempfile
 
 
+VERSION = "@VR_VERSION@"
+
+
 STARTER = {
     "meson.build": """\
 project('vr-app', ['vala', 'c'], version: '0.1.0', meson_version: '>=1.2.0')
@@ -89,18 +92,18 @@ valide un formulaire HTML. Le serveur écoute uniquement en boucle locale.
 Sous Debian 13 :
 
 ```sh
-sudo apt install build-essential valac meson ninja-build pkg-config git \\
+sudo apt install build-essential valac meson ninja-build pkg-config \\
   libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
 ```
 
-Meson attend les sources de ValaReborn dans `subprojects/valareborn`. La
-génération ne fournit ni ne télécharge ce checkout. Pour essayer depuis un
-checkout local contenant `valareborn new`, exécutez depuis ce dossier :
+Meson attend les sources de ValaReborn dans `subprojects/valareborn`. Le
+générateur ne les télécharge pas. Pour utiliser l’archive source de la même
+version que `valareborn --version`, placez son dossier extrait à cet emplacement :
 
 ```sh
-VR_SOURCE=/chemin/absolu/vers/valareborn
+VR_SOURCE=/chemin/absolu/vers/valareborn-extrait
 mkdir -p subprojects
-ln -s "$VR_SOURCE" subprojects/valareborn
+cp -R "$VR_SOURCE" subprojects/valareborn
 meson setup build --wrap-mode=nodownload
 meson compile -C build
 ./build/vr-app
@@ -109,8 +112,10 @@ meson compile -C build
 Ouvrez <http://127.0.0.1:8080/>. Pour changer de port :
 `PORT=9000 ./build/vr-app`.
 
-Pour versionner la dépendance avec l’application, utilisez un sous-module Git
-à la place du lien local. Choisissez une URL accessible aux collaborateurs
+En développement, vous pouvez remplacer la copie par un lien symbolique vers
+un checkout local. Pour versionner cette dépendance, vous pouvez utiliser un
+sous-module Git à la place. Commencez avec un emplacement libre pour
+`subprojects/valareborn`. Choisissez une URL accessible aux collaborateurs
 (`VR_GIT_URL`) et le SHA d’un commit du framework qui contient le générateur
 (`VR_COMMIT`). Si vous avez déjà créé le lien symbolique d’essai, retirez-le
 avec `unlink subprojects/valareborn` avant d’ajouter le sous-module :
@@ -148,6 +153,10 @@ def create_project(destination):
 
 def main():
     parser = argparse.ArgumentParser(prog="valareborn")
+    version = VERSION
+    if version.startswith("@"):  # Direct execution from the source tree.
+        version = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version}")
     commands = parser.add_subparsers(dest="command", required=True)
     new = commands.add_parser("new", help="générer une application SSR")
     new.add_argument("dossier", type=Path)

@@ -5,6 +5,74 @@ navigation côté navigateur, routeur HTTP, formulaires serveur, export statique
 et groupes WebSocket. La démonstration n’a pas de JavaScript applicatif ; le
 framework embarque le pont JavaScript pour le DOM, WebAssembly et les WebSockets.
 
+## Installer depuis l’archive source
+
+ValaReborn fournit une CLI Python qui génère un projet serveur. Le projet
+compile le framework comme sous-projet Meson. Sur Debian 13, installer :
+
+```sh
+sudo apt install build-essential valac meson ninja-build pkg-config python3 curl \
+  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
+```
+
+Avec `valareborn-0.1.0-rc.1.tar.gz` et son fichier `.sha256` dans le dossier
+courant (voir les [notes de version](RELEASE-NOTES.md)) :
+
+```sh
+archive=valareborn-0.1.0-rc.1.tar.gz
+sha256sum -c "$archive.sha256"
+work=$(mktemp -d)
+tar -xzf "$archive" -C "$work"
+cd "$work"
+VR_SOURCE="$PWD/${archive%.tar.gz}"
+prefix="$PWD/prefix"
+meson setup build-server "$VR_SOURCE" --wrap-mode=nodownload \
+  --prefix "$prefix" --bindir bin -Ddemo=disabled -Dtests=disabled
+meson compile -C build-server
+meson install -C build-server
+"$prefix/bin/valareborn" --version  # valareborn 0.1.0-rc.1
+"$prefix/bin/valareborn" new mon-app
+cd mon-app
+mkdir -p subprojects
+cp -R "$VR_SOURCE" subprojects/valareborn
+meson setup build --wrap-mode=nodownload
+meson compile -C build
+./build/vr-app
+```
+
+Dans un second terminal, vérifier l’accueil SSR et le formulaire :
+
+```sh
+curl -fsS http://127.0.0.1:8080/
+curl -fsS http://127.0.0.1:8080/formulaire/
+curl -fsS --data-urlencode 'nom=Camille' http://127.0.0.1:8080/formulaire/
+```
+
+Ce parcours n’utilise ni Git, ni Clang, ni `wasm-ld`, ni sysroot WASI.
+Meson installe la CLI dans le préfixe choisi ; la bibliothèque est compilée
+à partir des sources fournies à l’application. Le [checkout de développement](#créer-une-application-serveur-depuis-un-checkout)
+et le [déploiement Compose de la démo](#docker-compose-et-nginx) sont des
+parcours distincts.
+
+## Préparer et vérifier l’archive
+
+Depuis le checkout du commit à distribuer, avec Bash, Git, gzip et
+`sha256sum` :
+
+```sh
+bash tools/package-release.sh dist
+(cd dist && sha256sum -c valareborn-0.1.0-rc.1.tar.gz.sha256)
+python3 tools/validate-release.py --archive dist/valareborn-0.1.0-rc.1.tar.gz
+```
+
+L’empaquetage utilise uniquement les fichiers suivis de `HEAD`, avec les
+horodatages du commit et un en-tête gzip sans nom ni date. À commit et
+outillage identiques, les deux fichiers sont reproductibles. Les builds,
+caches et fichiers locaux non suivis restent hors de l’archive.
+`--archive` extrait, compile, installe et vérifie le projet généré par HTTP
+(accueil SSR, formulaire valide et erreurs). Ce mode se limite à l’artefact
+et peut être lancé avec le script livré dans l’archive.
+
 ## Valider une version depuis un checkout propre
 
 Depuis la racine du dépôt, sous Linux avec un compte non root :
@@ -15,7 +83,8 @@ python3 tools/validate-release.py
 
 La commande valide les fichiers suivis de `HEAD`, sans réutiliser `build/`,
 `node_modules`, `.env` ou les bases locales. Commitez les modifications à
-valider avant de la lancer. L’historique Git doit contenir `67852a1`,
+valider avant de la lancer. Contrairement au mode `--archive`, cette suite
+utilise l’historique Git. Il doit contenir `67852a1`,
 la version de référence de la migration v4 (prévoir un clone non superficiel
 en CI). Les builds, bases et exports de test sont temporaires.
 
@@ -57,7 +126,7 @@ pas utiliser cette option pour valider une version à distribuer.
 framework avec SQLite et PostgreSQL, Redis, Chromium et site réussis.
 Compose/Nginx ignoré faute de moteur de conteneurs disponible.
 
-## Créer une application serveur indépendante
+## Créer une application serveur depuis un checkout
 
 Sous Debian 13, installer les outils natifs et les bibliothèques du framework :
 
@@ -685,6 +754,10 @@ Le salon de démo est public et éphémère. Le protocole Redis est utilisé sur
 un réseau privé ; `RedisClient` expose aussi un cache UTF‑8 avec expiration.
 
 ## Docker Compose et Nginx
+
+Cette pile déploie la démonstration fournie par les sources à partir de
+`compose.yaml` et du `Dockerfile`. Elle ne sert pas à installer la CLI ni
+à lancer le projet généré ci-dessus.
 
 Créer un fichier `.env` avec `POSTGRES_PASSWORD`, puis démarrer les services :
 
