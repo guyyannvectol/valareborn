@@ -1,16 +1,17 @@
 namespace ValaReborn {
     public delegate Mount PageFactory ();
+    public delegate string DocumentHead (string title);
 
     [CCode (cheader_filename = "valareborn-runtime.h", cname = "valareborn_runtime_get_resource")]
     private extern unowned Resource runtime_resource ();
 
-    internal class Route : Object {
+    internal class Page : Object {
         public string title;
         public RenderMode? mode;
         public bool exportable;
         public PageFactory factory;
 
-        public Route (string title, owned PageFactory factory, RenderMode? mode, bool exportable) {
+        public Page (string title, owned PageFactory factory, RenderMode? mode, bool exportable) {
             this.title = title;
             this.mode = mode;
             this.exportable = exportable;
@@ -23,7 +24,9 @@ namespace ValaReborn {
         private const string RUNTIME = "/_vr/runtime.js";
         private const string STYLE = "/_vr/style.css";
         private const string SOCKET = "/_vr/socket";
-        private HashTable<string, Route> routes = new HashTable<string, Route> (str_hash, str_equal);
+        private const uint MAX_EVENT_PAYLOAD = 4096;
+        private HashTable<string, Page> pages = new HashTable<string, Page> (str_hash, str_equal);
+        private HttpRouter router = new HttpRouter ();
         private HashTable<string, Asset> assets = new HashTable<string, Asset> (str_hash, str_equal);
         private HashTable<string, RenderedPage> pending =
             new HashTable<string, RenderedPage> (str_hash, str_equal);
@@ -31,15 +34,22 @@ namespace ValaReborn {
             new GenericSet<Soup.WebsocketConnection> (direct_hash, direct_equal);
         private Soup.Server server;
         private string? origin;
+        private DocumentHead? document_head;
 
         public RenderMode render_mode { get; set; default = RenderMode.STATIC; }
         public bool enhanced_navigation { get; set; default = true; }
         public bool pwa { get; set; }
         public string? development_revision { get; set; }
+        public bool document_main_landmark { get; set; default = true; }
+
+        /** Provide trusted additional head markup, for both served and exported pages. */
+        public void set_document_head (owned DocumentHead? head) {
+            document_head = (owned) head;
+        }
 
         public Application () {
             server = new Soup.Server ("server-header", "ValaReborn", null);
-            server.add_handler (null, handle_get);
+            server.add_handler (null, handle_request);
             server.add_early_handler (SOCKET, check_upgrade);
             server.add_websocket_handler (SOCKET, null, null, open_circuit);
             try {
@@ -55,11 +65,46 @@ namespace ValaReborn {
 
         public void add_page (string path, string title, owned PageFactory factory,
                               RenderMode? mode = null, bool exportable = false) {
-            routes.insert (path, new Route (title, (owned) factory, mode, exportable));
+            return_if_fail (!router.has_exact (path));
+            pages.insert (path, new Page (title, (owned) factory, mode, exportable));
+        }
+
+        public HttpRoute add_route (string pattern, string[] methods, owned HttpHandler handler) throws RouteError {
+            if (pattern == SOCKET || pages.contains (pattern) || assets.contains (pattern))
+                throw new RouteError.CONFLICT ("Chemin réservé ou déjà déclaré : " + pattern);
+            return router.add (pattern, methods, (owned) handler);
+        }
+
+        public HttpRoute add_page_route (string pattern, string title, owned RoutedPageFactory factory,
+                                         RenderMode? mode = null) throws RouteError {
+            return add_route (pattern, { "GET", "HEAD" }, page_handler (this, title, (owned) factory, mode));
+        }
+
+        private static HttpHandler page_handler (Application app, string title,
+                                                 owned RoutedPageFactory factory, RenderMode? mode) {
+            // The application's router owns this handler. Avoid retaining the application in turn.
+            unowned Application application = app;
+            return request => {
+                var root = factory (request);
+                if (root == null)
+                    not_found (request.message);
+                else
+                    application.serve_page (request.message, title, root, mode);
+            };
         }
 
         public void add_handler (string path, owned Soup.ServerCallback handler) {
             server.add_handler (path, (owned) handler);
+        }
+
+        /**
+         * Pause a request for one job. The worker must capture only detached, thread-safe inputs.
+         * The reply sets the response; this method manages pausing, resuming and overload.
+         */
+        public void run_database (Soup.ServerMessage message, DatabaseExecutor executor, Database database,
+                                  owned DatabaseWork work, owned DatabaseReply reply) {
+            return_if_fail (executor.context.is_owner ());
+            new DatabaseRequest (server, message, executor, (owned) reply).start (database, (owned) work);
         }
 
         public void add_channel (string path, ChannelGroup group) {
@@ -85,6 +130,7 @@ namespace ValaReborn {
             // Asset paths are also relative filenames when exporting.
             return_if_fail (Regex.match_simple ("^/[a-zA-Z0-9_/-]+(?:\\.[a-zA-Z0-9_.-]+)?\\z", path)
                 && !path.contains ("//") && !path.has_suffix ("/"));
+            return_if_fail (!router.has_exact (path));
             assets.insert (path, new Asset (bytes, content_type));
         }
 
@@ -98,14 +144,14 @@ namespace ValaReborn {
 
         public void export_static (string directory) throws Error {
             var files = new HashTable<string, Bytes> (str_hash, str_equal);
-            foreach (unowned string path in routes.get_keys ()) {
-                var route = routes.lookup (path);
+            foreach (unowned string path in pages.get_keys ()) {
+                var route = pages.lookup (path);
                 if (!route.exportable)
                     continue;
                 if (!Regex.match_simple ("^/(?:[a-zA-Z0-9_-]+/)*\\z", path))
                     throw new IOError.INVALID_ARGUMENT ("Les routes exportées doivent finir par / : " + path);
-                var page = render_route (route, true);
-                string html = document (route, page, null, true);
+                var page = render_page (route.factory (), route.mode, true);
+                string html = document (route.title, route.mode, page, null, true);
                 files.insert (path + "index.html", new Bytes (html.data));
             }
             foreach (unowned string path in assets.get_keys ()) {
@@ -127,17 +173,16 @@ namespace ValaReborn {
             message.set_status (status, null);
         }
 
-        private RenderedPage render_route (Route route, bool exporting) throws RenderError {
-            var root = route.factory ();
+        private RenderedPage render_page (Mount root, RenderMode? mode, bool exporting) throws RenderError {
             return new Renderer (assets, exporting, !exporting && development_revision != null)
-                .render (root, route.mode ?? render_mode);
+                .render (root, mode ?? render_mode);
         }
 
-        private string document (Route route, RenderedPage page, string? ticket, bool exporting) {
-            bool navigate = enhanced_navigation && !exporting && route.mode != RenderMode.STATIC;
+        private string document (string title, RenderMode? mode, RenderedPage page, string? ticket, bool exporting) {
+            bool navigate = enhanced_navigation && !exporting && mode != RenderMode.STATIC;
             var html = new StringBuilder ("<!doctype html><html lang=\"fr\"><head>");
             html.append ("<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
-            html.append_printf ("<title>%s</title>", Markup.escape_text (route.title));
+            html.append_printf ("<title>%s</title>", Markup.escape_text (title));
             string? revision = exporting || development_revision == null
                 ? null : Markup.escape_text (development_revision);
             if (assets.contains (STYLE))
@@ -150,51 +195,65 @@ namespace ValaReborn {
                 html.append_printf ("<script type=\"module\" src=\"%s?dev=%s\"></script>", RUNTIME, revision);
             } else if (ticket != null || page.has_browser_components || navigate || pwa)
                 html.append_printf ("<script type=\"module\" src=\"%s\"></script>", RUNTIME);
-            html.append ("</head><body><main id=\"vr-page\"");
+            if (document_head != null)
+                html.append (document_head (title));
+            var container = document_main_landmark ? "main" : "div";
+            html.append_printf ("</head><body><%s id=\"vr-page\"", container);
             if (ticket != null)
                 html.append_printf (" data-vr-ticket=\"%s\"", ticket);
             if (navigate)
                 html.append (" data-vr-navigate");
             if (pwa)
                 html.append (" data-vr-pwa");
-            html.append_printf (">%s</main></body></html>", page.html);
+            html.append_printf (">%s</%s></body></html>", page.html, container);
             return html.str;
         }
 
-        private void handle_get (Soup.Server _, Soup.ServerMessage message, string path,
-                                 HashTable<string, string>? query) {
+        private static void not_found (Soup.ServerMessage message) {
+            respond (message, 404, "text/plain; charset=utf-8", "Page introuvable");
+        }
+
+        private void handle_request (Soup.Server _, Soup.ServerMessage message, string path,
+                                     HashTable<string, string>? query) {
             if (path == SOCKET)
                 return; // Leave the upgrade to libsoup.
-            if (message.get_method () != "GET" && message.get_method () != "HEAD") {
-                message.get_response_headers ().replace ("Allow", "GET, HEAD");
-                message.set_status (405, null);
-                return;
-            }
             var asset = assets.lookup (path);
-            if (asset != null) {
-                if (development_revision != null) {
-                    message.get_response_headers ().replace ("Cache-Control", "no-store");
-                    var requested = query == null ? null : query.lookup ("dev");
-                    var version = query == null ? null : query.lookup ("v");
-                    if ((requested != null && requested != development_revision)
-                        || (asset.content_type == "application/wasm" && version != null && version != asset.revision)) {
-                        message.set_status (404, null);
-                        return;
-                    }
+            var page = pages.lookup (path);
+            if (asset == null && page == null) {
+                if (!router.dispatch (message, path))
+                    not_found (message);
+                return;
+            }
+            if (message.get_method () != "GET" && message.get_method () != "HEAD") {
+                method_not_allowed (message, "GET, HEAD");
+                return;
+            }
+            if (asset != null)
+                serve_asset (message, asset, query);
+            else
+                serve_page (message, page.title, page.factory (), page.mode);
+        }
+
+        private void serve_asset (Soup.ServerMessage message, Asset asset, HashTable<string, string>? query) {
+            if (development_revision != null) {
+                message.get_response_headers ().replace ("Cache-Control", "no-store");
+                var requested = query == null ? null : query.lookup ("dev");
+                var version = query == null ? null : query.lookup ("v");
+                if ((requested != null && requested != development_revision)
+                    || (asset.content_type == "application/wasm" && version != null && version != asset.revision)) {
+                    message.set_status (404, null);
+                    return;
                 }
-                message.get_response_headers ().replace ("X-Content-Type-Options", "nosniff");
-                message.set_response (asset.content_type, Soup.MemoryUse.COPY, asset.bytes.get_data ());
-                message.set_status (200, null);
-                return;
             }
-            var route = routes.lookup (path);
-            if (route == null) {
-                respond (message, 404, "text/plain; charset=utf-8", "Page introuvable");
-                return;
-            }
+            message.get_response_headers ().replace ("X-Content-Type-Options", "nosniff");
+            message.set_response (asset.content_type, Soup.MemoryUse.COPY, asset.bytes.get_data ());
+            message.set_status (200, null);
+        }
+
+        private void serve_page (Soup.ServerMessage message, string title, Mount root, RenderMode? mode) {
             message.get_response_headers ().replace ("Cache-Control", "no-store");
             try {
-                var page = render_route (route, false);
+                var page = render_page (root, mode, false);
                 string? ticket = null;
                 if (page.server_components.size () > 0 && message.get_method () == "GET") {
                     prune_pending ();
@@ -210,9 +269,9 @@ namespace ValaReborn {
                     page.expires_at = get_monotonic_time () + 30 * TimeSpan.SECOND;
                     pending.insert (ticket, page);
                 }
-                respond (message, 200, "text/html; charset=utf-8", document (route, page, ticket, false));
+                respond (message, 200, "text/html; charset=utf-8", document (title, mode, page, ticket, false));
             } catch (Error error) {
-                warning ("%s : %s", path, error.message);
+                warning ("%s : %s", message.get_uri ().get_path (), error.message);
                 respond (message, 500, "text/plain; charset=utf-8", "Impossible de rendre la page");
             }
         }
@@ -259,6 +318,10 @@ namespace ValaReborn {
                 message.set_status (403, null);
         }
 
+        internal bool uses_https (Soup.ServerMessage message) {
+            return message.get_uri ().get_scheme () == "https" || (origin != null && origin.has_prefix ("https://"));
+        }
+
         internal bool same_origin (Soup.ServerMessage message) {
             string? request_origin = message.get_request_headers ().get_one ("Origin");
             var uri = message.get_uri ();
@@ -280,7 +343,7 @@ namespace ValaReborn {
             }
             pending.remove (ticket);
             active_circuits.add (connection);
-            connection.set_max_incoming_payload_size (64);
+            connection.set_max_incoming_payload_size (MAX_EVENT_PAYLOAD + 64);
             connection.set_keepalive_interval (20);
             connection.closed.connect (socket => { active_circuits.remove (socket); });
             connection.message.connect ((socket, type, data) => handle_event (socket, page, type, data));
@@ -293,13 +356,16 @@ namespace ValaReborn {
             string event = ((string) data.get_data ()).substring (0, (long) data.get_size ());
             if (event.length != data.get_size ())
                 return;
-            var parts = event.split (":", 2);
+            var parts = event.split (":", 3);
             int id = 0, event_id = 0;
-            if (parts.length != 2 || !int.try_parse (parts[0], out id)
+            if (parts.length < 2 || !int.try_parse (parts[0], out id)
                 || !int.try_parse (parts[1], out event_id))
                 return;
+            string payload = parts.length == 3 ? parts[2] : "";
+            if (payload.length > MAX_EVENT_PAYLOAD || !payload.validate ())
+                return;
             var component = page.server_components.lookup (id);
-            if (component != null && (event_id == 0 || component.dispatch (event_id)))
+            if (component != null && (event_id == 0 ? payload == "" : component.dispatch_payload (event_id, payload)))
                 socket.send_text ("%d\n%s".printf (id, component.render ()));
         }
     }

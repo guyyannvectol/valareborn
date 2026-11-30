@@ -17,9 +17,14 @@ namespace ValaReborn {
         public virtual bool prerender { get { return true; } }
         public virtual string? wasm_module { owned get { return null; } }
         public virtual int browser_state { get { return 0; } }
+        /** Non-null selects the WebAssembly UTF-8 state ABI (including for an empty state). */
+        public virtual string? browser_state_text { owned get { return null; } }
 
         public abstract string render ();
         public virtual bool dispatch (int event_id) { return false; }
+        public virtual bool dispatch_payload (int event_id, string payload) {
+            return payload == "" && dispatch (event_id);
+        }
     }
 
     /** A component instance and its children. Construct a new tree for each page. */
@@ -114,9 +119,14 @@ namespace ValaReborn {
                 string host = server && browser ? "auto" : (server ? "server" : "wasm");
                 html.append_printf (" data-vr-mode=\"%s\"", host);
             }
-            if (module_url != null)
-                html.append_printf (" data-vr-module=\"%s\" data-vr-initial=\"%d\"",
-                    Markup.escape_text (module_url), component.browser_state);
+            if (module_url != null) {
+                html.append_printf (" data-vr-module=\"%s\"", Markup.escape_text (module_url));
+                string? text = component.browser_state_text;
+                if (text != null)
+                    html.append_printf (" data-vr-initial-text=\"%s\"", Base64.encode (text.data));
+                else
+                    html.append_printf (" data-vr-initial=\"%d\"", component.browser_state);
+            }
             if (development && browser && mount.dev_state_key != null)
                 html.append_printf (" data-vr-dev-state=\"%s\"", Markup.escape_text (mount.dev_state_key));
 

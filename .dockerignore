@@ -1,5 +1,9 @@
 build/
 dist/
+site/.build/
+site/dist/
+site/node_modules/
+**/__pycache__/
 .git/
 .env
 .env.*

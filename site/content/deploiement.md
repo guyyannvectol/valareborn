@@ -1,0 +1,71 @@
+## Choisir le type d’hébergement
+
+Si l’application ne contient que des routes exportables (SSR et WebAssembly), utilisez [l’export statique](/docs/export-pwa/). Publiez son dossier avec un serveur HTTP qui sert les `index.html` des dossiers, le bon MIME pour WebAssembly et HTTPS. Aucun processus Vala n’a besoin de tourner pour ces pages.
+
+Si vous utilisez le rendu serveur interactif, Auto, une API, une base, des Channels ou l’administration, déployez le binaire et son environnement d’exécution. Gardez la base sur un volume persistant.
+
+## Lancer la démonstration avec Docker Compose
+
+Ce parcours déploie la démo fournie par ValaReborn. Pour installer la CLI et
+créer votre propre application, suivez le [parcours archive](/docs/installation/#installer-depuis-l-archive-source).
+Depuis le dossier source contenant `compose.yaml` et `Dockerfile`, créez un fichier `.env` privé contenant une valeur forte pour `POSTGRES_PASSWORD`, puis :
+
+```sh
+docker compose up -d --build
+docker compose ps
+docker compose logs app
+```
+
+La stack démarre l’application, PostgreSQL 17 et Redis 7. Le Nginx inclus sert HTTP et WebSocket sur `127.0.0.1:8080` (`VR_HTTP_PORT` modifie le port publié) ; PostgreSQL et Redis restent sur le réseau des conteneurs. Le volume `pgdata` contient les données. Les migrations s’appliquent au démarrage.
+
+Créez un compte admin avec la configuration Compose :
+
+```bash
+IFS= read -r -s -p 'Mot de passe admin (12 caractères minimum) : ' password
+printf '\n'
+printf '%s\n' "$password" | docker compose run --rm -T app account bootstrap admin
+unset password
+```
+
+## Relayer HTTPS et WebSocket avec Nginx
+
+Le proxy public termine TLS et transmet le `Host` du visiteur. Définissez `VR_ORIGIN=https://app.example.com` (sans barre finale) dans `.env` et redémarrez le conteneur applicatif avec cette configuration. C’est l’origine utilisée pour les WebSockets et les formulaires ainsi que pour marquer les cookies d’administration `Secure`.
+
+Ajoutez une `map` au niveau `http` du Nginx public (réutilisez une variable d’upgrade existante si elle a le même comportement) :
+
+```nginx
+map $http_upgrade $vr_connection {
+    default upgrade;
+    '' close;
+}
+```
+
+Dans le `server` HTTPS du domaine, transmettez l’upgrade et conservez le chemin d’origine :
+
+```nginx
+proxy_http_version 1.1;
+proxy_set_header Host $http_host;
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection $vr_connection;
+
+location = /_vr/socket {
+    access_log off;
+    proxy_read_timeout 75s;
+    proxy_pass http://127.0.0.1:8080;
+}
+location /ws/ {
+    proxy_read_timeout 75s;
+    proxy_pass http://127.0.0.1:8080;
+}
+location / {
+    proxy_pass http://127.0.0.1:8080;
+}
+```
+
+Le ticket de rendu apparaît dans l’URL de `/_vr/socket`, d’où la désactivation du journal d’accès à cet emplacement. Validez avec `nginx -t`, rechargez la configuration, puis vérifiez la page, un clic interactif, l’admin et les groupes que vous utilisez.
+
+## Redémarrages et plusieurs instances
+
+Pour une installation native, lancez le binaire avec un superviseur de services et un compte de service. Configurez la base, le port et l’origine via [l’environnement](/docs/configuration/). Sauvegardez la base avant une mise à niveau, et n’utilisez pas l’effacement des volumes Compose comme méthode de redémarrage.
+
+Une instance conserve en mémoire les tickets et circuits de rendu. Derrière un répartiteur, la requête HTTP et son upgrade WebSocket doivent atteindre la même instance. Un redémarrage coupe les circuits actifs ; Redis ne les transfère pas. Redis sert à la diffusion de groupes et au cache.

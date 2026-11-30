@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Create a ValaReborn server application from the bundled starter."""
+
+import argparse
+from pathlib import Path
+import tempfile
+
+
+VERSION = "@VR_VERSION@"
+
+
+STARTER = {
+    "meson.build": """\
+project('vr-app', ['vala', 'c'], version: '0.1.0', meson_version: '>=1.2.0')
+
+fs = import('fs')
+if not fs.is_file('subprojects/valareborn/meson.build')
+  error('Fournissez ValaReborn dans subprojects/valareborn (voir README.md).')
+endif
+
+vr = subproject('valareborn', default_options: ['demo=disabled', 'tests=disabled'])
+executable('vr-app', 'main.vala', dependencies: vr.get_variable('valareborn_dep'))
+""",
+    "main.vala": r'''using ValaReborn;
+
+private class Home : Component {
+    public override string render () {
+        return "<main><h1>Bienvenue dans ValaReborn</h1>"
+            + "<p><a href=\"/formulaire/\">Ouvrir le formulaire</a></p></main>";
+    }
+}
+
+private string form_page (FormResult? result) {
+    var html = new StringBuilder ("<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\">"
+        + "<title>Formulaire</title></head><body><main><h1>Formulaire</h1>");
+    if (result != null && result.valid)
+        html.append_printf ("<p>Bonjour, %s !</p>", Markup.escape_text (result.value ("nom")));
+    var error = result?.field_error ("nom");
+    if (error != null)
+        html.append_printf ("<p role=\"alert\">%s</p>", Markup.escape_text (error));
+    html.append_printf ("<form method=\"post\" action=\"/formulaire/\">"
+        + "<label>Nom <input name=\"nom\" value=\"%s\" required maxlength=\"80\"></label>"
+        + "<button>Envoyer</button></form><p><a href=\"/\">Accueil</a></p></main></body></html>",
+        Markup.escape_text (result?.raw ("nom") ?? ""));
+    return html.str;
+}
+
+int main () {
+    int port;
+    if (!int.try_parse (Environment.get_variable ("PORT") ?? "8080", out port) || port < 1 || port > 65535) {
+        stderr.printf ("PORT doit être compris entre 1 et 65535.\n");
+        return 1;
+    }
+
+    var app = new ValaReborn.Application ();
+    var schema = new FormSchema ();
+    schema.add_text ("nom", "Nom", 80);
+    try {
+        app.add_page_route ("/", "Accueil", request => new ValaReborn.Mount (new Home ()), RenderMode.STATIC);
+        app.add_route ("/formulaire/", { "GET", "HEAD", "POST" }, request => {
+            FormResult? result = null;
+            if (request.message.get_method () == "POST") {
+                uint status;
+                var data = FormData.read (request.message, out status);
+                if (data == null) {
+                    request.message.set_status (status, null);
+                    return;
+                }
+                result = schema.bind (data);
+            }
+            request.respond (result != null && !result.valid ? 422 : 200, "text/html; charset=utf-8",
+                form_page (result));
+        });
+        app.listen ((uint) port);
+        print ("http://127.0.0.1:%d/\n", port);
+        new MainLoop ().run ();
+    } catch (Error error) {
+        stderr.printf ("%s\n", error.message);
+        return 1;
+    }
+    return 0;
+}
+''',
+    "README.md": """\
+# Application ValaReborn
+
+Application SSR en Vala : `/` affiche l’accueil, `/formulaire/` affiche et
+valide un formulaire HTML. Le serveur écoute uniquement en boucle locale.
+
+## Dépendances et compilation
+
+Sous Debian 13 :
+
+```sh
+sudo apt install build-essential valac meson ninja-build pkg-config \\
+  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
+```
+
+Meson attend les sources de ValaReborn dans `subprojects/valareborn`. Le
+générateur ne les télécharge pas. Pour utiliser l’archive source de la même
+version que `valareborn --version`, placez son dossier extrait à cet emplacement :
+
+```sh
+VR_SOURCE=/chemin/absolu/vers/valareborn-extrait
+mkdir -p subprojects
+cp -R "$VR_SOURCE" subprojects/valareborn
+meson setup build --wrap-mode=nodownload
+meson compile -C build
+./build/vr-app
+```
+
+Ouvrez <http://127.0.0.1:8080/>. Pour changer de port :
+`PORT=9000 ./build/vr-app`.
+
+En développement, vous pouvez remplacer la copie par un lien symbolique vers
+un checkout local. Pour versionner cette dépendance, vous pouvez utiliser un
+sous-module Git à la place. Commencez avec un emplacement libre pour
+`subprojects/valareborn`. Choisissez une URL accessible aux collaborateurs
+(`VR_GIT_URL`) et le SHA d’un commit du framework qui contient le générateur
+(`VR_COMMIT`). Si vous avez déjà créé le lien symbolique d’essai, retirez-le
+avec `unlink subprojects/valareborn` avant d’ajouter le sous-module :
+
+```sh
+git init
+git submodule add "$VR_GIT_URL" subprojects/valareborn
+git -C subprojects/valareborn checkout --detach "$VR_COMMIT"
+git add .gitmodules subprojects/valareborn .gitignore README.md meson.build main.vala
+git commit -m "Crée l’application et épingle ValaReborn"
+```
+
+Le projet enregistre le commit exact du sous-module. Après un clone du projet,
+`git submodule update --init` récupère explicitement cette révision ; les
+commandes Meson restent les mêmes.
+""",
+    ".gitignore": "/build/\n",
+}
+
+
+def create_project(destination):
+    if (destination.is_symlink() or
+            (destination.exists() and (not destination.is_dir() or any(destination.iterdir())))):
+        raise FileExistsError(f"{destination} existe et n’est pas un dossier vide")
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".valareborn-", dir=destination.parent) as directory:
+        project = Path(directory) / "project"
+        project.mkdir()
+        for name, content in STARTER.items():
+            (project / name).write_text(content, encoding="utf-8")
+        # The rename also refuses a destination that became nonempty while staging.
+        project.rename(destination)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="valareborn")
+    version = VERSION
+    if version.startswith("@"):  # Direct execution from the source tree.
+        version = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version}")
+    commands = parser.add_subparsers(dest="command", required=True)
+    new = commands.add_parser("new", help="générer une application SSR")
+    new.add_argument("dossier", type=Path)
+    args = parser.parse_args()
+    try:
+        create_project(args.dossier.expanduser().absolute())
+    except (OSError, RuntimeError) as error:
+        parser.exit(1, f"valareborn : {error}\n")
+    print(f"Application créée dans {args.dossier}. Voir README.md pour fournir ValaReborn.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,20 @@
+Commencer	index	Introduction	Ce que fournit ValaReborn et comment s’orienter dans la documentation.
+Commencer	application	Premier projet	Créer et lancer une application indépendante du dépôt avec Meson et le générateur ValaReborn.
+Commencer	installation	Installation	Choisir un parcours Linux, Windows, macOS, conteneur ou machine distante.
+Commencer	editeurs	Éditeurs et IDE	Configurer le serveur de langage Vala, Meson et le débogage dans son éditeur.
+Commencer	premier-composant	Premier composant	Écrire une petite application Vala avec une route et un compteur interactif.
+Construire	composants	Composants et événements	Composer les vues, gérer l’état, les clics et les envois de formulaires.
+Construire	rendu	Modes de rendu	Choisir entre SSR statique, serveur interactif, WebAssembly et Auto.
+Construire	routage	Routage et navigation	Déclarer des pages, des assets et des points d’entrée HTTP ou WebSocket.
+Construire	formulaires	Formulaires et validation	Lire un formulaire HTML et vérifier les valeurs soumises côté serveur.
+Construire	webassembly	WebAssembly	Compiler un module Vala pour le navigateur et comprendre le contrat d’exécution.
+Construire	export-pwa	Export statique et PWA	Publier des pages statiques et préparer l’utilisation hors connexion.
+Données et production	donnees	Données et migrations	Modéliser les données avec SQLite ou PostgreSQL, effectuer des migrations et filtrer les résultats.
+Données et production	administration	Administration et comptes	Générer un back-office, créer des comptes et gérer les permissions.
+Données et production	channels	Channels et Redis	Relier des clients WebSocket et diffuser des messages entre instances.
+Données et production	developpement	Rechargement en développement	Utiliser le mode dev et comprendre ce qui est conservé après un changement.
+Données et production	deploiement	Déploiement	Déployer en statique ou faire tourner une application avec Compose et Nginx.
+Données et production	validation	Tests et validation d’une version	Vérifier une application, la démonstration ou une version du framework depuis un checkout propre.
+Référence	api	API Vala	Retrouver les classes, types et méthodes publiques du framework.
+Référence	configuration	Configuration et CLI	Retrouver les commandes, variables d’environnement et options Meson.
+Référence	depannage	Dépannage	Diagnostiquer un échec de compilation, de rendu, de connexion ou de déploiement.

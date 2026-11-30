@@ -1,5 +1,7 @@
 const wasmCache = "valareborn-wasm-v1";
-const decoder = new TextDecoder();
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const encoder = new TextEncoder();
+const maxEventPayload = 4096;
 const development = document.querySelector('meta[name="vr-dev"]')?.content;
 const devStateStorage = "valareborn-dev-state";
 const devModules = new Map();
@@ -43,25 +45,98 @@ function fetchDevModule(url) {
     return devModules.get(url);
 }
 
-async function mountWasm(element, module, initial) {
-    const { memory, vr_view, vr_dispatch } = (await WebAssembly.instantiate(module)).exports;
+function readString(memory, start) {
     const bytes = new Uint8Array(memory.buffer);
-    const start = vr_view();
     const end = bytes.indexOf(0, start);
-    if (start < 0 || end < 0) throw new Error("Vue WebAssembly invalide");
+    if (start <= 0 || end < 0) throw new Error("Chaîne WebAssembly invalide");
+    return decoder.decode(bytes.subarray(start, end));
+}
+
+function mountWasm(element, module, previous) {
+    const exports = new WebAssembly.Instance(module).exports;
     const view = element.firstElementChild;
-    view.innerHTML = decoder.decode(bytes.subarray(start, end));
-    let state = initial;
+    const encoded = element.dataset.vrInitialText;
+    if (encoded !== undefined) return mountTextWasm(view, exports, encoded, previous);
+
+    const { memory, vr_view, vr_dispatch } = exports;
+    view.innerHTML = readString(memory, vr_view());
+    let state = Number.isInteger(previous) ? previous : Number(element.dataset.vrInitial);
     const outputs = view.querySelectorAll("[data-vr-state]");
     const update = () => outputs.forEach(output => { output.textContent = state; });
     update();
     return {
         state: () => state,
-        dispatch(eventId) {
+        dispatch(eventId, payload) {
+            if (payload !== "") return;
             state = vr_dispatch(state, eventId);
             update();
         },
     };
+}
+
+function mountTextWasm(view, exports, encoded, previous) {
+    const { memory, malloc, free, vr_text_validate, vr_text_view, vr_text_dispatch } = exports;
+    function withStrings(values, call) {
+        const pointers = [];
+        try {
+            for (const value of values) {
+                const bytes = encoder.encode(value);
+                const pointer = malloc(bytes.length + 1);
+                if (!pointer) throw new Error("Allocation WebAssembly impossible");
+                pointers.push(pointer);
+                const buffer = new Uint8Array(memory.buffer, pointer, bytes.length + 1);
+                buffer.set(bytes);
+                buffer[bytes.length] = 0;
+            }
+            return call(...pointers);
+        } finally {
+            pointers.forEach(pointer => free(pointer));
+        }
+    }
+
+    function takeString(pointer) {
+        try {
+            return readString(memory, pointer);
+        } finally {
+            if (pointer) free(pointer);
+        }
+    }
+
+    const valid = value => typeof value === "string" && !value.includes("\0") &&
+        withStrings([value], vr_text_validate);
+    let state = previous;
+    if (!valid(state)) {
+        state = decoder.decode(Uint8Array.from(atob(encoded), char => char.charCodeAt(0)));
+        if (!valid(state)) throw new Error("État WebAssembly initial invalide");
+    }
+    function render(value) {
+        return withStrings([value], pointer => takeString(vr_text_view(pointer)));
+    }
+    updateView(view, render(state));
+    return {
+        state: () => state,
+        dispatch(eventId, payload) {
+            const next = withStrings([state, payload], (current, data) => {
+                const result = vr_text_dispatch(current, eventId, data);
+                return result ? takeString(result) : null;
+            });
+            if (next === null) return;
+            updateView(view, render(next));
+            state = next;
+        },
+    };
+}
+
+// A component can opt in to restoring focus after replacing its view.
+function updateView(view, html) {
+    const active = document.activeElement;
+    const key = view.contains(active) ? active.dataset.vrFocus : undefined;
+    view.innerHTML = html;
+    if (key !== undefined) {
+        const target = Array.from(view.querySelectorAll("[data-vr-focus]"))
+            .find(element => element.dataset.vrFocus === key);
+        target?.focus();
+    }
 }
 
 function mountPage(page, restored = new Map()) {
@@ -94,7 +169,7 @@ function mountPage(page, restored = new Map()) {
             socket.addEventListener("message", ({ data }) => {
                 const delimiter = data.indexOf("\n");
                 const view = serverViews.get(data.slice(0, delimiter));
-                if (view) view.innerHTML = data.slice(delimiter + 1);
+                if (view) updateView(view, data.slice(delimiter + 1));
             }, options);
             socket.addEventListener("close", () => {
                 page.dataset.vrDisconnected = "";
@@ -105,14 +180,15 @@ function mountPage(page, restored = new Map()) {
         } else if (socket.readyState >= WebSocket.CLOSING) {
             disable(element.firstElementChild);
         }
-        return async eventId => {
+        return async (eventId, payload) => {
             await connected;
             if (controller.signal.aborted) return;
-            if (socket.readyState === WebSocket.OPEN) socket.send(`${id}:${eventId}`);
+            if (socket.readyState === WebSocket.OPEN)
+                socket.send(payload === "" ? `${id}:${eventId}` : `${id}:${eventId}:${payload}`);
         };
     }
 
-    const disable = view => view.querySelectorAll("button[data-vr-event]").forEach(button => {
+    const disable = view => view.querySelectorAll("button[data-vr-event], form[data-vr-event] button").forEach(button => {
         button.disabled = true;
     });
 
@@ -147,7 +223,7 @@ function mountPage(page, restored = new Map()) {
                         ? await WebAssembly.compile(await cached.arrayBuffer()).catch(() => fetchModule(url))
                         : await fetchModule(url);
                     if (controller.signal.aborted) return null;
-                    const mount = await mountWasm(element, module, previous ?? Number(element.dataset.vrInitial));
+                     const mount = mountWasm(element, module, previous);
                     if (stateKey !== undefined) wasmStates.set(stateKey, mount.state);
                     return { host: "wasm", dispatch: mount.dispatch };
                 }
@@ -165,12 +241,31 @@ function mountPage(page, restored = new Map()) {
         handlers.set(element, ready);
     }
 
-    page.addEventListener("click", async event => {
+    async function sendEvent(control, payload) {
+        const ready = handlers.get(control.closest("[data-vr-component]"));
+        const eventId = Number(control.dataset.vrEvent);
+        if (!ready || (eventId | 0) !== eventId || eventId === 0 ||
+            payload.includes("\0") || encoder.encode(payload).length > maxEventPayload) return;
+        try {
+            const mount = await ready;
+            if (!controller.signal.aborted) await mount?.dispatch(eventId, payload);
+        } catch (error) {
+            console.error(error);
+        }
+    }
+
+    page.addEventListener("click", event => {
         const button = event.target.closest("button[data-vr-event]");
-        const ready = handlers.get(button?.closest("[data-vr-component]"));
-        if (!ready || button.disabled) return;
-        const mount = await ready;
-        if (!controller.signal.aborted) mount?.dispatch(Number(button.dataset.vrEvent));
+        if (button && !button.disabled && (button.type === "button" || !button.form))
+            void sendEvent(button, button.dataset.vrPayload ?? "");
+    }, options);
+    page.addEventListener("submit", event => {
+        const form = event.target;
+        if (!form.matches("form[data-vr-event]")) return;
+        event.preventDefault();
+        const field = form.elements.namedItem("vr-payload");
+        if ((field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) && !field.disabled)
+            void sendEvent(form, field.value);
     }, options);
 
     return {
@@ -253,7 +348,8 @@ function takeDevState() {
         const saved = JSON.parse(sessionStorage.getItem(devStateStorage));
         sessionStorage.removeItem(devStateStorage);
         if (saved?.revision === development && saved.url === location.href)
-            return new Map(saved.components.filter(([, state]) => Number.isInteger(state)));
+            return new Map(saved.components.filter(([, state]) =>
+                typeof state === "string" || Number.isInteger(state)));
     } catch {
         // Storage can be unavailable; the component then uses its normal initial state.
     }

@@ -23,6 +23,30 @@ private class Counter : Component {
     }
 }
 
+private class LocalList : Component {
+    private string state;
+
+    public LocalList (string initial = "") {
+        assert (initial.validate () && vr_text_validate (initial));
+        state = initial;
+    }
+
+    public override string? wasm_module { owned get { return "/_vr/local_list.wasm"; } }
+    public override string? browser_state_text { owned get { return state; } }
+
+    public override string render () {
+        return vr_text_view (state);
+    }
+
+    public override bool dispatch_payload (int event_id, string payload) {
+        string? next = vr_text_dispatch (state, event_id, payload);
+        if (next == null)
+            return false;
+        state = (owned) next;
+        return true;
+    }
+}
+
 private class Notice : Component {
     public override RenderMode? get_render_mode () { return RenderMode.STATIC; }
     public override string render () {
@@ -40,11 +64,57 @@ private ValaReborn.Mount browser_counter (string key, RenderMode? mode = null) {
     return mount;
 }
 
+private ValaReborn.Mount list_section (string title, string key, RenderMode mode,
+                                     string initial = "", bool prerender = true) {
+    var mount = new ValaReborn.Mount (new LocalList (initial), mode, prerender);
+    mount.dev_state_key = key + ":v1";
+    return new ValaReborn.Mount (new Html ("<h2>%s</h2>".printf (Markup.escape_text (title))),
+        RenderMode.STATIC, null, { mount });
+}
+
+// Public demo data, independent of the projects managed by the admin.
+private bool? demo_project_active (string? id) {
+    switch (id) {
+        case "atlas": return true;
+        case "boreal": return false;
+        default: return null;
+    }
+}
+
+private bool request_id (HttpRequest request) {
+    request.message.get_response_headers ().replace ("X-Request-ID", Uuid.string_random ());
+    return true;
+}
+
+private void add_project_routes (ValaReborn.Application app, string nav) throws RouteError {
+    app.add_page_route ("/demo/projets/{id}/", "Projet de démonstration — ValaReborn", request => {
+        var id = request.param ("id");
+        bool? active = demo_project_active (id);
+        if (active == null)
+            return null;
+        return new ValaReborn.Mount (new Html (nav + ("<h1>Projet %s</h1><p>État : %s</p>"
+            + "<p><a href=\"/api/demo/projets/%s/\" data-vr-full-load>Voir le JSON</a></p>")
+            .printf (Markup.escape_text (id), active ? "actif" : "archivé", id)), RenderMode.STATIC);
+    }).use (request_id);
+
+    app.add_route ("/api/demo/projets/{id}/", { "GET", "HEAD" }, request => {
+        var id = request.param ("id");
+        bool? active = demo_project_active (id);
+        if (active == null) {
+            request.respond (404, "application/json", "{\"error\":\"Projet introuvable\"}");
+            return;
+        }
+        request.respond (200, "application/json",
+            "{\"id\":\"%s\",\"active\":%s}".printf (id, active ? "true" : "false"));
+    }).use (request_id);
+}
+
 private ValaReborn.Application demo (bool development) throws Error {
     var app = new ValaReborn.Application ();
     app.render_mode = RenderMode.INTERACTIVE_SERVER;
     app.pwa = !development;
     add_resource (app, "/_vr/counter.wasm", "counter.wasm", "application/wasm");
+    add_resource (app, "/_vr/local_list.wasm", "local_list.wasm", "application/wasm");
     if (!development) {
         add_resource (app, "/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json");
         add_resource (app, "/sw.js", "sw.js", "text/javascript; charset=utf-8");
@@ -52,11 +122,17 @@ private ValaReborn.Application demo (bool development) throws Error {
     add_resource (app, "/icon.svg", "icon.svg", "image/svg+xml");
 
     string nav = "<nav><a href=\"/\">Accueil</a><a href=\"/mix/\">Modes mixtes</a>"
+        + "<a href=\"/listes/\">Listes locales</a>"
+        + "<a href=\"/demo/projets/atlas/\">Projet Atlas</a>"
+        + "<a href=\"/demo/projets/boreal/\">Projet Boréal</a>"
+        + "<a href=\"/demo/formulaire/\" data-vr-full-load>Formulaire</a>"
         + "<a href=\"/offline/\" data-vr-full-load>Hors ligne</a>"
         + "<a href=\"/a-propos/\" data-vr-full-load>À propos</a>";
-    if ((Environment.get_variable ("VR_ADMIN_PASSWORD") ?? "") != "")
-        nav += "<a href=\"/admin/\" data-vr-full-load>Administration</a>";
-    nav += "</nav>";
+    nav += "<a href=\"/admin/\" data-vr-full-load>Admin : tâches</a>"
+        + "<a href=\"/admin/projects/\" data-vr-full-load>Admin : projets</a>"
+        + "<a href=\"/admin/tags/\" data-vr-full-load>Admin : étiquettes</a></nav>";
+    add_project_routes (app, nav);
+    add_form_demo (app);
     app.add_page ("/", "ValaReborn", () => new ValaReborn.Mount (
         new Html (nav + "<h1>ValaReborn</h1><p>Le compteur hérite du mode global : serveur interactif.</p>"),
         null, null, { new ValaReborn.Mount (new Counter ()) }));
@@ -69,15 +145,27 @@ private ValaReborn.Application demo (bool development) throws Error {
             section ("Auto interactif", RenderMode.INTERACTIVE_AUTO)
         }));
     app.add_page ("/auto/", "Auto — ValaReborn", () => browser_counter ("auto"), RenderMode.INTERACTIVE_AUTO);
+    app.add_page ("/listes/", "Listes locales — ValaReborn", () => new ValaReborn.Mount (
+        new Html (nav + "<h1>Listes locales</h1><p>La même liste Vala sur les deux hôtes.</p>"),
+        RenderMode.STATIC, null, {
+            list_section ("Serveur interactif", "list-server", RenderMode.INTERACTIVE_SERVER),
+            list_section ("WebAssembly interactif", "list-wasm", RenderMode.INTERACTIVE_WEBASSEMBLY),
+            list_section ("Auto interactif", "list-auto", RenderMode.INTERACTIVE_AUTO)
+        }));
     app.add_page ("/sans-prerendu/", "Sans prérendu — ValaReborn", () =>
         new ValaReborn.Mount (new Counter (), RenderMode.INTERACTIVE_SERVER, false));
     app.add_page ("/a-propos/", "À propos — ValaReborn", () => new ValaReborn.Mount (
         new Html ("<h1>À propos</h1><p>Cette page est exportable en HTML statique.</p>"
-            + "<p><a href=\"/offline/\">Compteur hors ligne</a></p>")), RenderMode.STATIC, true);
-    app.add_page ("/offline/", "Compteur hors ligne — ValaReborn", () => new ValaReborn.Mount (
-        new Html ("<h1>Compteur hors ligne</h1><p>Le même code Vala tourne dans WebAssembly.</p>"
+            + "<p><a href=\"/offline/\">Démonstration hors ligne</a></p>")), RenderMode.STATIC, true);
+    app.add_page ("/offline/", "Composants hors ligne — ValaReborn", () => new ValaReborn.Mount (
+        new Html ("<h1>Composants hors ligne</h1><p>Le même code Vala tourne dans WebAssembly.</p>"
             + "<p><a href=\"/a-propos/\">À propos</a></p>"),
-        null, null, { browser_counter ("offline", RenderMode.INTERACTIVE_WEBASSEMBLY) }),
+        null, null, {
+            browser_counter ("offline", RenderMode.INTERACTIVE_WEBASSEMBLY),
+            list_section ("Première liste", "offline-list-1", RenderMode.INTERACTIVE_WEBASSEMBLY),
+            list_section ("Deuxième liste", "offline-list-2", RenderMode.INTERACTIVE_WEBASSEMBLY,
+                "0Déjà : 東京 🌱\n", false)
+        }),
         RenderMode.STATIC, true);
     return app;
 }
@@ -123,22 +211,104 @@ private void await_publication (string directory) throws Error {
     }
 }
 
-private void admin (ValaReborn.Application app) throws Error {
-    string? password = Environment.get_variable ("VR_ADMIN_PASSWORD");
-    if (password == null || password == "")
-        return;
+private Database open_database () throws DatabaseError {
     string? connection = Environment.get_variable ("VR_DATABASE_URL");
-    var database = connection == null || connection == ""
+    return connection == null || connection == ""
         ? new Database.sqlite (Environment.get_variable ("VR_SQLITE") ?? "valareborn.db")
         : new Database.postgres (connection);
-    var model = new Model ("tasks", "Tâches", { new TextField ("title", "Titre") });
+}
+
+private void migrate_database (Database database) throws DatabaseError {
+    // Keep published migrations independent from later edits to the models.
     database.migrate ({
         new Migration (1,
             { "CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200))" },
             { "CREATE TABLE tasks (id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, "
-                + "title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200))" })
+                + "title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200))" }),
+        new Migration (2,
+            { "CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200))" },
+            { "CREATE TABLE projects (id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, "
+                + "name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200))" }),
+        new Migration (3, {
+            "ALTER TABLE tasks ADD COLUMN done SMALLINT NOT NULL DEFAULT 0 CHECK (done IN (0, 1))",
+            "ALTER TABLE tasks ADD COLUMN project_id BIGINT REFERENCES projects (id) ON DELETE RESTRICT",
+            "CREATE INDEX tasks_project_id_idx ON tasks (project_id)"
+        }),
+        AuthStore.migration (4),
+        new Migration (5,
+            { "CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200))" },
+            { "CREATE TABLE tags (id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, "
+                + "name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200))" }),
+        new Migration (6, {
+            "CREATE TABLE task_tags (source_id BIGINT NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,"
+                + " target_id BIGINT NOT NULL REFERENCES tags (id) ON DELETE CASCADE,"
+                + " PRIMARY KEY (source_id, target_id))",
+            "CREATE INDEX task_tags_target_idx ON task_tags (target_id)"
+        })
     });
-    mount_admin (app, "/admin/", database, model, "admin", password);
+}
+
+private void admin (ValaReborn.Application app) throws Error {
+    var database = open_database ();
+    int workers = 0, queue_capacity = 0;
+    if (!int.try_parse (Environment.get_variable ("VR_DB_WORKERS") ?? "2", out workers)
+        || !int.try_parse (Environment.get_variable ("VR_DB_QUEUE") ?? "16", out queue_capacity))
+        throw new IOError.INVALID_ARGUMENT ("VR_DB_WORKERS ou VR_DB_QUEUE invalide");
+    var executor = new DatabaseExecutor (workers, queue_capacity);
+    migrate_database (database);
+    var auth = new AdminAuth.with_executor (app, new AuthStore (database), "/admin/", executor);
+    var projects = new Model ("projects", "Projets", { new TextField ("name", "Nom") });
+    var tasks = new Model.with_fields ("tasks", "Tâches", {
+        new TextField ("title", "Titre"),
+        new BooleanField ("done", "Terminée"),
+        new ForeignKey ("project_id", "Projet", projects, true)
+    });
+    var tags = new Model ("tags", "Étiquettes", { new TextField ("name", "Nom") });
+    var task_tags = new ManyToMany ("task_tags", tasks, tags);
+    mount_admin_with_relation (app, "/admin/", database, task_tags, "Étiquettes", auth);
+    mount_admin (app, "/admin/projects/", database, projects, auth);
+    mount_admin (app, "/admin/tags/", database, tags, auth);
+}
+
+private string read_account_password () throws IOError {
+    if (Posix.isatty (stdin.fileno ()))
+        throw new IOError.INVALID_ARGUMENT ("Fournir le mot de passe sur l’entrée standard (voir le README).");
+    var password = new StringBuilder ();
+    int byte_read;
+    while ((byte_read = stdin.getc ()) != FileStream.EOF && byte_read != '\n') {
+        if (byte_read == 0 || password.len >= 1024)
+            throw new IOError.INVALID_ARGUMENT ("Mot de passe invalide");
+        password.append_c ((char) byte_read);
+    }
+    if (stdin.error () != 0)
+        throw new IOError.FAILED ("Impossible de lire le mot de passe");
+    return password.str;
+}
+
+private int account_command (string[] args) throws Error {
+    string command = args.length >= 3 ? args[2] : "";
+    bool create = args.length == 4 && (command == "bootstrap" || command == "create");
+    bool permission = args.length == 5 && (command == "grant" || command == "revoke");
+    if (!create && !permission) {
+        stderr.printf ("Usage : %s account [bootstrap | create] IDENTIFIANT < MOT_DE_PASSE\n"
+            + "        %s account [grant | revoke] IDENTIFIANT PERMISSION\n", args[0], args[0]);
+        return 2;
+    }
+    var database = open_database ();
+    migrate_database (database);
+    var store = new AuthStore (database);
+    if (create) {
+        string password = read_account_password ();
+        if (command == "bootstrap")
+            store.bootstrap_admin (args[3], password);
+        else
+            store.create_account (args[3], password);
+        stdout.printf ("Compte créé : %s\n", args[3]);
+    } else {
+        store.set_permission (args[3], args[4], command == "grant");
+        stdout.printf ("Permissions mises à jour pour %s.\n", args[3]);
+    }
+    return 0;
 }
 
 public int main (string[] args) {
@@ -151,6 +321,13 @@ public int main (string[] args) {
             Posix.execvp ("python3", { "python3", script });
             throw new IOError.FAILED ("Impossible de lancer python3 : %s", strerror (Posix.errno));
         }
+        if (args.length == 2 && args[1] == "migrate") {
+            migrate_database (open_database ());
+            stdout.printf ("Base de données à jour.\n");
+            return 0;
+        }
+        if (args.length >= 2 && args[1] == "account")
+            return account_command (args);
         bool development = args.length == 4 && args[1] == "dev-worker";
         var app = demo (development);
         if (args.length == 3 && args[1] == "export") {
@@ -158,7 +335,7 @@ public int main (string[] args) {
             return 0;
         }
         if (!development && (args.length > 2 || (args.length == 2 && args[1] != "serve"))) {
-            stderr.printf ("Usage : %s [serve | dev | export DOSSIER]\n", args[0]);
+            stderr.printf ("Usage : %s [serve | dev | migrate | export DOSSIER | account …]\n", args[0]);
             return 2;
         }
         if (development) {

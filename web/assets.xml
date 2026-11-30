@@ -1,6 +1,7 @@
 <gresources>
   <gresource prefix="/valareborn">
     <file>counter.wasm</file>
+    <file>local_list.wasm</file>
     <file>manifest.webmanifest</file>
     <file>sw.js</file>
     <file>icon.svg</file>

@@ -1,147 +1,497 @@
 namespace ValaReborn {
     /** A small form-based administrator for one registered model. */
     public static void mount_admin (Application app, string path, Database database, Model model,
-                                    string username, string password) {
+                                    AdminAuth auth) {
+        mount_model_admin (app, path, database, model, auth, null, "");
+    }
+
+    /** Mounts the source model with one editable and filterable collection. */
+    public static void mount_admin_with_relation (Application app, string path, Database database,
+                                                  ManyToMany relation, string label, AdminAuth auth) {
+        mount_model_admin (app, path, database, relation.source, auth, relation, label);
+    }
+
+    private static void mount_model_admin (Application app, string path, Database database, Model model,
+                                           AdminAuth auth, ManyToMany? relation, string relation_label) {
         return_if_fail (Regex.match_simple ("^/(?:[a-zA-Z0-9_-]+/)+\\z", path));
-        return_if_fail (username != "" && !username.contains (":") && password != "");
-        string credential = Base64.encode (("%s:%s".printf (username, password)).data);
-        string digest = Checksum.compute_for_string (ChecksumType.SHA256, "Basic " + credential);
+        return_if_fail (auth.covers (path));
+        var create_schema = new FormSchema ();
+        foreach (var field in model.get_columns ())
+            create_schema.add_model_field ("field_" + field.name, field);
         app.add_handler (path, (server, message, request_path, query) => {
             if (request_path != path) {
                 message.set_status (404, null);
                 return;
             }
-            message.get_response_headers ().replace ("Cache-Control", "no-store");
-            message.get_response_headers ().replace ("X-Frame-Options", "DENY");
-            var authorization = message.get_request_headers ().get_one ("Authorization") ?? "";
-            if (!valid_admin_credentials (authorization, digest)) {
-                message.get_response_headers ().replace ("WWW-Authenticate", "Basic realm=\"ValaReborn\"");
-                message.set_status (401, null);
+            admin_headers (message);
+            string method = message.get_method ();
+            if (method == "GET" || method == "HEAD") {
+                handle_admin_list (app, message, path, database, model, query, auth, relation, relation_label);
                 return;
             }
             try {
-                switch (message.get_method ()) {
-                    case "GET":
-                    case "HEAD":
-                        int offset = 0;
-                        if (query != null && query.contains ("offset")
-                            && (!int.try_parse (query.lookup ("offset"), out offset) || offset < 0
-                                || offset > int.MAX - 20)) {
-                            message.set_status (400, null);
-                            return;
-                        }
-                        Application.respond (message, 200, "text/html; charset=utf-8",
-                            admin_page (path, database, model, offset));
-                        break;
+                var session = auth.session (message);
+                if (session == null) {
+                    auth.require_login (message);
+                    return;
+                }
+                string permission = model.table_name + ".";
+                bool can_view_relation = relation != null && session.allows (relation.target.table_name + ".view");
+                switch (method) {
                     case "POST":
-                        if (!app.same_origin (message)) {
+                        var form = admin_form (app, message);
+                        if (form == null)
+                            return;
+                        if (!secure_equal (form.lookup ("csrf"), session.csrf_token)) {
                             message.set_status (403, null);
                             return;
                         }
-                        if (message.get_request_headers ().get_content_type (null) !=
-                            "application/x-www-form-urlencoded") {
-                            message.set_status (415, null);
+                        var action = form.lookup ("action");
+                        if (action != "create" && action != "update" && action != "delete")
+                            throw new DatabaseError.INVALID_VALUE ("Action inconnue");
+                        if (!session.allows (permission + action)) {
+                            auth.permission_denied (message, session);
                             return;
                         }
-                        var body = message.get_request_body ().flatten ();
-                        if (body.get_size () > 65536) {
-                            message.set_status (413, null);
+                        bool change_relation = relation != null && action != "delete" && form.lookup ("related") != null;
+                        if (change_relation && !can_view_relation) {
+                            auth.permission_denied (message, session);
                             return;
                         }
-                        var data = body.get_data ();
-                        // Append the terminator before passing raw body bytes to libsoup's form parser.
-                        var form = new uint8[data.length + 1];
-                        for (int i = 0; i < data.length; i++) {
-                            if (data[i] == 0)
-                                throw new DatabaseError.INVALID_VALUE ("Formulaire invalide");
-                            form[i] = data[i];
+                        var created = action == "create" ? create_schema.bind (form) : null;
+                        if (created != null && !created.valid) {
+                            var html = new StringBuilder ();
+                            auth.append_navigation (html, session);
+                            html.append_printf ("<h1>%s</h1>", Markup.escape_text (model.label));
+                            var choices = can_view_relation ? admin_many_choices (database, relation)
+                                : new GenericArray<Row> ();
+                            int label_index = can_view_relation
+                                ? admin_relation_label_index (relation.target.get_columns ()) : 0;
+                            admin_create_form (html, path, model.get_columns (), session,
+                                choices, label_index, can_view_relation ? relation_label : null, created,
+                                change_relation ? form : null);
+                            admin_relation_options (html, database, model.get_columns (), session);
+                            Application.respond (message, 400, "text/html; charset=utf-8", admin_document (html.str));
+                            return;
                         }
-                        if (admin_change (database, model, Soup.Form.decode ((string) form))) {
-                            message.get_response_headers ().replace ("Location", path);
-                            message.set_status (303, null);
-                        } else
+                        if (admin_change (database, model, action, form, change_relation ? relation : null))
+                            admin_redirect (message, path);
+                        else
                             message.set_status (404, null);
                         break;
                     default:
-                        message.get_response_headers ().replace ("Allow", "GET, HEAD, POST");
-                        message.set_status (405, null);
+                        admin_method_not_allowed (message, "GET, HEAD, POST");
                         break;
                 }
-            } catch (DatabaseError.INVALID_VALUE error) {
-                Application.respond (message, 400, "text/plain; charset=utf-8", error.message);
             } catch (DatabaseError error) {
-                warning ("Admin : %s", error.message);
-                Application.respond (message, 500, "text/plain; charset=utf-8", "Erreur de base de données");
+                admin_error (message, error);
             }
         });
     }
 
-    private static bool valid_admin_credentials (string authorization, string digest) {
-        if (authorization.length < 6 || authorization.substring (0, 6).ascii_casecmp ("Basic ") != 0)
-            return false;
-        string normalized = "Basic " + authorization.substring (6);
-        string candidate = Checksum.compute_for_string (ChecksumType.SHA256, normalized);
-        int difference = 0;
-        for (int i = 0; i < digest.length; i++)
-            difference |= digest[i] ^ candidate[i];
-        return difference == 0;
+    internal class AdminListQuery : Object {
+        public string? offset;
+        public string related_id = "";
+        public string column = "";
+        public string value = "";
+        public string order = "id";
+        public string direction = "desc";
+
+        public AdminListQuery (HashTable<string, string>? query) {
+            if (query == null)
+                return;
+            offset = query.lookup ("offset");
+            related_id = query.lookup ("related_id") ?? "";
+            column = query.lookup ("column") ?? "";
+            value = query.lookup ("value") ?? "";
+            order = query.lookup ("order") ?? "id";
+            direction = query.lookup ("direction") ?? "desc";
+        }
     }
 
-    private static bool admin_change (Database database, Model model, HashTable<weak string, weak string> form)
+    internal class AdminListResult : Object {
+        public uint status;
+        public AccountSession? denied;
+        public string? html;
+
+        public AdminListResult (uint status, AccountSession? denied = null, string? html = null) {
+            this.status = status;
+            this.denied = denied;
+            this.html = html;
+        }
+    }
+
+    private static void handle_admin_list (Application app, Soup.ServerMessage message, string path,
+                                           Database database, Model model, HashTable<string, string>? query,
+                                           AdminAuth auth, ManyToMany? relation, string relation_label) {
+        string? token = AdminAuth.session_token (message);
+        if (!valid_token (token)) {
+            auth.require_login (message);
+            return;
+        }
+        var input = new AdminListQuery (query);
+        if (auth.executor != null && database == auth.database) {
+            app.run_database (message, auth.executor, database,
+                admin_list_work (path, model, input, auth, token, relation, relation_label),
+                (message, result, error) => {
+                    if (error != null)
+                        admin_error (message, error);
+                    else
+                        reply_admin_list (message, auth, (AdminListResult) result);
+                });
+            return;
+        }
+        try {
+            var session = auth.session (message);
+            reply_admin_list (message, auth,
+                load_admin_list (path, database, model, input, auth, session, relation, relation_label));
+        } catch (DatabaseError error) {
+            admin_error (message, error);
+        }
+    }
+
+    private static DatabaseWork admin_list_work (string path, Model model, AdminListQuery query, AdminAuth auth,
+                                                 string token, ManyToMany? relation, string relation_label) {
+        return db => load_admin_list (path, db, model, query, auth, new AuthStore (db).find_session (token),
+            relation, relation_label);
+    }
+
+    private static AdminListResult load_admin_list (string path, Database database, Model model,
+                                                    AdminListQuery query, AdminAuth auth, AccountSession? session,
+                                                    ManyToMany? relation, string relation_label)
+                                                    throws DatabaseError {
+        if (session == null)
+            return new AdminListResult (303);
+        if (!session.allows (model.table_name + ".view"))
+            return new AdminListResult (403, session);
+        int offset = 0;
+        if (query.offset != null && (!int.try_parse (query.offset, out offset) || offset < 0
+            || offset > int.MAX - 20))
+            return new AdminListResult (400);
+        if (relation != null && !session.allows (relation.target.table_name + ".view")) {
+            if (query.related_id != "")
+                return new AdminListResult (403, session);
+            relation = null;
+        }
+        return new AdminListResult (200, null,
+            admin_page (path, database, model, offset, query, auth, session, relation, relation_label));
+    }
+
+    private static void reply_admin_list (Soup.ServerMessage message, AdminAuth auth, AdminListResult result) {
+        if (result.status == 200)
+            Application.respond (message, 200, "text/html; charset=utf-8", result.html);
+        else if (result.status == 303)
+            auth.require_login (message);
+        else if (result.status == 403)
+            auth.permission_denied (message, result.denied);
+        else
+            message.set_status (result.status, null);
+    }
+
+    private static bool admin_change (Database database, Model model, string action,
+                                      FormData form, ManyToMany? relation)
                                      throws DatabaseError {
-        string? action = form.lookup ("action");
         int64 id = 0;
-        if (action != "create" && (!int64.try_parse (form.lookup ("id") ?? "", out id) || id <= 0))
+        if (action != "create" && (!parse_decimal (form.lookup ("id") ?? "", out id) || id <= 0))
             throw new DatabaseError.INVALID_VALUE ("Identifiant invalide");
         if (action == "delete")
             return model.remove (database, id);
-        if (action != "create" && action != "update")
-            throw new DatabaseError.INVALID_VALUE ("Action inconnue");
-        string[] values = {};
-        foreach (var field in model.get_fields ())
-            values += form.lookup ("field_" + field.name) ?? "";
-        if (action == "update")
-            return model.update (database, id, values);
-        model.insert (database, values);
-        return true;
+        string?[] values = {};
+        // The ORM still takes raw values: custom field normalization need not be idempotent.
+        foreach (var field in model.get_columns ()) {
+            string? value = form.lookup ("field_" + field.name);
+            values += field.nullable && value == "" ? null : value;
+        }
+        if (relation == null) {
+            if (action == "update")
+                return model.update (database, id, values);
+            model.insert (database, values);
+            return true;
+        }
+
+        // Each selected target is represented by its own control name.
+        if (form.lookup ("related") != "1")
+            throw new DatabaseError.INVALID_VALUE ("Formulaire de relation invalide");
+        int64[] target_ids = {};
+        foreach (unowned string key in form.get_names ()) {
+            if (!key.has_prefix ("related_"))
+                continue;
+            int64 target_id;
+            if (!parse_decimal (key.substring ("related_".length), out target_id)
+                || target_id <= 0 || form.lookup (key) != "1")
+                throw new DatabaseError.INVALID_VALUE ("Identifiant de relation invalide");
+            target_ids += target_id;
+        }
+        return database.write (() => {
+            if (action == "create")
+                id = model.insert (database, values);
+            else if (!model.update (database, id, values))
+                return false;
+            relation.replace_in_transaction (database, id, target_ids);
+            return true;
+        });
     }
 
-    private static string admin_page (string path, Database database, Model model, int offset)
+    private static string admin_page (string path, Database database, Model model, int offset,
+                                      AdminListQuery query, AdminAuth auth, AccountSession session,
+                                      ManyToMany? relation, string relation_label)
                                      throws DatabaseError {
-        var html = new StringBuilder ("<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\">");
-        html.append ("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
-        html.append ("<title>Administration ValaReborn</title><link rel=\"stylesheet\" href=\"/_vr/style.css\">");
-        html.append_printf ("</head><body><main><nav><a href=\"/\">Accueil</a></nav><h1>%s</h1>",
-            Markup.escape_text (model.label));
-        var fields = model.get_fields ();
-        html.append ("<h2>Créer</h2>");
-        html.append_printf ("<form method=\"post\" action=\"%s\">", path);
-        admin_fields (html, fields, null);
-        html.append ("<button name=\"action\" value=\"create\">Ajouter</button></form><h2>Enregistrements</h2>");
-        var rows = model.list (database, 21, offset);
-        for (uint i = 0; i < uint.min (rows.length, 20); i++) {
+        var html = new StringBuilder ();
+        auth.append_navigation (html, session);
+        html.append_printf ("<h1>%s</h1>", Markup.escape_text (model.label));
+        var fields = model.get_columns ();
+        string permission = model.table_name + ".";
+        bool can_update = session.allows (permission + "update");
+        bool can_delete = session.allows (permission + "delete");
+        var choices = new GenericArray<Row> ();
+        int relation_label_index = 0;
+        string related_id = "";
+        MembershipFilter[] memberships = {};
+        if (relation != null) {
+            related_id = query.related_id;
+            if (related_id != "") {
+                int64 target_id;
+                if (!parse_decimal (related_id, out target_id) || target_id <= 0)
+                    throw new DatabaseError.INVALID_VALUE ("Identifiant de filtre invalide");
+                related_id = target_id.to_string ();
+                memberships += new MembershipFilter (relation, target_id);
+            }
+            relation_label_index = admin_relation_label_index (relation.target.get_columns ());
+            choices = admin_many_choices (database, relation);
+        }
+        if (session.allows (permission + "create"))
+            admin_create_form (html, path, fields, session, choices, relation_label_index,
+                relation != null ? relation_label : null);
+        html.append ("<h2>Enregistrements</h2>");
+        string column = query.column;
+        string value = query.value;
+        string order = query.order;
+        string direction = query.direction;
+        string[] columns = { "id" };
+        string[] labels = { "Identifiant" };
+        foreach (var field in fields) {
+            columns += field.name;
+            labels += field.label;
+        }
+        int base_count = columns.length;
+        foreach (var field in fields) {
+            var foreign_key = field as ForeignKey;
+            if (foreign_key == null || !session.allows (foreign_key.target.table_name + ".view"))
+                continue;
+            var target_fields = foreign_key.target.get_columns ();
+            int label_index = admin_relation_label_index (target_fields);
+            columns += foreign_key.name + "." + (label_index == 0 ? "id" : target_fields[label_index - 1].name);
+            labels += "%s (%s)".printf (foreign_key.label,
+                label_index == 0 ? "Identifiant" : target_fields[label_index - 1].label);
+        }
+        if ((column != "" && !(column in columns)) || !(order in columns))
+            throw new DatabaseError.INVALID_VALUE ("Colonne inconnue");
+        if (direction != "asc" && direction != "desc")
+            throw new DatabaseError.INVALID_VALUE ("Sens du tri invalide");
+        if (!value.validate ())
+            throw new DatabaseError.INVALID_VALUE ("Valeur de filtre invalide");
+        EqualFilter[] filters = {};
+        if (column != "" && value != "")
+            filters += new EqualFilter (column, value);
+        var rows = model.list_with_memberships (database, memberships, columns[base_count:columns.length], 21, offset,
+            filters, order, direction == "desc");
+        uint page_size = uint.min (rows.length, 20);
+        var links = new HashTable<string, GenericArray<Row>> (str_hash, str_equal);
+        if (relation != null) {
+            int64[] ids = {};
+            for (uint i = 0; i < page_size; i++) {
+                int64 id = rows[i].get_integer (0) ?? 0;
+                if (id > 0)
+                    ids += id;
+            }
+            foreach (var link in relation.list_batch (database, ids)) {
+                var source_id = link.get (0);
+                var group = links.lookup (source_id);
+                if (group == null) {
+                    group = new GenericArray<Row> ();
+                    links.insert (source_id, group);
+                }
+                group.add (link);
+            }
+        }
+        admin_filter (html, path, columns, labels, column, value, order, direction,
+            relation == null ? null : relation_label, choices, relation_label_index, related_id);
+        for (uint i = 0; i < page_size; i++) {
             var row = rows[i];
             var id = Markup.escape_text (row.get (0));
-            html.append_printf ("<form method=\"post\" action=\"%s\"><fieldset><legend>#%s</legend>"
-                + "<input type=\"hidden\" name=\"id\" value=\"%s\">", path, id, id);
-            admin_fields (html, fields, row);
-            html.append ("<button name=\"action\" value=\"update\">Enregistrer</button> "
-                + "<button name=\"action\" value=\"delete\" formnovalidate>Supprimer</button></fieldset></form>");
+            if (can_update || can_delete) {
+                html.append_printf ("<form method=\"post\" action=\"%s\">", path);
+                append_csrf (html, session.csrf_token);
+                html.append_printf ("<input type=\"hidden\" name=\"id\" value=\"%s\">", id);
+            }
+            html.append_printf ("<fieldset><legend>#%s</legend>", id);
+            admin_fields (html, fields, row, can_update);
+            for (int j = base_count; j < columns.length; j++)
+                html.append_printf ("<p>%s : %s</p>", Markup.escape_text (labels[j]),
+                    Markup.escape_text (row.get (j) ?? "—"));
+            if (relation != null)
+                admin_many_fields (html, choices, links.lookup (row.get (0)),
+                    relation_label_index, relation_label, can_update);
+            if (can_update)
+                html.append ("<button name=\"action\" value=\"update\">Enregistrer</button> ");
+            if (can_delete)
+                html.append ("<button name=\"action\" value=\"delete\" formnovalidate>Supprimer</button>");
+            html.append ("</fieldset>");
+            if (can_update || can_delete)
+                html.append ("</form>");
         }
+        var page_query = filters.length == 0 ? "" : "&amp;column=" + Uri.escape_string (column)
+            + "&amp;value=" + Uri.escape_string (value, null, false);
+        if (related_id != "")
+            page_query += "&amp;related_id=" + related_id;
+        page_query += "&amp;order=" + Uri.escape_string (order) + "&amp;direction=" + direction;
         if (offset > 0)
-            html.append_printf ("<a href=\"?offset=%d\">Précédent</a> ", int.max (offset - 20, 0));
+            html.append_printf ("<a href=\"?offset=%d%s\">Précédent</a> ", int.max (offset - 20, 0), page_query);
         if (rows.length > 20 && offset <= int.MAX - 40)
-            html.append_printf ("<a href=\"?offset=%d\">Suivant</a>", offset + 20);
-        html.append ("</main></body></html>");
-        return html.str;
+            html.append_printf ("<a href=\"?offset=%d%s\">Suivant</a>", offset + 20, page_query);
+        admin_relation_options (html, database, fields, session);
+        return admin_document (html.str);
     }
 
-    private static void admin_fields (StringBuilder html, TextField[] fields, Row? row) {
+    private static void admin_filter (StringBuilder html, string path, string[] columns, string[] labels,
+                                      string column, string value, string order, string direction,
+                                      string? relation_label, GenericArray<Row> choices, int label_index,
+                                      string related_id) {
+        html.append_printf ("<form method=\"get\" action=\"%s\"><label>Colonne à filtrer "
+            + "<select name=\"column\"><option value=\"\">Toutes</option>", path);
+        admin_column_options (html, columns, labels, column);
+        html.append_printf ("</select></label><label>Valeur exacte <input name=\"value\" value=\"%s\"></label>",
+            Markup.escape_text (value));
+        if (relation_label != null) {
+            html.append_printf ("<label>%s <select name=\"related_id\"><option value=\"\">Toutes</option>",
+                Markup.escape_text (relation_label));
+            bool found = related_id == "";
+            foreach (var option in choices) {
+                bool selected = option.get (0) == related_id;
+                found |= selected;
+                html.append_printf ("<option value=\"%s\"%s>%s (#%s)</option>", option.get (0),
+                    selected ? " selected" : "", Markup.escape_text (option.get (label_index)), option.get (0));
+            }
+            if (!found)
+                html.append_printf ("<option value=\"%s\" selected>#%s (introuvable)</option>", related_id, related_id);
+            html.append ("</select></label>");
+        }
+        html.append ("<label>Trier par <select name=\"order\">");
+        admin_column_options (html, columns, labels, order);
+        html.append_printf ("</select></label><label>Sens <select name=\"direction\">"
+            + "<option value=\"desc\"%s>Décroissant</option><option value=\"asc\"%s>Croissant</option>"
+            + "</select></label><button>Filtrer</button> <a href=\"%s\">Effacer</a></form>",
+            direction == "desc" ? " selected" : "", direction == "asc" ? " selected" : "", path);
+    }
+
+    private static GenericArray<Row> admin_many_choices (Database database, ManyToMany relation) throws DatabaseError {
+        return database.query ("SELECT " + relation.target.record_columns ("t")
+            + " FROM " + relation.target.table + " AS t ORDER BY t.id");
+    }
+
+    private static void admin_create_form (StringBuilder html, string path, Field[] fields, AccountSession session,
+                                           GenericArray<Row> choices, int label_index, string? relation_label,
+                                           FormResult? result = null, FormData? form = null) {
+        html.append_printf ("<h2>Créer</h2><form method=\"post\" action=\"%s\">", path);
+        append_csrf (html, session.csrf_token);
+        admin_fields (html, fields, null, true, result);
+        if (relation_label != null)
+            admin_many_fields (html, choices, null, label_index, relation_label, true, form);
+        html.append ("<button name=\"action\" value=\"create\">Ajouter</button></form>");
+    }
+
+    private static void admin_many_fields (StringBuilder html, GenericArray<Row> choices, GenericArray<Row>? links,
+                                           int label_index, string label, bool editable, FormData? form = null) {
+        string escaped_label = Markup.escape_text (label);
+        if (links != null) {
+            html.append_printf ("<p>%s : ", escaped_label);
+            for (uint i = 0; i < links.length; i++) {
+                if (i != 0)
+                    html.append (", ");
+                html.append (Markup.escape_text (links[i].get (label_index + 1)));
+            }
+            html.append ("</p>");
+        } else if (!editable) {
+            html.append_printf ("<p>%s : —</p>", escaped_label);
+        }
+        if (!editable)
+            return;
+
+        var selected = new GenericSet<string> (str_hash, str_equal);
+        if (links != null) {
+            foreach (var link in links)
+                selected.add (link.get (1));
+        }
+        html.append_printf ("<fieldset><legend>%s</legend><input type=\"hidden\" name=\"related\" value=\"1\">",
+            escaped_label);
+        foreach (var option in choices) {
+            string id = option.get (0);
+            html.append_printf ("<label><input type=\"checkbox\" name=\"related_%s\" value=\"1\"%s> %s (#%s)</label>",
+                id, selected.contains (id) || form?.lookup ("related_" + id) == "1" ? " checked" : "",
+                Markup.escape_text (option.get (label_index)), id);
+        }
+        html.append ("</fieldset>");
+    }
+
+    private static void admin_column_options (StringBuilder html, string[] columns, string[] labels, string selected) {
+        for (int i = 0; i < columns.length; i++)
+            html.append_printf ("<option value=\"%s\"%s>%s</option>", columns[i],
+                columns[i] == selected ? " selected" : "", Markup.escape_text (labels[i]));
+    }
+
+    private static void admin_fields (StringBuilder html, Field[] fields, Row? row, bool editable,
+                                      FormResult? result = null) {
         for (int i = 0; i < fields.length; i++) {
             var field = fields[i];
-            var value = row == null ? "" : (row.get (i + 1) ?? "");
-            html.append_printf ("<label>%s <input required name=\"field_%s\" value=\"%s\"></label>",
-                Markup.escape_text (field.label), field.name, Markup.escape_text (value));
+            var name = "field_" + field.name;
+            var value = result != null ? (result.raw (name) ?? "") : (row?.get (i + 1) ?? "");
+            string disabled = editable ? "" : " disabled";
+            html.append_printf ("<label>%s ", Markup.escape_text (field.label));
+            if (field is BooleanField) {
+                html.append_printf ("<select name=\"%s\"%s>", name, disabled);
+                if (result != null && value != "0" && value != "1")
+                    html.append_printf ("<option value=\"%s\" selected>%s</option>", Markup.escape_text (value),
+                        value == "" ? "—" : Markup.escape_text (value));
+                html.append ("<option value=\"0\">Non</option>");
+                html.append_printf ("<option value=\"1\"%s>Oui</option></select>", value == "1" ? " selected" : "");
+            } else {
+                html.append_printf ("<input name=\"%s\" value=\"%s\"%s%s", name,
+                    Markup.escape_text (value), disabled, field.nullable ? "" : " required");
+                if (field is IntegerField || field is ForeignKey)
+                    html.append (" inputmode=\"numeric\"");
+                if (field is ForeignKey)
+                    html.append_printf (" list=\"choices_%s\"", field.name);
+                html.append (">");
+            }
+            var error = result?.field_error (name);
+            if (error != null)
+                html.append_printf (" <span role=\"alert\">%s</span>", Markup.escape_text (error));
+            html.append ("</label>");
+        }
+    }
+
+    private static int admin_relation_label_index (Field[] target_fields) {
+        for (int i = 0; i < target_fields.length; i++) {
+            if (target_fields[i] is TextField)
+                return i + 1;
+        }
+        return 0;
+    }
+
+    private static void admin_relation_options (StringBuilder html, Database database, Field[] fields,
+                                                AccountSession session)
+                                                throws DatabaseError {
+        foreach (var field in fields) {
+            var relation = field as ForeignKey;
+            if (relation == null || !session.allows (relation.target.table_name + ".view"))
+                continue;
+            int label_index = admin_relation_label_index (relation.target.get_columns ());
+            html.append_printf ("<datalist id=\"choices_%s\">", field.name);
+            var options = relation.target.list (database, 50);
+            foreach (var option in options)
+                html.append_printf ("<option value=\"%s\" label=\"%s\"></option>",
+                    Markup.escape_text (option.get (0)), Markup.escape_text (option.get (label_index)));
+            html.append ("</datalist>");
         }
     }
 }

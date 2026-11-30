@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""Validate a release from Git, or install and test a versioned source archive."""
+
+import argparse
+from contextlib import contextmanager
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+from threading import Thread
+import time
+import traceback
+from urllib.parse import quote
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PYTHON = sys.executable
+LEGACY_REVISION = "67852a104ba9ff4096d67f70b8715fbd14dc88b4"
+# Do not reuse local app settings, databases, libpq credentials, or Compose projects.
+ENV = {key: value for key, value in os.environ.items()
+       if not key.startswith(("VR_", "PG", "COMPOSE_", "VALAREBORN_", "PYTHON"))
+       and key not in {"NODE_PATH", "PORT", "POSTGRES_PASSWORD"}}
+ENV["PYTHONDONTWRITEBYTECODE"] = "1"
+WASI = str(Path(os.environ.get("WASI_SYSROOT", "/usr")).resolve())
+
+
+def run(*args, env=ENV, timeout=300, **kwargs):
+    print("+", shlex.join(map(str, args)), flush=True)
+    return subprocess.run(args, env=env, timeout=timeout, check=True, **kwargs)
+
+
+def output(*args, **kwargs):
+    return run(*args, stdout=subprocess.PIPE, text=True, **kwargs).stdout.strip()
+
+
+def snapshot(work, revision):
+    source = work / "source"
+    source.mkdir(parents=True)
+    archive = work / "source.tar"
+    run("git", "-C", ROOT, "archive", "-o", archive, revision)
+    run("tar", "-xf", archive, "-C", source)
+    archive.unlink()
+    return source
+
+
+def free_port():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
+
+
+def native_tools(work):
+    # Expose only native GCC build tools, even on machines with Git or Clang/LLD installed.
+    native = work / "native-bin"
+    native.mkdir()
+    for tool in ("gcc", "as", "ld", "ar", "strip", "rm", "ninja", "pkg-config", "valac",
+                 "glib-compile-resources"):
+        path = shutil.which(tool)
+        if path is None:
+            raise RuntimeError(f"Outil natif absent : {tool}")
+        (native / tool).symlink_to(Path(path).absolute())
+    (native / "python3").symlink_to(PYTHON)
+    meson = shutil.which("meson")
+    if meson is None:
+        raise RuntimeError("Outil natif absent : meson")
+    home = work / "home"
+    home.mkdir()
+    env = {"PATH": str(native), "CC": "gcc", "HOME": str(home), "LC_ALL": "C.UTF-8",
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    # Allow explicitly configured development packages in a non-system prefix.
+    for key in ("PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_SYSROOT_DIR"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    return Path(meson).absolute(), env
+
+
+def standalone(source, work):
+    meson, env = native_tools(work)
+    run(PYTHON, source / "tests/standalone_app.py", source, meson, env=env, cwd=work)
+
+
+def validate_archive(archive, work):
+    extracted = work / "extracted"
+    with tarfile.open(archive, "r:gz") as bundle:
+        bundle.extractall(extracted, filter="data")
+    (source,) = extracted.iterdir()
+    version = (source / "VERSION").read_text(encoding="utf-8").strip()
+    assert source.name == f"valareborn-{version}", source.name
+    assert archive.name == f"{source.name}.tar.gz", archive.name
+    assert not list(extracted.rglob(".git")), "L’archive contient des métadonnées Git"
+
+    meson, env = native_tools(work)
+    prefix = work / "prefix"
+    build_dir = work / "build-server"
+    run(meson, "setup", build_dir, source, "--wrap-mode=nodownload", "--prefix", prefix,
+        "--bindir", "bin", "-Ddemo=disabled", "-Dtests=disabled", cwd=work, env=env)
+    run(meson, "compile", "-C", build_dir, cwd=work, env=env)
+    run(meson, "install", "-C", build_dir, cwd=work, env=env)
+    project = json.loads(output(meson, "introspect", "--projectinfo", build_dir, cwd=work, env=env))
+    cli = prefix / "bin/valareborn"
+    reported = output(cli, "--version", cwd=work, env=env)
+    assert reported == f"valareborn {project['version']}" == f"valareborn {version}", reported
+    print(reported, flush=True)
+
+    app = work / "mon-app"
+    run(cli, "new", app, cwd=work, env=env)
+    framework = app / "subprojects/valareborn"
+    shutil.copytree(source, framework)
+    run(meson, "setup", "build", "--wrap-mode=nodownload", cwd=app, env=env)
+    run(meson, "compile", "-C", "build", cwd=app, env=env)
+    sys.path.insert(0, str(source / "tests"))
+    from standalone_app import check_http
+
+    check_http(app, env=env)
+
+
+def build(source, directory, *options):
+    run("meson", "setup", directory, source, "--wrap-mode=nodownload", f"-Dwasi_sysroot={WASI}", *options)
+    run("meson", "compile", "-C", directory)
+
+
+@contextmanager
+def postgres(directory):
+    directory.mkdir(mode=0o700)
+    bin_dir = Path(output("pg_config", "--bindir"))
+    data = directory / "data"
+    run(bin_dir / "initdb", "-D", data, "-A", "trust", "--no-locale", "-E", "UTF8")
+    options = shlex.join(["-k", str(directory), "-c", "listen_addresses="])
+    try:
+        run(bin_dir / "pg_ctl", "-D", data, "-l", directory / "postgres.log", "-o", options, "-w", "start")
+        for name in ("core", "async_admin", "admin"):
+            run(bin_dir / "createdb", "-h", directory, name)
+        yield {name: f"postgresql:///{name}?host={quote(str(directory), safe='')}"
+               for name in ("core", "async_admin", "admin")}
+    finally:
+        if (data / "postmaster.pid").exists():
+            run(bin_dir / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
+
+
+def redis(build_dir, work):
+    from admin import Admin, serve
+    from async_admin import receive_text, send_text, websocket
+
+    port = free_port()
+    with subprocess.Popen(["redis-server", "--bind", "127.0.0.1", "--port", str(port),
+                           "--save", "", "--appendonly", "no", "--dir", work], env=ENV) as server:
+        try:
+            deadline = time.monotonic() + 5
+            while True:
+                # Check the listener before running the existing Redis round-trip test.
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=1):
+                        break
+                except ConnectionRefusedError:
+                    if server.poll() is not None or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
+            run(build_dir / "core-test", "-p", "/redis/cache-round-trip",
+                env={**ENV, "VR_TEST_REDIS_PORT": str(port)})
+            env = {**ENV, "VR_REDIS_HOST": "127.0.0.1", "VR_REDIS_PORT": str(port)}
+            demo = build_dir / "valareborn-demo"
+            first = free_port()
+            with serve(demo, {**env, "PORT": str(first), "VR_SQLITE": str(work / "redis-first.sqlite")},
+                       Admin(first)):
+                second = free_port()
+                with serve(demo, {**env, "PORT": str(second), "VR_SQLITE": str(work / "redis-second.sqlite")},
+                           Admin(second)):
+                    deadline = time.monotonic() + 5
+                    while True:
+                        result = subprocess.check_output(
+                            ["redis-cli", "--raw", "-p", str(port), "PUBSUB", "NUMSUB", "vr:channels:annonces"],
+                            env=ENV, timeout=2, text=True,
+                        ).splitlines()
+                        if result == ["vr:channels:annonces", "2"]:
+                            break
+                        if time.monotonic() >= deadline:
+                            raise AssertionError(f"Deux abonnements Redis attendus, réponse : {result}")
+                        time.sleep(0.05)
+
+                    with (websocket(Admin(first), first, "/ws/annonces") as (sender, _),
+                          websocket(Admin(second), second, "/ws/annonces") as (_, receiver)):
+                        message = "Validation Redis : été".encode()
+                        send_text(sender, message)
+                        assert receive_text(receiver) == message
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
+
+
+def browser(source, demo, work, *, install_deps):
+    from admin import Admin, serve
+
+    npm = work / "browser"
+    run("npm", "install", "--prefix", npm, "--no-save", "--no-audit", "--no-fund", "playwright-core@1.65.1")
+    options = ["--with-deps"] if install_deps else []
+    run(npm / "node_modules/.bin/playwright-core", "install", *options, "chromium", timeout=900)
+    exported = work / "export"
+    run(demo, "export", exported, cwd=work)
+    port = free_port()
+    env = {**ENV, "PORT": str(port), "VR_SQLITE": str(work / "browser.sqlite")}
+    handler = partial(SimpleHTTPRequestHandler, directory=exported)
+    with serve(demo, env, Admin(port)), ThreadingHTTPServer(("127.0.0.1", 0), handler) as static:
+        thread = Thread(target=static.serve_forever)
+        thread.start()
+        try:
+            run("node", source / "tests/browser.cjs", f"http://localhost:{port}",
+                f"http://127.0.0.1:{static.server_port}",
+                env={**ENV, "NODE_PATH": str(npm / "node_modules")})
+        finally:
+            static.shutdown()
+            thread.join()
+
+
+class NoEngine(Exception):
+    pass
+
+
+def compose(source):
+    from admin import Admin, PASSWORD, TASKS
+    from async_admin import increment, render_socket
+
+    for engine in ("docker", "podman"):
+        if shutil.which(engine) and subprocess.run([engine, "info"], env=ENV, timeout=30,
+                                                   stdout=subprocess.DEVNULL).returncode == 0:
+            break
+    else:
+        raise NoEngine("aucun moteur Docker ou Podman opérationnel")
+
+    project = f"vr-release-{secrets.token_hex(6)}"
+    env = {**ENV, "POSTGRES_PASSWORD": secrets.token_hex(24), "VR_HTTP_PORT": "0", "VR_ORIGIN": ""}
+    command = [engine, "compose", "-p", project, "-f", "compose.yaml"]
+    execute = partial(run, *command, cwd=source, env=env)
+    execute("version")
+    try:
+        execute("up", "-d", "--build", timeout=900)
+        address = output(*command, "port", "nginx", "80", cwd=source, env=env)
+        port = int(address.rsplit(":", 1)[1])
+        admin = Admin(port)
+        assert "ValaReborn" in admin.wait(timeout=30)
+        execute("exec", "-T", "app", "valareborn-demo", "account", "bootstrap", "admin",
+                input=PASSWORD + "\n", text=True)
+        admin.login("admin")
+        title = "Validation via Nginx"
+        admin.submit(TASKS, "create", field_title=title, field_done="0")
+        assert title in admin.request(TASKS)
+        stored = output(*command, "exec", "-T", "db", "psql", "-XAt", "-U", "valareborn",
+                        "-d", "valareborn", "-c", "SELECT title FROM tasks", cwd=source, env=env)
+        assert stored == title
+        with render_socket(admin, port) as circuit:
+            increment(circuit)
+    except Exception:
+        subprocess.run([*command, "logs", "--no-color"], cwd=source, env=env, timeout=30)
+        raise
+    finally:
+        execute("down", "-v", "--remove-orphans", timeout=120)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", type=Path,
+                        help="tester uniquement l’installation et l’application SSR depuis cette archive")
+    parser.add_argument("--allow-missing-compose", action="store_true",
+                        help="ne pas échouer si aucun moteur de conteneurs n’est opérationnel")
+    parser.add_argument("--install-browser-deps", action="store_true",
+                        help="installer aussi les dépendances système de Chromium (sudo si nécessaire)")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("lancer Python sans -O : les tests utilisent assert")
+    if args.archive and args.allow_missing_compose:
+        parser.error("--allow-missing-compose ne s’applique pas au parcours archive")
+    if args.archive and args.install_browser_deps:
+        parser.error("--install-browser-deps ne s’applique pas au parcours archive")
+    results = []
+
+    def step(name, action, *, blocked=False):
+        if blocked:
+            status, detail = "IGNORÉ", "la compilation requise a échoué"
+        else:
+            try:
+                action()
+                status, detail = "RÉUSSI", ""
+            except NoEngine as error:
+                status, detail = "IGNORÉ", str(error)
+            except Exception as error:
+                traceback.print_exc()
+                status, detail = "ÉCHOUÉ", str(error)
+        results.append((status, name, detail))
+        print(f"{status} — {name}" + (f" : {detail}" if detail else ""), flush=True)
+        return status == "RÉUSSI"
+
+    if args.archive:
+        with tempfile.TemporaryDirectory(prefix="vr-archive-") as directory:
+            ok = step("Archive source : installation, SSR et formulaire sans Git ni WebAssembly",
+                      lambda: validate_archive(args.archive.resolve(), Path(directory)))
+        return int(not ok)
+
+    with tempfile.TemporaryDirectory(prefix="vr-release-") as directory:
+        work = Path(directory)
+        source = snapshot(work, output("git", "-C", ROOT, "rev-parse", "HEAD"))
+        sys.path.insert(0, str(source / "tests"))
+        build_dir = work / "build"
+        demo = build_dir / "valareborn-demo"
+        legacy_dir = work / "v4"
+        legacy = legacy_dir / "build/valareborn-demo"
+
+        def admin_migration(dsn=""):
+            run(PYTHON, source / "tests/admin.py", legacy, demo, cwd=work,
+                env={**ENV, "VR_DATABASE_URL": dsn})
+
+        def postgresql_tests():
+            with postgres(work / "pg") as dsn:
+                run("meson", "test", "-C", build_dir, "core", "async-admin", "--print-errorlogs",
+                    env={**ENV, "VR_TEST_POSTGRES": dsn["core"], "VR_TEST_ASYNC_POSTGRES": dsn["async_admin"]})
+                if legacy_ok:
+                    admin_migration(dsn["admin"])
+
+        def site():
+            run("npm", "ci", "--no-audit", "--no-fund", cwd=source / "site")
+            run("npm", "run", "build", cwd=source / "site", env={**ENV, "WASI_SYSROOT": WASI})
+
+        def legacy_build():
+            legacy_dir.mkdir()
+            build(snapshot(legacy_dir, LEGACY_REVISION), legacy_dir / "build")
+
+        step("Application externe sans outillage WebAssembly", lambda: standalone(source, work))
+        built = step("Compilation de la démo WebAssembly",
+                     lambda: build(source, build_dir, "-Ddemo=enabled", "-Dtests=enabled"))
+        step("Tests Meson, HTTP et SQLite",
+             lambda: run("meson", "test", "-C", build_dir, "--print-errorlogs"), blocked=not built)
+        legacy_ok = step("Compilation de la référence de migration 67852a1", legacy_build, blocked=not built)
+        step("Migration et administration SQLite", admin_migration, blocked=not (built and legacy_ok))
+        step("PostgreSQL : noyau et HTTP, migration si la référence est compilée",
+             postgresql_tests, blocked=not built)
+        step("Redis : cache et diffusion entre deux instances", lambda: redis(build_dir, work), blocked=not built)
+        step("Chromium : rendu interactif, export et hors-ligne",
+             lambda: browser(source, demo, work, install_deps=args.install_browser_deps), blocked=not built)
+        step("Construction et vérification du site de documentation", site)
+        step("Compose / Nginx", lambda: compose(source))
+
+    print("\nRésultats :", flush=True)
+    failed = False
+    for status, name, detail in results:
+        print(f"  {status:7} {name}" + (f" — {detail}" if detail else ""))
+        allowed = args.allow_missing_compose and status == "IGNORÉ" and name == "Compose / Nginx"
+        failed |= status != "RÉUSSI" and not allowed
+    return int(failed)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

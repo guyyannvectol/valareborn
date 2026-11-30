@@ -1,0 +1,86 @@
+## Choisir un éditeur
+
+Le compilateur et les tests s’exécutent dans le terminal : aucun IDE n’est imposé. Un éditeur avec le **Vala Language Server** (VLS) ajoute la navigation vers les définitions, l’autocomplétion et les diagnostics. La coloration seule ne nécessite pas le serveur de langage.
+
+| Éditeur | Pour quel usage |
+| --- | --- |
+| [Visual Studio Code ou VSCodium](#visual-studio-code-et-vscodium) | Interface graphique et extension Vala ; VS Code propose aussi WSL ou Remote SSH. |
+| [GNOME Builder](#gnome-builder) | IDE Linux orienté GNOME qui détecte les projets Meson. |
+| [Kate](#kate) | Éditeur graphique avec client LSP ; utile notamment sur KDE. |
+| [Neovim](#neovim) | Interface terminal, y compris à travers SSH. |
+| [Autres éditeurs](#autres-editeurs) | Vim, Emacs, Sublime Text ou simple éditeur de texte. |
+
+## Installer le serveur de langage
+
+Installez d’abord [le compilateur et Meson](/docs/installation/). VLS doit tourner **dans le même environnement** que les outils de compilation : dans Linux pour WSL ou SSH, et dans le conteneur si l’éditeur exécute ses extensions dans le conteneur.
+
+- **Fedora** : `sudo dnf install vala-language-server`.
+- **Alpine** : `sudo apk add vala-language-server` si le paquet est disponible pour votre branche et architecture.
+- **Arch** : le paquet `vala-language-server` est disponible dans l’AUR. Vérifiez son script de construction ou suivez les instructions de compilation amont.
+- **Debian, Ubuntu, macOS et autres systèmes** : vérifiez si votre gestionnaire fournit le paquet. À défaut, suivez les [dépendances et instructions de compilation amont](https://github.com/vala-lang/vala-language-server#building-from-source), ou exécutez le serveur sur l’environnement Linux distant. Ne supposez pas que le paquet `valac` installe VLS.
+
+Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --version` aboutissent dans l’environnement de l’éditeur. Ouvrez le **dossier qui contient le `meson.build` principal**, plutôt qu’un `.vala` seul ou le sous-dossier `src/`. Configurez et compilez le projet une première fois : cela crée les fichiers d’introspection Meson et les `.vapi` générés.
+
+## Visual Studio Code et VSCodium
+
+1. Installez [VS Code](https://code.visualstudio.com/download) ou [VSCodium](https://vscodium.com/#install).
+2. Dans les extensions, recherchez **Vala** (`prince781.vala`). L’extension est publiée sur le [Marketplace de VS Code](https://marketplace.visualstudio.com/items?itemName=prince781.vala) et sur [Open VSX](https://open-vsx.org/extension/prince781/vala) pour VSCodium.
+3. Ouvrez le dossier du projet dans l’environnement où tourne Meson. Avec **VS Code sur Windows**, installez l’[extension WSL](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-wsl), puis lancez `code .` depuis le terminal Ubuntu, à la racine du projet. Installez l’extension Vala **dans WSL** lorsque l’interface le propose. Avec [Remote SSH](https://code.visualstudio.com/docs/remote/ssh), installez Vala et l’extension du côté distant. Ces instructions WSL et Remote SSH concernent VS Code ; vous pouvez utiliser un éditeur installé directement dans l’environnement Linux avec VSCodium.
+4. Si l’autodétection de VLS échoue, configurez `.vscode/settings.json` avec le chemin retourné par `command -v vala-language-server`. Le chemin est celui de l’environnement qui exécute l’extension :
+
+```json
+{
+  "vala.languageServerPath": "/usr/bin/vala-language-server"
+}
+```
+
+5. Ouvrez `examples/demo.vala` ou le `main.vala` d’une application autonome. Sur `Component`, essayez **Aller à la définition** (`F12` par défaut). Pour compiler et tester, utilisez le terminal intégré avec `meson compile -C build` et `meson test -C build --print-errorlogs`.
+
+## GNOME Builder
+
+Installez [GNOME Builder](https://apps.gnome.org/Builder/) depuis les paquets de votre distribution ou Flathub. Ouvrez le dossier racine comme projet Meson, choisissez un environnement de compilation qui contient `valac`, les bibliothèques de développement et `meson`, puis lancez une compilation depuis l’IDE.
+
+Pour utiliser VLS, suivez [la configuration décrite par le projet VLS](https://github.com/vala-lang/vala-language-server#gnome-builder) pour votre version de Builder. Si vous installez le module VLS en complément d’un module d’assistance Vala déjà actif, n’en activez qu’un. Dans l’édition Flatpak, les outils visibles dans le bac à sable et dans l’environnement de build peuvent différer de ceux de l’hôte ; en cas d’impasse, commencez par configurer et compiler dans un terminal Linux externe.
+
+## Kate
+
+Installez [Kate](https://kate-editor.org/get-it/) et VLS dans le même environnement. Dans **Configuration → Configurer Kate → Modules externes**, activez **Client LSP**. Ouvrez le dossier du projet puis un fichier `.vala`. Si votre version ne reconnaît pas Vala automatiquement, ajoutez cette entrée à la configuration utilisateur du client LSP :
+
+```json
+{
+  "servers": {
+    "vala": {
+      "command": ["vala-language-server"],
+      "highlightingModeRegex": "^Vala$"
+    }
+  }
+}
+```
+
+Redémarrez le serveur de langage depuis le menu LSP, puis testez « Aller à la définition ». Vérifiez que le processus Kate voit aussi `meson` dans son `PATH`.
+
+## Neovim
+
+Avec Neovim ≥ 0.11.3 et [nvim-lspconfig](https://github.com/neovim/nvim-lspconfig) installé, ajoutez ceci à `init.lua` :
+
+```lua
+vim.lsp.enable("vala_ls")
+```
+
+La configuration `vala_ls` lance `vala-language-server` et cherche la racine Meson. Ouvrez Neovim depuis le projet et utilisez `:checkhealth vim.lsp` pour vérifier que le client est attaché au fichier Vala. Pour Vim, suivez la configuration [coc.nvim ou vim-lsp](https://github.com/vala-lang/vala-language-server#vim-and-neovim).
+
+## Autres éditeurs
+
+[VLS documente aussi Emacs et Sublime Text](https://github.com/vala-lang/vala-language-server#editors), ainsi que les clients compatibles LSP. Sur une machine distante, un terminal SSH avec Vim, Nano ou Neovim suffit. Pour un éditeur Web sans exécution distante, éditez le code puis compilez-le ailleurs : la coloration dans le navigateur ne remplace pas la chaîne Vala.
+
+## Compiler et déboguer depuis le terminal
+
+Pour déboguer le code serveur, configurez un build Meson avec les symboles et passez le binaire natif à GDB ou LLDB. Exemple sous Linux avec GDB, sur un build de démonstration :
+
+```sh
+meson configure build -Dbuildtype=debug
+meson compile -C build
+gdb --args ./build/valareborn-demo serve
+```
+
+Dans GDB, utilisez `run` pour démarrer le serveur et `bt` après un arrêt pour afficher la pile. Pour le navigateur, ouvrez les outils de développement : **Réseau → WS** pour le rendu serveur et **Application → Service Workers** pour le mode hors connexion. Les erreurs Meson et `valac` dans le terminal restent la référence si les diagnostics de l’éditeur divergent.
