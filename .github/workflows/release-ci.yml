@@ -1,8 +1,8 @@
-name: Validation de la candidate
+name: Validation du tag v0.1.0-rc.1
 
 on:
   pull_request:
-    branches: [main]
+    branches: [feat/release-candidate]
 
 permissions:
   contents: read
@@ -12,12 +12,25 @@ jobs:
     name: Validation et archive source
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      RELEASE_SHA: 9c3e28aa76f782c2c7a2ae20eb68c4f149bcc9b6
     steps:
       - name: Récupérer le code et l’historique de migration
         uses: actions/checkout@v7
         with:
+          ref: ${{ env.RELEASE_SHA }}
           fetch-depth: 0 # Le validateur reconstruit la référence de migration v4.
           persist-credentials: false
+
+      - name: Vérifier le commit de la candidate
+        run: |
+          actual_sha="$(git rev-parse HEAD)"
+          echo "Commit testé : $actual_sha"
+          if [[ "$actual_sha" != "$RELEASE_SHA" ]]; then
+            echo "::error::Commit attendu : $RELEASE_SHA"
+            exit 1
+          fi
+          git cat-file -e '67852a1^{commit}'
 
       - name: Installer les dépendances
         run: |
