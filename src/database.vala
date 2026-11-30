@@ -4,7 +4,12 @@ namespace ValaReborn {
         QUERY,
         MIGRATION,
         INVALID_MODEL,
-        INVALID_VALUE
+        INVALID_VALUE,
+        CONSTRAINT
+    }
+
+    internal static bool parse_decimal (string value, out int64 number) {
+        return int64.try_parse (value, out number, null, 10) && value != "";
     }
 
     public class Row : Object {
@@ -13,6 +18,22 @@ namespace ValaReborn {
         internal Row (int width) { cells = new string?[width]; }
         internal void put (int index, string? value) { cells[index] = value; }
         public new unowned string? get (int index) { return cells[index]; }
+
+        public int64? get_integer (int index) {
+            int64 value = 0;
+            string? cell = cells[index];
+            if (cell != null && parse_decimal (cell, out value))
+                return value;
+            return null;
+        }
+
+        public bool? get_boolean (int index) {
+            if (cells[index] == "1")
+                return true;
+            if (cells[index] == "0")
+                return false;
+            return null;
+        }
     }
 
     public class Migration : Object {
@@ -47,13 +68,19 @@ namespace ValaReborn {
         }
 
         /** Executes one SQL statement. Use $1, $2, etc. for parameters on both backends. */
-        public GenericArray<Row> query (string sql, string[] values = {}) throws DatabaseError {
+        public GenericArray<Row> query (string sql, string?[] values = {}) throws DatabaseError {
             var rows = new GenericArray<Row> ();
             if (postgres_connection != null) {
-                var result = postgres_connection.exec_params (sql, values.length, null, values, null, null, 0);
+                // libpq treats null entries as SQL NULL; its VAPI declares a non-null element type.
+                var result = postgres_connection.exec_params (sql, values.length, null,
+                    (string[]) values, null, null, 0);
                 var status = result.get_status ();
-                if (status != Postgres.ExecStatus.COMMAND_OK && status != Postgres.ExecStatus.TUPLES_OK)
+                if (status != Postgres.ExecStatus.COMMAND_OK && status != Postgres.ExecStatus.TUPLES_OK) {
+                    string? state = result.get_error_field (Postgres.FieldCode.SQLSTATE);
+                    if (state != null && state.has_prefix ("23"))
+                        throw new DatabaseError.CONSTRAINT (result.get_error_message ());
                     throw new DatabaseError.QUERY (result.get_error_message ());
+                }
                 for (int i = 0; i < result.get_n_tuples (); i++) {
                     var row = new Row (result.get_n_fields ());
                     for (int j = 0; j < result.get_n_fields (); j++)
@@ -71,7 +98,8 @@ namespace ValaReborn {
                 throw new DatabaseError.QUERY ("Instruction SQL ou paramètres invalides");
             for (int i = 0; i < values.length; i++) {
                 int index = statement.bind_parameter_index ("$%d".printf (i + 1));
-                if (statement.bind_text (index, values[i]) != Sqlite.OK)
+                int bound = values[i] == null ? statement.bind_null (index) : statement.bind_text (index, values[i]);
+                if (bound != Sqlite.OK)
                     throw new DatabaseError.QUERY (sqlite_connection.errmsg ());
             }
             int status;
@@ -81,6 +109,8 @@ namespace ValaReborn {
                     row.put (i, statement.column_text (i));
                 rows.add (row);
             }
+            if ((status & 0xff) == Sqlite.CONSTRAINT)
+                throw new DatabaseError.CONSTRAINT (sqlite_connection.errmsg ());
             if (status != Sqlite.DONE)
                 throw new DatabaseError.QUERY (sqlite_connection.errmsg ());
             return rows;
@@ -117,90 +147,237 @@ namespace ValaReborn {
         }
     }
 
-    public class TextField : Object {
+    public abstract class Field : Object {
         public string name { get; private set; }
         public string label { get; private set; }
-        public int max_length { get; private set; }
+        public bool nullable { get; private set; }
 
-        public TextField (string name, string label, int max_length = 200) {
+        protected Field (string name, string label, bool nullable = false) {
             this.name = name;
             this.label = label;
-            this.max_length = max_length;
+            this.nullable = nullable;
+        }
+
+        internal string column_definition (bool sqlite) {
+            return quoted_name () + " " + sql_type () + (nullable ? "" : " NOT NULL") + constraints (sqlite);
+        }
+
+        internal string quoted_name () { return Model.quote (name); }
+
+        protected abstract string sql_type ();
+        protected virtual string constraints (bool sqlite) { return ""; }
+        protected abstract string? normalize_value (string value);
+
+        internal string? normalize (string? value) throws DatabaseError {
+            if (value == null && nullable)
+                return null;
+            string? normalized = value == null ? null : normalize_value (value);
+            if (normalized == null)
+                throw new DatabaseError.INVALID_VALUE ("Valeur invalide pour " + label);
+            return normalized;
         }
     }
 
-    /** Small relational model for records with an integer ID and required text fields. */
+    public class TextField : Field {
+        public int max_length { get; private set; }
+
+        public TextField (string name, string label, int max_length = 200) {
+            base (name, label);
+            this.max_length = max_length;
+        }
+
+        protected override string sql_type () { return "TEXT"; }
+
+        protected override string constraints (bool sqlite) {
+            return " CHECK (length(%s) BETWEEN 1 AND %d)".printf (quoted_name (), max_length);
+        }
+
+        protected override string? normalize_value (string value) {
+            return value.validate () && value.strip () != "" && value.char_count () <= max_length ? value : null;
+        }
+    }
+
+    public class IntegerField : Field {
+        public IntegerField (string name, string label) { base (name, label); }
+
+        protected override string sql_type () { return "BIGINT"; }
+
+        protected override string constraints (bool sqlite) {
+            return sqlite ? " CHECK (typeof(%s) = 'integer')".printf (quoted_name ()) : "";
+        }
+
+        protected override string? normalize_value (string value) {
+            int64 number;
+            return parse_decimal (value, out number) ? number.to_string () : null;
+        }
+    }
+
+    /** Stored as 0/1 on both databases, including when passed to raw SQL. */
+    public class BooleanField : Field {
+        public BooleanField (string name, string label) { base (name, label); }
+
+        protected override string sql_type () { return "SMALLINT"; }
+
+        protected override string constraints (bool sqlite) {
+            return " CHECK (%s IN (0, 1))".printf (quoted_name ());
+        }
+
+        protected override string? normalize_value (string value) {
+            return value == "0" || value == "1" ? value : null;
+        }
+    }
+
+    public class ForeignKey : Field {
+        public Model target { get; private set; }
+
+        public ForeignKey (string name, string label, Model target, bool nullable = false) {
+            base (name, label, nullable);
+            this.target = target;
+        }
+
+        protected override string sql_type () { return "BIGINT"; }
+
+        protected override string constraints (bool sqlite) {
+            return " REFERENCES " + target.table + " (id) ON DELETE RESTRICT";
+        }
+
+        protected override string? normalize_value (string value) {
+            int64 id;
+            return parse_decimal (value, out id) && id > 0 ? id.to_string () : null;
+        }
+    }
+
+    public class EqualFilter : Object {
+        public string column { get; private set; }
+        public string? value { get; private set; }
+
+        public EqualFilter (string column, string? value) {
+            this.column = column;
+            this.value = value;
+        }
+    }
+
+    /** Metadata and parameterized operations for records with an integer ID. */
     public class Model : Object {
-        private string table;
-        private TextField[] fields;
+        internal string table { get; private set; }
+        private Field[] fields;
+        private HashTable<string, Field> field_by_name = new HashTable<string, Field> (str_hash, str_equal);
         private string columns;
         public string label { get; private set; }
 
         public Model (string table, string label, TextField[] fields) throws DatabaseError {
+            Field[] columns = new Field[fields.length];
+            for (int i = 0; i < fields.length; i++)
+                columns[i] = fields[i];
+            initialize (table, label, columns);
+        }
+
+        public Model.with_fields (string table, string label, Field[] fields) throws DatabaseError {
+            initialize (table, label, fields);
+        }
+
+        private void initialize (string table, string label, Field[] fields) throws DatabaseError {
             if (!is_identifier (table) || table == "vr_migrations" || fields.length == 0)
                 throw new DatabaseError.INVALID_MODEL ("Table ou champs invalides");
             this.table = quote (table);
             this.label = label;
             this.fields = fields;
-            var names = new GenericSet<string> (str_hash, str_equal);
-            names.add ("id");
             var list = new StringBuilder ();
             foreach (var field in fields) {
-                if (!is_identifier (field.name) || !names.add (field.name) || field.max_length <= 0)
+                var text = field as TextField;
+                if (!is_identifier (field.name) || field.name == "id" || field_by_name.contains (field.name)
+                    || (text != null && text.max_length <= 0))
                     throw new DatabaseError.INVALID_MODEL ("Champ invalide : " + field.name);
+                field_by_name.insert (field.name, field);
                 if (list.len != 0)
                     list.append (", ");
-                list.append (quote (field.name));
+                list.append (field.quoted_name ());
             }
             columns = list.str;
         }
 
-        // Return a copy so callers cannot change the column order used by the model.
-        public TextField[] get_fields () { return fields; }
+        /** Text fields in declaration order. Use get_columns() for mixed models. */
+        public TextField[] get_fields () {
+            TextField[] text_fields = {};
+            foreach (var field in fields) {
+                var text = field as TextField;
+                if (text != null)
+                    text_fields += text;
+            }
+            return text_fields;
+        }
+
+        public Field[] get_columns () { return fields; }
 
         private static bool is_identifier (string value) {
             return Regex.match_simple ("^[a-z][a-z0-9_]{0,62}\\z", value);
         }
 
-        private static string quote (string identifier) { return "\"%s\"".printf (identifier); }
+        internal static string quote (string identifier) { return "\"%s\"".printf (identifier); }
 
         /** Capture this migration at development time; keep its SQL unchanged once deployed. */
         public Migration create_table (int version) {
-            var definitions = new StringBuilder ();
+            var sqlite = new StringBuilder ();
+            var postgres = new StringBuilder ();
             foreach (var field in fields) {
-                string name = quote (field.name);
-                definitions.append_printf (", %s TEXT NOT NULL CHECK (length(%s) BETWEEN 1 AND %d)",
-                    name, name, field.max_length);
+                sqlite.append (", " + field.column_definition (true));
+                postgres.append (", " + field.column_definition (false));
             }
             var sql = "CREATE TABLE " + table + " (id ";
             return new Migration (version,
-                { sql + "INTEGER PRIMARY KEY" + definitions.str + ")" },
-                { sql + "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY" + definitions.str + ")" });
+                { sql + "INTEGER PRIMARY KEY" + sqlite.str + ")" },
+                { sql + "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY" + postgres.str + ")" });
         }
 
-        public GenericArray<Row> list (Database db, int limit = 100, int offset = 0) throws DatabaseError {
+        public GenericArray<Row> list (Database db, int limit = 100, int offset = 0,
+                                       EqualFilter[] filters = {}) throws DatabaseError {
             if (limit < 1 || limit > 1000 || offset < 0)
                 throw new DatabaseError.INVALID_VALUE ("Pagination invalide");
-            return db.query ("SELECT id, " + columns + " FROM " + table + " ORDER BY id DESC LIMIT $1 OFFSET $2",
-                { limit.to_string (), offset.to_string () });
+            string?[] parameters = { limit.to_string (), offset.to_string () };
+            var sql = new StringBuilder ("SELECT id, " + columns + " FROM " + table);
+            for (int i = 0; i < filters.length; i++) {
+                var filter = filters[i];
+                var field = field_by_name.lookup (filter.column);
+                if (field == null && filter.column != "id")
+                    throw new DatabaseError.INVALID_VALUE ("Colonne inconnue : " + filter.column);
+                sql.append (i == 0 ? " WHERE " : " AND ");
+                sql.append (quote (filter.column));
+                if (filter.value == null) {
+                    sql.append (" IS NULL");
+                } else {
+                    if (field == null) {
+                        int64 id;
+                        if (!parse_decimal (filter.value, out id))
+                            throw new DatabaseError.INVALID_VALUE ("Identifiant invalide");
+                        parameters += id.to_string ();
+                    } else {
+                        parameters += field.normalize (filter.value);
+                    }
+                    sql.append_printf (" = $%d", parameters.length);
+                }
+            }
+            sql.append (" ORDER BY id DESC LIMIT $1 OFFSET $2");
+            return db.query (sql.str, parameters);
         }
 
-        public int64 insert (Database db, string[] values) throws DatabaseError {
-            validate (values);
+        public int64 insert (Database db, string?[] values) throws DatabaseError {
+            string?[] parameters = normalize (values);
             string[] placeholders = {};
             for (int i = 0; i < values.length; i++)
                 placeholders += "$%d".printf (i + 1);
             var rows = db.query ("INSERT INTO " + table + " (" + columns + ") VALUES ("
-                + string.joinv (", ", placeholders) + ") RETURNING id", values);
-            return int64.parse (rows[0].get (0));
+                + string.joinv (", ", placeholders) + ") RETURNING id", parameters);
+            int64? id = rows.length == 0 ? null : rows[0].get_integer (0);
+            if (id == null)
+                throw new DatabaseError.QUERY ("L’insertion n’a pas retourné d’identifiant");
+            return id;
         }
 
-        public bool update (Database db, int64 id, string[] values) throws DatabaseError {
-            validate (values);
+        public bool update (Database db, int64 id, string?[] values) throws DatabaseError {
+            string?[] parameters = normalize (values);
             string[] assignments = {};
             for (int i = 0; i < fields.length; i++)
                 assignments += "%s = $%d".printf (quote (fields[i].name), i + 1);
-            string[] parameters = values;
             parameters += id.to_string ();
             var rows = db.query ("UPDATE " + table + " SET " + string.joinv (", ", assignments)
                 + " WHERE id = $%d RETURNING id".printf (parameters.length), parameters);
@@ -212,14 +389,13 @@ namespace ValaReborn {
                 { id.to_string () }).length != 0;
         }
 
-        private void validate (string[] values) throws DatabaseError {
+        private string?[] normalize (string?[] values) throws DatabaseError {
             if (values.length != fields.length)
                 throw new DatabaseError.INVALID_VALUE ("Nombre de champs incorrect");
-            for (int i = 0; i < fields.length; i++) {
-                string value = values[i];
-                if (!value.validate () || value.strip () == "" || value.char_count () > fields[i].max_length)
-                    throw new DatabaseError.INVALID_VALUE ("Valeur invalide pour " + fields[i].label);
-            }
+            string?[] parameters = new string?[fields.length];
+            for (int i = 0; i < fields.length; i++)
+                parameters[i] = fields[i].normalize (values[i]);
+            return parameters;
         }
     }
 }

@@ -88,7 +88,45 @@ private void database () {
             Test.fail ();
         } catch (DatabaseError.QUERY expected) {
         }
-        db.migrate ({ changes[0], new Migration (2, { "ALTER TABLE records ADD COLUMN added TEXT" }) });
+        var add_column = new Migration (2, { "ALTER TABLE records ADD COLUMN added TEXT" });
+        db.migrate ({ changes[0], add_column });
+
+        var items = new Model.with_fields ("items", "Items", {
+            new ForeignKey ("record_id", "Record", model, true),
+            new IntegerField ("priority", "Priority"),
+            new BooleanField ("done", "Done")
+        });
+        Migration[] full = { changes[0], add_column, items.create_table (3) };
+        db.migrate (full);
+        int64 parent = model.insert (db, { "Parent" });
+        int64 first = items.insert (db, { null, "008", "0" });
+        int64 second = items.insert (db, { parent.to_string (), int64.MAX.to_string (), "1" });
+        var unassigned = items.list (db, 10, 0, { new EqualFilter ("record_id", null) });
+        assert (unassigned.length == 1 && unassigned[0].get_integer (0) == first);
+        assert (unassigned[0].get_integer (1) == null && unassigned[0].get_integer (2) == 8);
+        assert (unassigned[0].get_boolean (3) == false);
+        var assigned = items.list (db, 1, 0, {
+            new EqualFilter ("record_id", parent.to_string ()), new EqualFilter ("done", "1")
+        });
+        assert (assigned.length == 1 && assigned[0].get_integer (0) == second);
+        assert (assigned[0].get_integer (2) == int64.MAX && assigned[0].get_boolean (3) == true);
+        try {
+            items.update (db, second, { "-1", "8", "0" });
+            Test.fail ();
+        } catch (DatabaseError.INVALID_VALUE expected) {
+        }
+        try {
+            model.remove (db, parent);
+            Test.fail ();
+        } catch (DatabaseError.CONSTRAINT expected) {
+        }
+        try {
+            items.update (db, second, { (parent + 1).to_string (), "8", "0" });
+            Test.fail ();
+        } catch (DatabaseError.CONSTRAINT expected) {
+        }
+        assert (items.update (db, second, { null, "8", "1" }));
+        assert (model.remove (db, parent));
     } catch (Error error) {
         Test.fail_printf ("%s", error.message);
     }

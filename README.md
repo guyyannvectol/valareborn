@@ -147,11 +147,48 @@ compile pas encore des composants GObject arbitraires vers le navigateur.
 VR_ADMIN_PASSWORD='un-mot-de-passe-local' ./build/valareborn-demo serve
 ```
 
-Ouvrir <http://localhost:8080/admin/> avec l’utilisateur `admin`. L’interface
-génère les formulaires CRUD à partir du modèle. Par défaut, les tâches sont
-stockées dans `valareborn.db` ; `VR_SQLITE` permet de changer le chemin. Pour
-PostgreSQL, fournir `VR_DATABASE_URL` (DSN libpq). Les migrations sont exécutées
-dans une transaction et enregistrées dans `vr_migrations`.
+Se connecter avec l’utilisateur `admin`. Créer un projet sur
+<http://localhost:8080/admin/projects/>, puis lui associer une tâche depuis
+<http://localhost:8080/admin/>. Les formulaires sont générés à partir des modèles :
+la tâche affiche un choix Oui/Non pour son statut et suggère des projets. Les
+listes se filtrent sur une valeur exacte (par exemple `Terminée` vaut `1` ou `0`).
+Un projet référencé par une tâche ne peut pas être supprimé.
+
+Par défaut, les données sont stockées dans `valareborn.db` ; `VR_SQLITE` permet
+de changer le chemin. Pour PostgreSQL, fournir `VR_DATABASE_URL` (DSN libpq).
+Les migrations sont appliquées au démarrage de l’admin ou séparément avec
+`./build/valareborn-demo migrate`. Elles sont transactionnelles et enregistrées
+dans `vr_migrations`. À la mise à niveau, les anciennes tâches sont conservées
+avec le statut « non terminée » et sans projet.
+
+L’ORM accepte `TextField`, `IntegerField` (entier signé 64 bits), `BooleanField`
+et `ForeignKey` (relation facultative si déclarée nullable). Exemple en Vala :
+
+```vala
+var projects = new Model ("projects", "Projets", { new TextField ("name", "Nom") });
+var tasks = new Model.with_fields ("tasks", "Tâches", {
+    new TextField ("title", "Titre"),
+    new BooleanField ("done", "Terminée"),
+    new ForeignKey ("project_id", "Projet", projects, true)
+});
+// Sur une base neuve, créer la table parent avant la table qui la référence.
+db.migrate ({ projects.create_table (1), tasks.create_table (2) });
+
+int64 project_id = projects.insert (db, { "Refonte" });
+tasks.insert (db, { "Maquette", "0", project_id.to_string () });
+var open_tasks = tasks.list (db, 20, 0, {
+    new EqualFilter ("project_id", project_id.to_string ()),
+    new EqualFilter ("done", "0")
+});
+```
+
+Les valeurs CRUD sont fournies dans l’ordre des champs. Les paramètres utilisent
+`null` pour SQL `NULL` et `"0"`/`"1"` pour les booléens sur les deux bases.
+À la lecture, `Row.get_integer()` et `Row.get_boolean()` accèdent aux valeurs
+typées. `EqualFilter` lie les paramètres et combine les filtres par `AND` ;
+une valeur `null` recherche les lignes dont la colonne est `NULL`. Les
+migrations déjà publiées doivent conserver leur SQL, même lorsque les modèles
+évoluent.
 
 `ChannelGroup` relie les WebSockets d’un groupe. Sans Redis, les messages sont
 diffusés dans le processus. Avec `VR_REDIS_HOST` et éventuellement `VR_REDIS_PORT`,
@@ -187,9 +224,8 @@ doit passer par HTTPS hors du poste local.
 ## Périmètre de cette version
 
 Le moteur serveur garde les circuits en mémoire ; Redis diffuse les messages
-des groupes, pas l’état de rendu des circuits. Le modèle relationnel couvre
-les identifiants entiers et les champs texte ; les requêtes, les relations et
-les évolutions de schéma avancées passent encore par SQL. L’administration est
-mono-compte. Les accès SQL de la démo sont synchrones. Il reste notamment à
-généraliser le runtime WebAssembly, ajouter les comptes et permissions
-applicatifs, et étendre l’ORM.
+des groupes, pas l’état de rendu des circuits. Les jointures, les relations
+plusieurs-à-plusieurs et les évolutions de schéma avancées passent encore par
+SQL. L’administration est mono-compte et les accès SQL sont synchrones. Il
+reste notamment à généraliser le runtime WebAssembly et à ajouter les comptes
+et permissions applicatifs.
