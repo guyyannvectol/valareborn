@@ -23,13 +23,13 @@ def request(port, method, path, expected=200, data=None):
         return body
 
 
-def check_http(app):
+def check_http(app, env=os.environ):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
 
     with subprocess.Popen([app / "build" / "vr-app"], cwd=app,
-                          env={**os.environ, "PORT": str(port)}) as server:
+                          env={**env, "PORT": str(port)}) as server:
         try:
             deadline = time.monotonic() + 5
             while True:
@@ -81,7 +81,7 @@ def run(source, meson, directory):
     # Supply only the files required by the server library; no examples, tests or dev tools.
     framework = app / "subprojects" / "valareborn"
     (framework / "web").mkdir(parents=True)
-    for name in ("meson.build", "meson_options.txt", "web/runtime.xml", "web/runtime.js", "web/style.css"):
+    for name in ("VERSION", "meson.build", "meson_options.txt", "web/runtime.xml", "web/runtime.js", "web/style.css"):
         shutil.copyfile(source / name, framework / name)
     shutil.copytree(source / "src", framework / "src")
 

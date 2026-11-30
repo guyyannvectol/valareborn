@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Validate a release from the tracked files of the current Git commit."""
+"""Validate a release from Git, or install and test a versioned source archive."""
 
 import argparse
 from contextlib import contextmanager
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import secrets
@@ -13,6 +14,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 from threading import Thread
 import time
@@ -56,8 +58,8 @@ def free_port():
         return listener.getsockname()[1]
 
 
-def standalone(source, work):
-    # Expose only native GCC build tools, even on machines with Clang/LLD installed.
+def native_tools(work):
+    # Expose only native GCC build tools, even on machines with Git or Clang/LLD installed.
     native = work / "native-bin"
     native.mkdir()
     for tool in ("gcc", "as", "ld", "ar", "strip", "rm", "ninja", "pkg-config", "valac",
@@ -67,13 +69,58 @@ def standalone(source, work):
             raise RuntimeError(f"Outil natif absent : {tool}")
         (native / tool).symlink_to(Path(path).absolute())
     (native / "python3").symlink_to(PYTHON)
-    env = {**ENV, "PATH": str(native), "CC": "gcc"}
-    for key in ("CC_LD", "CFLAGS", "CPPFLAGS", "LDFLAGS", "LD", "AR", "VALAC", "PKG_CONFIG"):
-        env.pop(key, None)
     meson = shutil.which("meson")
     if meson is None:
         raise RuntimeError("Outil natif absent : meson")
-    run(PYTHON, source / "tests/standalone_app.py", source, Path(meson).absolute(), env=env, cwd=work)
+    home = work / "home"
+    home.mkdir()
+    env = {"PATH": str(native), "CC": "gcc", "HOME": str(home), "LC_ALL": "C.UTF-8",
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    # Allow explicitly configured development packages in a non-system prefix.
+    for key in ("PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_SYSROOT_DIR"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    return Path(meson).absolute(), env
+
+
+def standalone(source, work):
+    meson, env = native_tools(work)
+    run(PYTHON, source / "tests/standalone_app.py", source, meson, env=env, cwd=work)
+
+
+def validate_archive(archive, work):
+    extracted = work / "extracted"
+    with tarfile.open(archive, "r:gz") as bundle:
+        bundle.extractall(extracted, filter="data")
+    (source,) = extracted.iterdir()
+    version = (source / "VERSION").read_text(encoding="utf-8").strip()
+    assert source.name == f"valareborn-{version}", source.name
+    assert archive.name == f"{source.name}.tar.gz", archive.name
+    assert not list(extracted.rglob(".git")), "L’archive contient des métadonnées Git"
+
+    meson, env = native_tools(work)
+    prefix = work / "prefix"
+    build_dir = work / "build-server"
+    run(meson, "setup", build_dir, source, "--wrap-mode=nodownload", "--prefix", prefix,
+        "--bindir", "bin", "-Ddemo=disabled", "-Dtests=disabled", cwd=work, env=env)
+    run(meson, "compile", "-C", build_dir, cwd=work, env=env)
+    run(meson, "install", "-C", build_dir, cwd=work, env=env)
+    project = json.loads(output(meson, "introspect", "--projectinfo", build_dir, cwd=work, env=env))
+    cli = prefix / "bin/valareborn"
+    reported = output(cli, "--version", cwd=work, env=env)
+    assert reported == f"valareborn {project['version']}" == f"valareborn {version}", reported
+    print(reported, flush=True)
+
+    app = work / "mon-app"
+    run(cli, "new", app, cwd=work, env=env)
+    framework = app / "subprojects/valareborn"
+    shutil.copytree(source, framework)
+    run(meson, "setup", "build", "--wrap-mode=nodownload", cwd=app, env=env)
+    run(meson, "compile", "-C", "build", cwd=app, env=env)
+    sys.path.insert(0, str(source / "tests"))
+    from standalone_app import check_http
+
+    check_http(app, env=env)
 
 
 def build(source, directory, *options):
@@ -218,11 +265,15 @@ def compose(source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archive", type=Path,
+                        help="tester uniquement l’installation et l’application SSR depuis cette archive")
     parser.add_argument("--allow-missing-compose", action="store_true",
                         help="ne pas échouer si aucun moteur de conteneurs n’est opérationnel")
     args = parser.parse_args()
     if not __debug__:
         parser.error("lancer Python sans -O : les tests utilisent assert")
+    if args.archive and args.allow_missing_compose:
+        parser.error("--allow-missing-compose ne s’applique pas au parcours archive")
     results = []
 
     def step(name, action, *, blocked=False):
@@ -240,6 +291,12 @@ def main():
         results.append((status, name, detail))
         print(f"{status} — {name}" + (f" : {detail}" if detail else ""), flush=True)
         return status == "RÉUSSI"
+
+    if args.archive:
+        with tempfile.TemporaryDirectory(prefix="vr-archive-") as directory:
+            ok = step("Archive source : installation, SSR et formulaire sans Git ni WebAssembly",
+                      lambda: validate_archive(args.archive.resolve(), Path(directory)))
+        return int(not ok)
 
     with tempfile.TemporaryDirectory(prefix="vr-release-") as directory:
         work = Path(directory)

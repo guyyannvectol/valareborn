@@ -16,19 +16,19 @@ Ouvrir <http://127.0.0.1:4173/>. Le dossier `dist/` est régénéré par le buil
 
 ## Publier sur le VPS
 
-Depuis `site/`, avec `tar` et l’accès SSH au VPS :
+Depuis `site/`, avec les dépendances du build vérifié, `tar` et l’accès SSH au VPS :
 
 ```sh
-bash deploy/publish.sh
+bash deploy/update.sh
 ```
 
 La publication construit les fichiers localement et envoie uniquement `dist/` dans un nouveau répertoire de `/var/www/valareborn/releases/`. Le lien `current` est remplacé après le transfert. Pour revenir à une version précédente, arrêter la tâche automatique et repointer `current` vers le répertoire voulu dans `releases/`.
 
 ## Suivre le développement du framework
 
-La tâche planifiée appelle `bash site/deploy/update.sh`. Elle prend le commit Git local (`HEAD` par défaut, ou `VALAREBORN_DEPLOY_REF`), ignore les modifications non commitées et n’avance que si le commit descend du dernier publié. Le code est construit à partir d’un instantané Git isolé. Un build ou un test en échec laisse la version en ligne en place ; le détail des erreurs est dans `~/.local/state/valareborn-site/last-build.log` (ou sous `$XDG_STATE_HOME`).
+La tâche planifiée appelle `bash site/deploy/update.sh`. Elle récupère `feat/release-candidate` depuis `origin` (le dépôt GitHub public) et publie le dernier commit de cette branche. `VALAREBORN_DEPLOY_REF` peut sélectionner un commit de son historique. La tâche n’avance que si le commit descend du dernier publié. Le code est construit à partir d’un instantané Git isolé. Un build ou un test en échec laisse la version en ligne en place ; le détail des erreurs est dans `~/.local/state/valareborn-site/last-build.log` (ou sous `$XDG_STATE_HOME`).
 
-Sur le poste de publication, cette tâche OpenCode est une commande shell planifiée toutes les dix minutes. Elle s’appuie sur le service local partagé, indépendamment du terminal ou du dossier avec lequel on ouvre un client. Elle ne lance aucun modèle. Sans nouveau commit, le script quitte après la vérification Git, sans compilation ni connexion au VPS. Le verrou local empêche deux mises à jour simultanées.
+Sur le poste de publication, cette tâche OpenCode est une commande shell planifiée toutes les dix minutes. Sans nouveau commit sur GitHub, le script quitte après la récupération Git, sans compilation ni connexion au VPS. Le verrou local empêche deux mises à jour simultanées.
 
 Le build de publication lance les tests Meson, régénère les signatures de l’API à partir de `valareborn.vapi`, et vérifie les routes, les liens, les ancres et l’index de recherche. Il requiert aussi Clang, `wasm-ld` et `wasi-libc` comme la démonstration. La révision publiée est lisible sur `/revision.txt`.
 

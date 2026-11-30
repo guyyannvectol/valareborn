@@ -1,8 +1,8 @@
 Commencer	index	Introduction	Ce que fournit ValaReborn et comment s’orienter dans la documentation.
+Commencer	application	Premier projet	Créer et lancer une application indépendante du dépôt avec Meson et le générateur ValaReborn.
 Commencer	installation	Installation	Choisir un parcours Linux, Windows, macOS, conteneur ou machine distante.
 Commencer	editeurs	Éditeurs et IDE	Configurer le serveur de langage Vala, Meson et le débogage dans son éditeur.
 Commencer	premier-composant	Premier composant	Écrire une petite application Vala avec une route et un compteur interactif.
-Commencer	application	Projet autonome	Créer une application indépendante du dépôt avec Meson et le générateur ValaReborn.
 Construire	composants	Composants et événements	Composer les vues, gérer l’état, les clics et les envois de formulaires.
 Construire	rendu	Modes de rendu	Choisir entre SSR statique, serveur interactif, WebAssembly et Auto.
 Construire	routage	Routage et navigation	Déclarer des pages, des assets et des points d’entrée HTTP ou WebSocket.

@@ -6,7 +6,9 @@ Si vous utilisez le rendu serveur interactif, Auto, une API, une base, des Chann
 
 ## Lancer la démonstration avec Docker Compose
 
-Depuis le dépôt, créez un fichier `.env` privé contenant une valeur forte pour `POSTGRES_PASSWORD`, puis :
+Ce parcours déploie la démo fournie par ValaReborn. Pour installer la CLI et
+créer votre propre application, suivez le [parcours archive](/docs/installation/#installer-depuis-l-archive-source).
+Depuis le dossier source contenant `compose.yaml` et `Dockerfile`, créez un fichier `.env` privé contenant une valeur forte pour `POSTGRES_PASSWORD`, puis :
 
 ```sh
 docker compose up -d --build

@@ -25,6 +25,16 @@ Préparez la chaîne de compilation de la démo, PostgreSQL avec ses outils serv
 
 La validation couvre l’application autonome, SQLite et PostgreSQL, la migration d’une ancienne base, Redis entre deux instances, les parcours Chromium, le site de documentation et la pile Compose derrière Nginx. Les résultats sont affichés comme `RÉUSSI`, `ÉCHOUÉ` ou `IGNORÉ`. En local sans moteur de conteneurs, `--allow-missing-compose` autorise cette seule omission ; une version à distribuer doit passer sans cette option.
 
+Pour vérifier uniquement l’archive candidate et l’application qu’elle permet de générer, préparez l’archive depuis le checkout, puis lancez :
+
+```sh
+bash tools/package-release.sh dist
+(cd dist && sha256sum -c valareborn-0.1.0-rc.1.tar.gz.sha256)
+python3 tools/validate-release.py --archive dist/valareborn-0.1.0-rc.1.tar.gz
+```
+
+Cette vérification utilise les dépendances serveur et ne requiert ni WebAssembly ni services externes.
+
 ## Vérifier un comportement dans le navigateur
 
 Pour isoler un problème sans lancer toute la validation, ouvrez la démo et vérifiez le parcours concerné :

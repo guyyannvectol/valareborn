@@ -7,7 +7,14 @@ mkdir -p "$state"
 exec 9>"$state/update.lock"
 flock -n 9 || exit 0
 
-revision=$(git -C "$root" rev-parse --verify "${VALAREBORN_DEPLOY_REF:-HEAD}^{commit}")
+branch=feat/release-candidate
+public_ref="refs/remotes/origin/$branch"
+git -C "$root" fetch --no-tags --no-write-fetch-head origin "refs/heads/$branch:$public_ref"
+revision=$(git -C "$root" rev-parse --verify "${VALAREBORN_DEPLOY_REF:-$public_ref}^{commit}")
+if ! git -C "$root" merge-base --is-ancestor "$revision" "$public_ref"; then
+    printf 'Publication ignorée : %s est absent de la branche publique %s.\n' "$revision" "$branch"
+    exit 0
+fi
 if [[ -f "$state/published" ]]; then
     read -r previous < "$state/published"
     if [[ "$revision" == "$previous" ]]; then

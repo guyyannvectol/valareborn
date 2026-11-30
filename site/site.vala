@@ -1,6 +1,7 @@
 using ValaReborn;
 
 private const string ORIGIN = "https://valareborn.com";
+private const string REPOSITORY = "https://github.com/guyyannvectol/valareborn";
 private const string HOME_TITLE = "ValaReborn — Le web en Vala";
 private const string HOME_DESCRIPTION = "Créez des applications web en Vala, du HTML statique à WebAssembly.";
 private const string MISSING_TITLE = "Page introuvable — ValaReborn";
@@ -49,15 +50,21 @@ private abstract class SitePage : Component {
 
     public override string render () {
         var active = documentation ? " aria-current=\"true\"" : "";
+        var revision = Environment.get_variable ("VALAREBORN_REVISION") ?? "";
+        var source_links = """<a href="%s/tree/feat/release-candidate/site">Code source du site</a>""".printf (REPOSITORY);
+        if (Regex.match_simple ("\\A[0-9a-f]{40}\\z", revision)) {
+            source_links = """<a href="%s/tree/%s/site">Code source du site</a><a href="%s/commit/%s">Révision %s</a>"""
+                .printf (REPOSITORY, revision, REPOSITORY, revision, revision.substring (0, 7));
+        }
         return """<a class="skip" href="#main">Aller au contenu</a>
 <header class="site-header"><div class="shell header-inner">%s
 <nav aria-label="Navigation principale"><a href="/#rendu">Modes de rendu</a><a href="/docs/"%s>Documentation</a></nav>
 <button class="search-trigger" type="button" aria-label="Rechercher dans la documentation" hidden>%s<span>Rechercher</span><kbd aria-hidden="true">Ctrl K</kbd></button></div></header>
 %s
-<footer class="site-footer"><div class="shell footer-inner">%s<span>Un framework web en Vala.</span><a href="/docs/">Documentation %s</a></div></footer>
+<footer class="site-footer"><div class="shell footer-inner">%s%s<a href="/docs/">Documentation %s</a></div></footer>
 <dialog id="search-dialog" aria-labelledby="search-label"><div class="search-heading"><h2 id="search-label">Rechercher dans la documentation</h2><button type="button" class="search-close" aria-label="Fermer">%s</button></div>
 <input id="search-input" type="search" placeholder="Ex. WebAssembly, migrations, rendre une page…" aria-labelledby="search-label" autocomplete="off"><p id="search-status" role="status"></p><ul id="search-results"></ul></dialog>"""
-            .printf (BRAND, active, icon ("search"), body (), BRAND, icon ("arrow"), icon ("close"));
+            .printf (BRAND, active, icon ("search"), body (), BRAND, source_links, icon ("arrow"), icon ("close"));
     }
 }
 
@@ -95,13 +102,13 @@ private class HomePage : SitePage {
 <section class="journey"><div class="shell section"><p class="eyebrow"><span></span> LE GUIDE</p>
 <h2>De l’installation au déploiement.</h2><p class="section-intro">Suivez le parcours pas à pas ou ouvrez directement le chapitre dont vous avez besoin.</p>
 <div class="guide-cards">%s%s%s</div></div></section></main>""".printf (
-            escape (version), button ("primary", "/docs/installation/", "Démarrer", "arrow"),
+            escape (version), button ("primary", "/docs/application/", "Créer mon premier projet", "arrow"),
             button ("secondary", "/docs/", "Documentation", "book"), example, icon ("arrow"),
             mode ("ssr-statique", "layers", "01", "SSR statique", "Le serveur produit le HTML des pages sans état interactif."),
             mode ("serveur-interactif", "server", "02", "Serveur interactif", "L’état reste sur le serveur. Un WebSocket transmet les événements et les mises à jour."),
             mode ("webassembly", "cpu", "03", "WebAssembly", "Le composant s’exécute dans le navigateur sans WebSocket de rendu."),
             mode ("auto", "switch", "04", "Auto", "Le composant peut choisir WebAssembly au prochain montage, une fois le module disponible."),
-            guide ("/docs/installation/", "terminal", "Prise en main", "Installer, compiler et lancer votre première page."),
+            guide ("/docs/application/", "terminal", "Prise en main", "Installer, compiler et lancer votre première page."),
             guide ("/docs/donnees/", "database", "Données et admin", "Modèles SQL, migrations et comptes."),
             guide ("/docs/deploiement/", "server", "Mise en production", "Export statique, Nginx et Docker Compose."));
     }

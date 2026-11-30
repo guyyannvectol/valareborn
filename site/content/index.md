@@ -6,8 +6,8 @@ Vala est compilé en C par `valac`. Le serveur utilise GLib et libsoup. Le navig
 
 ## Par où commencer ?
 
-1. [Choisir un parcours d’installation](/docs/installation/) pour votre système et [configurer votre éditeur](/docs/editeurs/).
-2. [Écrire un premier composant](/docs/premier-composant/) ou [créer un projet autonome](/docs/application/).
+1. [Créer votre premier projet](/docs/application/) à partir de la candidate publique sur GitHub.
+2. [Adapter l’installation à votre système](/docs/installation/), [configurer votre éditeur](/docs/editeurs/) et [écrire un premier composant](/docs/premier-composant/).
 3. [Comparer les modes de rendu](/docs/rendu/), [tester l’application](/docs/validation/) et [préparer le déploiement](/docs/deploiement/).
 
 Pour une application avec des données, continuer avec [les modèles SQL et les migrations](/docs/donnees/), puis [l’administration](/docs/administration/). Pour des messages entre clients, voir [Channels et Redis](/docs/channels/).
@@ -20,4 +20,4 @@ Pour une application avec des données, continuer avec [les modèles SQL et les 
 - **Administration :** formulaires générés, comptes, permissions par modèle et sessions. Un exécuteur peut déplacer les lectures et la vérification des mots de passe sur des threads de travail.
 - **Temps réel :** groupes WebSocket locaux ou reliés par Redis Pub/Sub. Redis ne partage pas les circuits de rendu entre les processus.
 
-Ce site utilise ValaReborn : ses composants Vala sont exportés en pages statiques. Les exemples supposent que vous disposez du dépôt ValaReborn. Le projet fournit une bibliothèque statique Meson, un générateur de projet et une démonstration. La [référence API](/docs/api/) expose les signatures de la révision utilisée pour construire ce site.
+Ce site utilise ValaReborn : ses composants Vala, disponibles dans le [code source du site](https://github.com/guyyannvectol/valareborn/tree/feat/release-candidate/site), sont exportés en pages statiques. Le projet fournit une bibliothèque statique Meson, un générateur de projet et une démonstration. La [référence API](/docs/api/) expose les signatures de la révision utilisée pour construire ce site.

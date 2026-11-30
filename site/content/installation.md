@@ -12,7 +12,7 @@ Vous pouvez lire la documentation depuis n’importe quel navigateur moderne. Po
 
 ## Récupérer les sources
 
-Pour les parcours ci-dessous, procurez-vous une copie du dépôt ValaReborn auprès du projet ou de votre équipe. Le site ne distribue pas le framework sous forme de paquet public. Si vous avez une URL de dépôt, clonez-la avec `git clone <URL-du-dépôt>`, puis ouvrez un terminal dans le dossier qui contient `meson.build` et `Dockerfile`. Une archive des sources convient aussi pour compiler ; l’historique Git est nécessaire pour [valider une version complète](/docs/validation/).
+Le [guide du premier projet](/docs/application/) indique comment cloner la candidate publique depuis GitHub et lancer une application. Pour les commandes de compilation de cette page, placez-vous ensuite à la racine du dossier `valareborn`, qui contient `meson.build` et `Dockerfile`. Une archive des sources convient aussi pour compiler ; l’historique Git est nécessaire pour [valider une version complète](/docs/validation/).
 
 Trois éléments sont à distinguer :
 
@@ -112,6 +112,29 @@ meson compile -C build-server
 
 Le résultat est une bibliothèque statique (`libvalareborn.a` sur les systèmes Unix), pas un serveur à lancer directement. Continuez avec [le projet autonome](/docs/application/) : son binaire inclut une page SSR et un formulaire. Vous pouvez utiliser [un premier composant](/docs/premier-composant/) dans ce projet.
 
+## Installer depuis l’archive source
+
+Si vous voulez installer la CLI sans conserver le clone, créez l’archive candidate et sa somme depuis la racine du checkout indiqué dans le [guide du premier projet](/docs/application/). Installez d’abord les dépendances serveur de votre système (la partie WebAssembly est facultative).
+
+```sh
+bash tools/package-release.sh dist
+cd dist
+archive=valareborn-0.1.0-rc.1.tar.gz
+sha256sum -c "$archive.sha256"
+work=$(mktemp -d)
+tar -xzf "$archive" -C "$work"
+cd "$work"
+VR_SOURCE="$PWD/${archive%.tar.gz}"
+prefix="$PWD/prefix"
+meson setup build-server "$VR_SOURCE" --wrap-mode=nodownload \
+  --prefix "$prefix" --bindir bin -Ddemo=disabled -Dtests=disabled
+meson compile -C build-server
+meson install -C build-server
+"$prefix/bin/valareborn" --version
+```
+
+Le préfixe contient la CLI. Le [parcours avec la CLI installée](/docs/application/#utiliser-la-cli-installee) réutilise `prefix` et `VR_SOURCE`. Le [guide de validation](/docs/validation/) présente aussi les vérifications de l’archive et du checkout complet.
+
 ## Configurer WASI
 
 Cette section est nécessaire uniquement pour compiler la démo et ses modules WebAssembly. Le build cherche `clang` et soit `wasm-ld`, soit l’une des variantes `wasm-ld-17` à `wasm-ld-19`. Il attend la libc WASI sous `lib/wasm32-wasi` dans le sysroot choisi. Pour la disposition Debian 13, `/usr` est déjà la valeur par défaut.
@@ -135,7 +158,7 @@ Si `build/` était déjà configuré, ajoutez `--reconfigure` à la commande. Le
 # Sur Debian 13 avec le sysroot fourni par les paquets :
 meson setup build --wrap-mode=nodownload -Ddemo=enabled -Dtests=enabled
 # Sautez la ligne précédente si vous avez déjà configuré ce build avec un SDK.
-meson compile -C build
+ meson compile -C build
 meson test -C build --print-errorlogs
 ./build/valareborn-demo serve
 ```
