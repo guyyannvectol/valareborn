@@ -116,6 +116,32 @@ namespace ValaReborn {
             return rows;
         }
 
+        internal delegate bool WriteOperation () throws DatabaseError;
+
+        internal bool write (WriteOperation operation) throws DatabaseError {
+            bool in_transaction = postgres_connection == null ? sqlite_connection.get_autocommit () == 0
+                : postgres_connection.get_transaction_status () != Postgres.TransactionStatus.IDLE;
+            if (in_transaction)
+                throw new DatabaseError.QUERY ("Une transaction est déjà ouverte");
+            query (postgres_connection == null ? "BEGIN IMMEDIATE" : "BEGIN ISOLATION LEVEL READ COMMITTED");
+            try {
+                bool result = operation ();
+                query ("COMMIT");
+                return result;
+            } catch (DatabaseError error) {
+                try { query ("ROLLBACK"); }
+                catch (DatabaseError rollback) { warning ("%s", rollback.message); }
+                throw error;
+            }
+        }
+
+        internal bool lock_record (Model model, int64 id) throws DatabaseError {
+            // PostgreSQL serializes writers for this source while allowing FK key-share locks.
+            // SQLite already holds the database write lock from BEGIN IMMEDIATE.
+            return query ("SELECT id FROM " + model.table + " WHERE id = $1"
+                + (postgres_connection == null ? "" : " FOR NO KEY UPDATE"), { id.to_string () }).length != 0;
+        }
+
         public void migrate (Migration[] changes) throws DatabaseError {
             for (int i = 0; i < changes.length; i++) {
                 if (changes[i].version != i + 1)
@@ -257,6 +283,127 @@ namespace ValaReborn {
         }
     }
 
+    /** A directed association backed by a junction table with source_id and target_id. */
+    public class ManyToMany : Object {
+        public Model source { get; private set; }
+        public Model target { get; private set; }
+        internal string table { get; private set; }
+        private string table_name;
+
+        public ManyToMany (string table, Model source, Model target) throws DatabaseError {
+            if (!Model.is_identifier (table) || table == "vr_migrations"
+                || table == source.table_name || table == target.table_name)
+                throw new DatabaseError.INVALID_MODEL ("Table de liaison invalide");
+            this.table_name = table;
+            this.table = Model.quote (table);
+            this.source = source;
+            this.target = target;
+        }
+
+        /** Both foreign keys cascade on deletion; the endpoint records are independent. */
+        public Migration create_table (int version) {
+            string index_name = table_name + "_target_idx";
+            if (index_name.length > 63)
+                index_name = table_name.substring (0, 35) + "_"
+                    + Checksum.compute_for_string (ChecksumType.SHA256, table_name).substring (0, 16) + "_target_idx";
+            return new Migration (version, {
+                "CREATE TABLE " + table
+                    + " (source_id BIGINT NOT NULL REFERENCES " + source.table + " (id) ON DELETE CASCADE,"
+                    + " target_id BIGINT NOT NULL REFERENCES " + target.table + " (id) ON DELETE CASCADE,"
+                    + " PRIMARY KEY (source_id, target_id))",
+                "CREATE INDEX " + Model.quote (index_name) + " ON " + table + " (target_id)"
+            });
+        }
+
+        /** Target rows in ascending target ID order, with the usual Model column layout. */
+        public GenericArray<Row> list (Database db, int64 source_id) throws DatabaseError {
+            string id = positive_id (source_id);
+            return db.query ("SELECT " + target.record_columns ("t") + target_join ()
+                + " WHERE link.source_id = $1 ORDER BY link.target_id", { id });
+        }
+
+        /** One query for up to 1000 IDs. Rows start with source ID, then the target record. */
+        public GenericArray<Row> list_batch (Database db, int64[] source_ids) throws DatabaseError {
+            if (source_ids.length > 1000)
+                throw new DatabaseError.INVALID_VALUE ("Trop d’identifiants pour un lot");
+            if (source_ids.length == 0)
+                return new GenericArray<Row> ();
+            string?[] parameters = new string?[source_ids.length];
+            string[] placeholders = new string[source_ids.length];
+            for (int i = 0; i < source_ids.length; i++) {
+                parameters[i] = positive_id (source_ids[i]);
+                placeholders[i] = "$%d".printf (i + 1);
+            }
+            return db.query ("SELECT link.source_id, " + target.record_columns ("t") + target_join ()
+                + " WHERE link.source_id IN (" + string.joinv (", ", placeholders) + ")"
+                + " ORDER BY link.source_id, link.target_id", parameters);
+        }
+
+        private string target_join () {
+            return " FROM " + table + " AS link JOIN " + target.table + " AS t ON t.id = link.target_id";
+        }
+
+        /** Returns false if the pair already exists. */
+        public bool add (Database db, int64 source_id, int64 target_id) throws DatabaseError {
+            return db.write (() => {
+                lock_source (db, source_id);
+                return insert_link (db, source_id, target_id);
+            });
+        }
+
+        /** Returns false if the pair is absent. */
+        public bool remove (Database db, int64 source_id, int64 target_id) throws DatabaseError {
+            return db.write (() => {
+                lock_source (db, source_id);
+                return db.query ("DELETE FROM " + table + " WHERE source_id = $1 AND target_id = $2"
+                    + " RETURNING target_id", { source_id.to_string (), positive_id (target_id) }).length != 0;
+            });
+        }
+
+        /** Replaces the set atomically. Duplicate IDs collapse; an empty set clears the links. */
+        public void replace (Database db, int64 source_id, int64[] target_ids) throws DatabaseError {
+            db.write (() => {
+                replace_in_transaction (db, source_id, target_ids);
+                return true;
+            });
+        }
+
+        internal void replace_in_transaction (Database db, int64 source_id, int64[] target_ids) throws DatabaseError {
+            lock_source (db, source_id);
+            db.query ("DELETE FROM " + table + " WHERE source_id = $1", { source_id.to_string () });
+            foreach (int64 target_id in target_ids)
+                insert_link (db, source_id, target_id);
+        }
+
+        private bool insert_link (Database db, int64 source_id, int64 target_id) throws DatabaseError {
+            return db.query ("INSERT INTO " + table + " (source_id, target_id) VALUES ($1, $2)"
+                + " ON CONFLICT (source_id, target_id) DO NOTHING RETURNING target_id",
+                { source_id.to_string (), positive_id (target_id) }).length != 0;
+        }
+
+        private void lock_source (Database db, int64 source_id) throws DatabaseError {
+            positive_id (source_id);
+            if (!db.lock_record (source, source_id))
+                throw new DatabaseError.CONSTRAINT ("Enregistrement source inexistant");
+        }
+
+        internal static string positive_id (int64 id) throws DatabaseError {
+            if (id <= 0)
+                throw new DatabaseError.INVALID_VALUE ("Identifiant invalide");
+            return id.to_string ();
+        }
+    }
+
+    public class MembershipFilter : Object {
+        public ManyToMany relation { get; private set; }
+        public int64 target_id { get; private set; }
+
+        public MembershipFilter (ManyToMany relation, int64 target_id) {
+            this.relation = relation;
+            this.target_id = target_id;
+        }
+    }
+
     /** Metadata and parameterized operations for records with an integer ID. */
     public class Model : Object {
         internal string table { get; private set; }
@@ -311,11 +458,18 @@ namespace ValaReborn {
 
         public Field[] get_columns () { return fields; }
 
-        private static bool is_identifier (string value) {
+        internal static bool is_identifier (string value) {
             return Regex.match_simple ("^[a-z][a-z0-9_]{0,62}\\z", value);
         }
 
         internal static string quote (string identifier) { return "\"%s\"".printf (identifier); }
+
+        internal string record_columns (string alias) {
+            var list = new StringBuilder (alias + ".id");
+            foreach (var field in fields)
+                list.append (", " + alias + "." + field.quoted_name ());
+            return list.str;
+        }
 
         /** Capture this migration at development time; keep its SQL unchanged once deployed. */
         public Migration create_table (int version) {
@@ -345,16 +499,22 @@ namespace ValaReborn {
          * Use foreign_key.column for a direct relation. Missing targets yield NULL.
          */
         public GenericArray<Row> list_related (Database db, string[] projection = {},
-                                               int limit = 100, int offset = 0,
-                                               EqualFilter[] filters = {}, string order_by = "id",
-                                               bool descending = true) throws DatabaseError {
+                                                int limit = 100, int offset = 0,
+                                                EqualFilter[] filters = {}, string order_by = "id",
+                                                bool descending = true) throws DatabaseError {
+            return list_with_memberships (db, {}, projection, limit, offset, filters, order_by, descending);
+        }
+
+        /** Like list_related, with additional AND filters on junction-table membership. */
+        public GenericArray<Row> list_with_memberships (Database db, MembershipFilter[] memberships,
+                                                        string[] projection = {}, int limit = 100, int offset = 0,
+                                                        EqualFilter[] filters = {}, string order_by = "id",
+                                                        bool descending = true) throws DatabaseError {
             if (limit < 1 || limit > 1000 || offset < 0)
                 throw new DatabaseError.INVALID_VALUE ("Pagination invalide");
             var aliases = new HashTable<string, string> (str_hash, str_equal);
             var joins = new StringBuilder ();
-            var select = new StringBuilder ("SELECT t0.id");
-            foreach (var field in fields)
-                select.append (", t0." + field.quoted_name ());
+            var select = new StringBuilder ("SELECT " + record_columns ("t0"));
             foreach (string path in projection)
                 select.append (", " + resolve_column (path, aliases, joins, null));
 
@@ -379,6 +539,15 @@ namespace ValaReborn {
                     }
                     where.append_printf (" = $%d", parameters.length);
                 }
+            }
+            foreach (var membership in memberships) {
+                if (membership.relation.source != this)
+                    throw new DatabaseError.INVALID_MODEL ("La relation appartient à un autre modèle source");
+                parameters += ManyToMany.positive_id (membership.target_id);
+                where.append (where.len == 0 ? " WHERE " : " AND ");
+                where.append_printf ("EXISTS (SELECT 1 FROM %s AS link"
+                    + " WHERE link.source_id = t0.id AND link.target_id = $%d)",
+                    membership.relation.table, parameters.length);
             }
             string sort = resolve_column (order_by, aliases, joins, null);
             string direction = descending ? " DESC" : " ASC";

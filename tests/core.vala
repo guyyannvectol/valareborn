@@ -157,10 +157,12 @@ private void database () {
         assert (items.update (db, second, { null, "8", "1" }));
         assert (model.remove (db, parent));
 
-        db.migrate ({ full[0], full[1], full[2], AuthStore.migration (4) });
+        full += AuthStore.migration (4);
+        db.migrate (full);
         assert (items.list (db).length == 2);
         relational_queries (db, model, items, first, second);
         account_sessions (db);
+        many_to_many (db, items, full, first, second);
     } catch (Error error) {
         Test.fail_printf ("%s", error.message);
     }
@@ -222,6 +224,89 @@ private void relational_queries (Database db, Model records, Model items, int64 
         Test.fail ();
     } catch (DatabaseError.INVALID_VALUE expected) {
     }
+}
+
+private void many_to_many (Database db, Model items, Migration[] previous, int64 first, int64 second)
+                          throws DatabaseError {
+    var tags = new Model ("tags", "Tags", { new TextField ("name", "Name") });
+    var relation = new ManyToMany ("item_tags", items, tags);
+    Migration[] changes = { previous[0], previous[1], previous[2], previous[3],
+        tags.create_table (5), relation.create_table (6) };
+    db.migrate (changes);
+    db.migrate (changes);
+    assert (items.list (db).length == 5 && relation.list (db, first).length == 0);
+
+    int64 red = tags.insert (db, { "Rouge" });
+    int64 blue = tags.insert (db, { "Bleu" });
+    assert (relation.add (db, first, red));
+    assert (!relation.add (db, first, red));
+    try {
+        db.query ("INSERT INTO item_tags (source_id, target_id) VALUES ($1, $2)",
+            { first.to_string (), red.to_string () });
+        Test.fail ();
+    } catch (DatabaseError.CONSTRAINT expected) {
+    }
+    try {
+        db.query ("INSERT INTO item_tags (source_id, target_id) VALUES ($1, $2)",
+            { int64.MAX.to_string (), red.to_string () });
+        Test.fail ();
+    } catch (DatabaseError.CONSTRAINT expected) {
+    }
+    try {
+        relation.add (db, first, int64.MAX);
+        Test.fail ();
+    } catch (DatabaseError.CONSTRAINT expected) {
+    }
+    try {
+        relation.replace (db, int64.MAX, {});
+        Test.fail ();
+    } catch (DatabaseError.CONSTRAINT expected) {
+    }
+    try {
+        relation.replace (db, first, { blue, int64.MAX });
+        Test.fail ();
+    } catch (DatabaseError.CONSTRAINT expected) {
+    }
+    var kept = relation.list (db, first);
+    assert (kept.length == 1 && kept[0].get_integer (0) == red);
+    db.query ("BEGIN");
+    try {
+        relation.replace (db, first, {});
+        Test.fail ();
+    } catch (DatabaseError.QUERY expected) {
+    }
+    db.query ("ROLLBACK");
+    assert (relation.list (db, first).length == 1);
+    relation.replace (db, first, { blue, red, red });
+    assert (relation.add (db, second, red));
+    var batch = relation.list_batch (db, { second, first, first, int64.MAX });
+    assert (batch.length == 3 && batch[0].get_integer (0) == first && batch[0].get (2) == "Rouge");
+    assert (batch[1].get_integer (1) == blue && batch[2].get_integer (0) == second);
+    assert (relation.list_batch (db, {}).length == 0);
+    assert (relation.list (db, int64.MAX).length == 0);
+
+    MembershipFilter[] membership = { new MembershipFilter (relation, red) };
+    var first_page = items.list_with_memberships (db, membership, { "record_id.title" }, 1, 0,
+        { new EqualFilter ("record_id.id", null) }, "record_id.title");
+    var next_page = items.list_with_memberships (db, membership, {}, 1, 1, {}, "record_id.title");
+    assert (first_page.length == 1 && first_page[0].get_integer (0) == second);
+    assert (next_page.length == 1 && next_page[0].get_integer (0) == first);
+    assert (items.list_with_memberships (db, membership, {}, 1, 2).length == 0);
+    assert (items.list_with_memberships (db, { new MembershipFilter (relation, red),
+                                             new MembershipFilter (relation, blue) }).length == 1);
+    assert (items.list_with_memberships (db, {}).length == 5);
+
+    assert (relation.remove (db, second, red));
+    assert (!relation.remove (db, second, red));
+    assert (!relation.remove (db, second, int64.MAX));
+    assert (relation.add (db, second, blue));
+    assert (items.remove (db, second));
+    assert (relation.list (db, second).length == 0 && tags.list (db).length == 2);
+    assert (tags.remove (db, red));
+    assert (items.list (db).length == 4 && relation.list (db, first).length == 1);
+    assert (db.query ("SELECT target_id FROM item_tags")[0].get_integer (0) == blue);
+    relation.replace (db, first, {});
+    assert (db.query ("SELECT source_id FROM item_tags").length == 0);
 }
 
 private void account_sessions (Database db) throws Error {

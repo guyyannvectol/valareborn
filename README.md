@@ -229,6 +229,14 @@ la tâche affiche un choix Oui/Non pour son statut et suggère des projets. Les
 listes se filtrent sur une valeur exacte (par exemple `Terminée` vaut `1` ou `0`).
 Un projet référencé par une tâche ne peut pas être supprimé.
 
+Créer les étiquettes sur <http://localhost:8080/admin/tags/>, puis les cocher
+dans les formulaires de création ou de modification des tâches. Décocher toutes
+les cases retire toutes les étiquettes de la tâche. Le menu « Étiquettes »
+filtre par étiquette et se combine avec le filtre et le tri existants, par
+exemple sur le nom du projet. Sans ce filtre, les tâches sans étiquette restent
+visibles. Supprimer une tâche ou une étiquette efface automatiquement ses liens
+dans `task_tags` ; les enregistrements de l’autre côté sont conservés.
+
 `account bootstrap` crée l’unique superutilisateur, avec toutes les permissions.
 Pour un autre compte, utiliser `account create IDENTIFIANT`, avec le même mode
 de saisie du mot de passe sur l’entrée standard. Le compte démarre sans
@@ -240,12 +248,15 @@ permissions. Par exemple, pour donner à `lecteur` un accès en lecture aux tâc
 ```
 
 Les permissions sont `tasks.view`, `tasks.create`, `tasks.update`, `tasks.delete`
-et leurs équivalents `projects.*`. Pour utiliser les formulaires d’un modèle,
+et leurs équivalents `projects.*` et `tags.*`. Pour utiliser les formulaires d’un modèle,
 octroyer `view` et les droits d’écriture voulus. Une modification de permission
 s’applique à la requête suivante, même si le compte est déjà connecté. Les
 suggestions et les noms de projets nécessitent `projects.view`, de même que
-le filtre et le tri par nom de projet. Le bouton « Se déconnecter » révoque
-la session en base.
+le filtre et le tri par nom de projet. `tags.view` est nécessaire pour afficher
+ou filtrer les étiquettes des tâches, et pour modifier leurs liens en plus de
+`tasks.create` ou `tasks.update`. Une modification de tâche sans champ
+d’affectation conserve ses liens. Le bouton « Se déconnecter » révoque la
+session en base.
 
 Les mots de passe sont salés et hachés par PBKDF2-HMAC-SHA-256 (600 000
 itérations via OpenSSL). Les sessions ont une durée de huit heures et utilisent un
@@ -259,7 +270,9 @@ Utiliser la même configuration pour les commandes `account`, `migrate` et `serv
 Les migrations sont appliquées au démarrage ou séparément avec
 `./build/valareborn-demo migrate`. Elles sont transactionnelles et enregistrées
 dans `vr_migrations`. La migration 4 ajoute les tables de comptes, permissions
-et sessions sans modifier les tâches, les projets ni leurs liens. Pour une base
+et sessions sans modifier les tâches, les projets ni leurs liens. Les
+migrations 5 et 6 ajoutent `tags` et `task_tags` ; les tâches existantes
+conservent leurs données et démarrent sans étiquette. Pour une base
 antérieure aux relations, les anciennes tâches reçoivent le statut « non
 terminée » et restent sans projet. Si l’admin utilisait `VR_ADMIN_PASSWORD`,
 créer le compte persistant avec `account bootstrap` après la mise à niveau.
@@ -323,6 +336,71 @@ Pour la page suivante, garder les mêmes filtres et le même tri et passer
 `20` comme offset. Seules les colonnes déclarées, `id` et les chemins
 directs `clé_étrangère.colonne` sont acceptés. Les migrations existantes
 suffisent pour utiliser cette API.
+
+### Relations plusieurs-à-plusieurs
+
+`ManyToMany` réutilise deux instances de `Model`. Créer la table de liaison
+après les deux tables référencées, en ajoutant les migrations à l’historique
+existant. Sur une base neuve, avec les modèles `projects` et `tasks` de
+l’exemple ci-dessus :
+
+```vala
+var tags = new Model ("tags", "Étiquettes", { new TextField ("name", "Nom") });
+var task_tags = new ManyToMany ("task_tags", tasks, tags);
+db.migrate ({ projects.create_table (1), tasks.create_table (2),
+    tags.create_table (3), task_tags.create_table (4) });
+
+int64 project_id = projects.insert (db, { "Refonte" });
+int64 task_id = tasks.insert (db, { "Maquette", "0", project_id.to_string () });
+int64 urgent = tags.insert (db, { "Urgent" });
+int64 client = tags.insert (db, { "Client" });
+task_tags.add (db, task_id, urgent);
+task_tags.replace (db, task_id, { urgent, client });
+var assigned_tags = task_tags.list (db, task_id); // id, nom
+task_tags.remove (db, task_id, client);
+
+var page = tasks.list_with_memberships (db, { new MembershipFilter (task_tags, urgent) },
+    { "project_id.name" }, 20, 0, {}, "project_id.name", false);
+var links = task_tags.list_batch (db, { task_id }); // id tâche, id étiquette, nom
+```
+
+Les identifiants doivent être strictement positifs. `add` renvoie `false`
+si la paire existe déjà ; `remove` renvoie `false` si elle est absente pour
+une source existante. Les écritures sur une source inexistante et les ajouts
+vers une cible inexistante lèvent `DatabaseError.CONSTRAINT`. Un identifiant
+inexistant en lecture ne renvoie aucun lien. `replace` déduplique les
+identifiants, accepte un ensemble vide et restaure les liens précédents si une
+écriture échoue. Ces opérations d’écriture ouvrent leur propre transaction :
+les appeler sur une connexion sans transaction en cours.
+
+Les résultats de `list_batch` sont triés par identifiant source puis cible ; un
+lot de 1 à 1 000 sources utilise une seule requête. `list_with_memberships`
+combine les appartenances par `AND` avec les filtres d’égalité, sans multiplier
+les lignes de la source. L’ordre et la pagination sont ceux de `list_related`
+(ordre stable à données constantes). Les collections ne sont pas projetables
+ni utilisables comme clés de tri ; la table de liaison ne porte pas de champs
+métier.
+
+`mount_admin_with_relation (app, "/admin/", db, task_tags, "Étiquettes", auth)`
+monte la source avec une collection. Monter la cible avec `mount_admin` sous le
+même préfixe pour gérer son catalogue. L’admin charge les liens en un lot pour
+la page et propose le catalogue complet dans chaque formulaire modifiable :
+cette interface est destinée aux petits catalogues. Les formulaires restent
+limités à 64 Kio. Une soumission avec sélection enregistre les champs de la tâche
+et remplace ses liens dans la même transaction.
+
+Pour rejouer les vérifications, compiler également la démo de `67852a1` et
+indiquer le chemin de son binaire :
+
+```sh
+meson test -C build --print-errorlogs
+python3 tests/admin.py /chemin/vers/demo-v4 build/valareborn-demo
+# Fournir deux bases de test PostgreSQL vides et distinctes.
+VR_TEST_POSTGRES='dbname=vr_core_test' meson test -C build --print-errorlogs
+VR_DATABASE_URL='dbname=vr_admin_test' python3 tests/admin.py /chemin/vers/demo-v4 build/valareborn-demo
+```
+
+### Channels
 
 `ChannelGroup` relie les WebSockets d’un groupe. Sans Redis, les messages sont
 diffusés dans le processus. Avec `VR_REDIS_HOST` et éventuellement `VR_REDIS_PORT`,

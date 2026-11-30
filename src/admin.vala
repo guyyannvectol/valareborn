@@ -2,6 +2,17 @@ namespace ValaReborn {
     /** A small form-based administrator for one registered model. */
     public static void mount_admin (Application app, string path, Database database, Model model,
                                     AdminAuth auth) {
+        mount_model_admin (app, path, database, model, auth, null, "");
+    }
+
+    /** Mounts the source model with one editable and filterable collection. */
+    public static void mount_admin_with_relation (Application app, string path, Database database,
+                                                  ManyToMany relation, string label, AdminAuth auth) {
+        mount_model_admin (app, path, database, relation.source, auth, relation, label);
+    }
+
+    private static void mount_model_admin (Application app, string path, Database database, Model model,
+                                           AdminAuth auth, ManyToMany? relation, string relation_label) {
         return_if_fail (Regex.match_simple ("^/(?:[a-zA-Z0-9_-]+/)+\\z", path));
         return_if_fail (auth.covers (path));
         app.add_handler (path, (server, message, request_path, query) => {
@@ -17,6 +28,7 @@ namespace ValaReborn {
                     return;
                 }
                 string permission = model.table_name + ".";
+                bool can_view_relation = relation != null && session.allows (relation.target.table_name + ".view");
                 switch (message.get_method ()) {
                     case "GET":
                     case "HEAD":
@@ -31,8 +43,14 @@ namespace ValaReborn {
                             message.set_status (400, null);
                             return;
                         }
+                        if (relation != null && !can_view_relation && query != null
+                            && (query.lookup ("related_id") ?? "") != "") {
+                            auth.permission_denied (message, session);
+                            return;
+                        }
                         Application.respond (message, 200, "text/html; charset=utf-8",
-                            admin_page (path, database, model, offset, query, auth, session));
+                            admin_page (path, database, model, offset, query, auth, session,
+                                can_view_relation ? relation : null, relation_label));
                         break;
                     case "POST":
                         var form = admin_form (app, message);
@@ -49,7 +67,12 @@ namespace ValaReborn {
                             auth.permission_denied (message, session);
                             return;
                         }
-                        if (admin_change (database, model, action, form))
+                        bool change_relation = relation != null && action != "delete" && form.contains ("related");
+                        if (change_relation && !can_view_relation) {
+                            auth.permission_denied (message, session);
+                            return;
+                        }
+                        if (admin_change (database, model, action, form, change_relation ? relation : null))
                             admin_redirect (message, path);
                         else
                             message.set_status (404, null);
@@ -65,7 +88,8 @@ namespace ValaReborn {
     }
 
     private static bool admin_change (Database database, Model model, string action,
-                                      HashTable<weak string, weak string> form) throws DatabaseError {
+                                      HashTable<weak string, weak string> form, ManyToMany? relation)
+                                     throws DatabaseError {
         int64 id = 0;
         if (action != "create" && (!parse_decimal (form.lookup ("id") ?? "", out id) || id <= 0))
             throw new DatabaseError.INVALID_VALUE ("Identifiant invalide");
@@ -76,14 +100,39 @@ namespace ValaReborn {
             string? value = form.lookup ("field_" + field.name);
             values += field.nullable && value == "" ? null : value;
         }
-        if (action == "update")
-            return model.update (database, id, values);
-        model.insert (database, values);
-        return true;
+        if (relation == null) {
+            if (action == "update")
+                return model.update (database, id, values);
+            model.insert (database, values);
+            return true;
+        }
+
+        // Use distinct field names because Soup.Form.decode stores one value per name.
+        if (form.lookup ("related") != "1")
+            throw new DatabaseError.INVALID_VALUE ("Formulaire de relation invalide");
+        int64[] target_ids = {};
+        foreach (unowned string key in form.get_keys ()) {
+            if (!key.has_prefix ("related_"))
+                continue;
+            int64 target_id;
+            if (!parse_decimal (key.substring ("related_".length), out target_id)
+                || target_id <= 0 || form.lookup (key) != "1")
+                throw new DatabaseError.INVALID_VALUE ("Identifiant de relation invalide");
+            target_ids += target_id;
+        }
+        return database.write (() => {
+            if (action == "create")
+                id = model.insert (database, values);
+            else if (!model.update (database, id, values))
+                return false;
+            relation.replace_in_transaction (database, id, target_ids);
+            return true;
+        });
     }
 
     private static string admin_page (string path, Database database, Model model, int offset,
-                                      HashTable<string, string>? query, AdminAuth auth, AccountSession session)
+                                      HashTable<string, string>? query, AdminAuth auth, AccountSession session,
+                                      ManyToMany? relation, string relation_label)
                                      throws DatabaseError {
         var html = new StringBuilder ();
         auth.append_navigation (html, session);
@@ -92,10 +141,29 @@ namespace ValaReborn {
         string permission = model.table_name + ".";
         bool can_update = session.allows (permission + "update");
         bool can_delete = session.allows (permission + "delete");
+        var choices = new GenericArray<Row> ();
+        int relation_label_index = 0;
+        string related_id = "";
+        MembershipFilter[] memberships = {};
+        if (relation != null) {
+            related_id = query == null ? "" : (query.lookup ("related_id") ?? "");
+            if (related_id != "") {
+                int64 target_id;
+                if (!parse_decimal (related_id, out target_id) || target_id <= 0)
+                    throw new DatabaseError.INVALID_VALUE ("Identifiant de filtre invalide");
+                related_id = target_id.to_string ();
+                memberships += new MembershipFilter (relation, target_id);
+            }
+            relation_label_index = admin_relation_label_index (relation.target.get_columns ());
+            choices = database.query ("SELECT " + relation.target.record_columns ("t")
+                + " FROM " + relation.target.table + " AS t ORDER BY t.id");
+        }
         if (session.allows (permission + "create")) {
             html.append_printf ("<h2>Créer</h2><form method=\"post\" action=\"%s\">", path);
             append_csrf (html, session.csrf_token);
             admin_fields (html, fields, null, true);
+            if (relation != null)
+                admin_many_fields (html, choices, null, relation_label_index, relation_label, true);
             html.append ("<button name=\"action\" value=\"create\">Ajouter</button></form>");
         }
         html.append ("<h2>Enregistrements</h2>");
@@ -111,13 +179,13 @@ namespace ValaReborn {
         }
         int base_count = columns.length;
         foreach (var field in fields) {
-            var relation = field as ForeignKey;
-            if (relation == null || !session.allows (relation.target.table_name + ".view"))
+            var foreign_key = field as ForeignKey;
+            if (foreign_key == null || !session.allows (foreign_key.target.table_name + ".view"))
                 continue;
-            var target_fields = relation.target.get_columns ();
+            var target_fields = foreign_key.target.get_columns ();
             int label_index = admin_relation_label_index (target_fields);
-            columns += relation.name + "." + (label_index == 0 ? "id" : target_fields[label_index - 1].name);
-            labels += "%s (%s)".printf (relation.label,
+            columns += foreign_key.name + "." + (label_index == 0 ? "id" : target_fields[label_index - 1].name);
+            labels += "%s (%s)".printf (foreign_key.label,
                 label_index == 0 ? "Identifiant" : target_fields[label_index - 1].label);
         }
         if ((column != "" && !(column in columns)) || !(order in columns))
@@ -129,10 +197,30 @@ namespace ValaReborn {
         EqualFilter[] filters = {};
         if (column != "" && value != "")
             filters += new EqualFilter (column, value);
-        var rows = model.list_related (database, columns[base_count:columns.length], 21, offset,
+        var rows = model.list_with_memberships (database, memberships, columns[base_count:columns.length], 21, offset,
             filters, order, direction == "desc");
-        admin_filter (html, path, columns, labels, column, value, order, direction);
-        for (uint i = 0; i < uint.min (rows.length, 20); i++) {
+        uint page_size = uint.min (rows.length, 20);
+        var links = new HashTable<string, GenericArray<Row>> (str_hash, str_equal);
+        if (relation != null) {
+            int64[] ids = {};
+            for (uint i = 0; i < page_size; i++) {
+                int64 id = rows[i].get_integer (0) ?? 0;
+                if (id > 0)
+                    ids += id;
+            }
+            foreach (var link in relation.list_batch (database, ids)) {
+                var source_id = link.get (0);
+                var group = links.lookup (source_id);
+                if (group == null) {
+                    group = new GenericArray<Row> ();
+                    links.insert (source_id, group);
+                }
+                group.add (link);
+            }
+        }
+        admin_filter (html, path, columns, labels, column, value, order, direction,
+            relation == null ? null : relation_label, choices, relation_label_index, related_id);
+        for (uint i = 0; i < page_size; i++) {
             var row = rows[i];
             var id = Markup.escape_text (row.get (0));
             if (can_update || can_delete) {
@@ -145,6 +233,9 @@ namespace ValaReborn {
             for (int j = base_count; j < columns.length; j++)
                 html.append_printf ("<p>%s : %s</p>", Markup.escape_text (labels[j]),
                     Markup.escape_text (row.get (j) ?? "—"));
+            if (relation != null)
+                admin_many_fields (html, choices, links.lookup (row.get (0)),
+                    relation_label_index, relation_label, can_update);
             if (can_update)
                 html.append ("<button name=\"action\" value=\"update\">Enregistrer</button> ");
             if (can_delete)
@@ -155,6 +246,8 @@ namespace ValaReborn {
         }
         var page_query = filters.length == 0 ? "" : "&amp;column=" + Uri.escape_string (column)
             + "&amp;value=" + Uri.escape_string (value, null, false);
+        if (related_id != "")
+            page_query += "&amp;related_id=" + related_id;
         page_query += "&amp;order=" + Uri.escape_string (order) + "&amp;direction=" + direction;
         if (offset > 0)
             html.append_printf ("<a href=\"?offset=%d%s\">Précédent</a> ", int.max (offset - 20, 0), page_query);
@@ -165,18 +258,66 @@ namespace ValaReborn {
     }
 
     private static void admin_filter (StringBuilder html, string path, string[] columns, string[] labels,
-                                      string column, string value, string order, string direction) {
+                                      string column, string value, string order, string direction,
+                                      string? relation_label, GenericArray<Row> choices, int label_index,
+                                      string related_id) {
         html.append_printf ("<form method=\"get\" action=\"%s\"><label>Colonne à filtrer "
             + "<select name=\"column\"><option value=\"\">Toutes</option>", path);
         admin_column_options (html, columns, labels, column);
         html.append_printf ("</select></label><label>Valeur exacte <input name=\"value\" value=\"%s\"></label>",
             Markup.escape_text (value));
+        if (relation_label != null) {
+            html.append_printf ("<label>%s <select name=\"related_id\"><option value=\"\">Toutes</option>",
+                Markup.escape_text (relation_label));
+            bool found = related_id == "";
+            foreach (var option in choices) {
+                bool selected = option.get (0) == related_id;
+                found |= selected;
+                html.append_printf ("<option value=\"%s\"%s>%s (#%s)</option>", option.get (0),
+                    selected ? " selected" : "", Markup.escape_text (option.get (label_index)), option.get (0));
+            }
+            if (!found)
+                html.append_printf ("<option value=\"%s\" selected>#%s (introuvable)</option>", related_id, related_id);
+            html.append ("</select></label>");
+        }
         html.append ("<label>Trier par <select name=\"order\">");
         admin_column_options (html, columns, labels, order);
         html.append_printf ("</select></label><label>Sens <select name=\"direction\">"
             + "<option value=\"desc\"%s>Décroissant</option><option value=\"asc\"%s>Croissant</option>"
             + "</select></label><button>Filtrer</button> <a href=\"%s\">Effacer</a></form>",
             direction == "desc" ? " selected" : "", direction == "asc" ? " selected" : "", path);
+    }
+
+    private static void admin_many_fields (StringBuilder html, GenericArray<Row> choices, GenericArray<Row>? links,
+                                           int label_index, string label, bool editable) {
+        string escaped_label = Markup.escape_text (label);
+        if (links != null) {
+            html.append_printf ("<p>%s : ", escaped_label);
+            for (uint i = 0; i < links.length; i++) {
+                if (i != 0)
+                    html.append (", ");
+                html.append (Markup.escape_text (links[i].get (label_index + 1)));
+            }
+            html.append ("</p>");
+        } else if (!editable) {
+            html.append_printf ("<p>%s : —</p>", escaped_label);
+        }
+        if (!editable)
+            return;
+
+        var selected = new GenericSet<string> (str_hash, str_equal);
+        if (links != null) {
+            foreach (var link in links)
+                selected.add (link.get (1));
+        }
+        html.append_printf ("<fieldset><legend>%s</legend><input type=\"hidden\" name=\"related\" value=\"1\">",
+            escaped_label);
+        foreach (var option in choices) {
+            html.append_printf ("<label><input type=\"checkbox\" name=\"related_%s\" value=\"1\"%s> %s (#%s)</label>",
+                option.get (0), selected.contains (option.get (0)) ? " checked" : "",
+                Markup.escape_text (option.get (label_index)), option.get (0));
+        }
+        html.append ("</fieldset>");
     }
 
     private static void admin_column_options (StringBuilder html, string[] columns, string[] labels, string selected) {
