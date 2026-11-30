@@ -23,6 +23,8 @@ framework = static_library('valareborn',
   vala_args: ['--vapidir=' + meson.current_source_dir() / 'src'],
   vala_header: 'valareborn.h',
   vala_vapi: 'valareborn.vapi',
+  install: not meson.is_subproject(),
+  install_dir: [get_option('libdir'), get_option('includedir'), get_option('datadir') / 'vala/vapi'],
 )
 valareborn_dep = declare_dependency(
   include_directories: include_directories('.'),
@@ -79,6 +81,15 @@ if build_demo
 endif
 
 if not meson.is_subproject()
+  # The installed library is static: consumers always need these link dependencies.
+  pkgconfig = import('pkgconfig')
+  pkgconfig.generate(framework,
+    description: 'Framework web ValaReborn',
+    requires: core_dependencies,
+    variables: {'vapidir': '${datadir}/vala/vapi'},
+  )
+  install_data('src/valareborn.deps', install_dir: get_option('datadir') / 'vala/vapi')
+
   configure_file(
     input: 'tools/valareborn',
     output: 'valareborn',

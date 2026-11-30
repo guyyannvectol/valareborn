@@ -12,7 +12,7 @@ Vous pouvez lire la documentation depuis n’importe quel navigateur moderne. Po
 
 ## Récupérer les sources
 
-Le [guide du premier projet](/docs/application/) indique comment cloner la candidate publique depuis GitHub et lancer une application. Pour les commandes de compilation de cette page, placez-vous ensuite à la racine du dossier `valareborn`, qui contient `meson.build` et `Dockerfile`. Une archive des sources convient aussi pour compiler ; l’historique Git est nécessaire pour [valider une version complète](/docs/validation/).
+Pour les parcours avancés, récupérez un checkout de [ValaReborn sur GitHub](https://github.com/guyyannvectol/valareborn) ou extrayez une archive des sources. Placez-vous à la racine du dossier `valareborn`, qui contient `meson.build` et `Dockerfile`. L’historique Git est nécessaire pour [valider une version complète](/docs/validation/).
 
 Trois éléments sont à distinguer :
 
@@ -110,16 +110,26 @@ meson setup build-server --wrap-mode=nodownload -Ddemo=disabled -Dtests=disabled
 meson compile -C build-server
 ```
 
-Le résultat est une bibliothèque statique (`libvalareborn.a` sur les systèmes Unix), pas un serveur à lancer directement. Continuez avec [le projet autonome](/docs/application/) : son binaire inclut une page SSR et un formulaire. Vous pouvez utiliser [un premier composant](/docs/premier-composant/) dans ce projet.
+Le résultat est une bibliothèque statique (`libvalareborn.a` sur les systèmes Unix). Pour obtenir une page SSR et un formulaire, lancez [une application avec les sources locales](#developper-avec-un-sous-projet).
+
+## Construire le paquet Debian
+
+Sur Debian 13, installez les [dépendances de compilation](#debian-13-ubuntu-24-04-et-distributions-derivees) du serveur. Depuis une révision qui contient le script d’empaquetage :
+
+```sh
+bash tools/package-deb.sh dist
+```
+
+Utilisez le `.deb` créé dans `dist/` pour suivre le [guide du premier projet](/docs/application/).
 
 ## Installer depuis l’archive source
 
-Si vous voulez installer la CLI sans conserver le clone, créez l’archive candidate et sa somme depuis la racine du checkout indiqué dans le [guide du premier projet](/docs/application/). Installez d’abord les dépendances serveur de votre système (la partie WebAssembly est facultative).
+Pour installer la CLI et la bibliothèque dans un préfixe local, créez l’archive et sa somme depuis une révision qui contient `valareborn run`. Installez d’abord les dépendances serveur de votre système.
 
 ```sh
+archive="valareborn-$(cat VERSION).tar.gz"
 bash tools/package-release.sh dist
 cd dist
-archive=valareborn-0.1.0-rc.1.tar.gz
 sha256sum -c "$archive.sha256"
 work=$(mktemp -d)
 tar -xzf "$archive" -C "$work"
@@ -127,13 +137,38 @@ cd "$work"
 VR_SOURCE="$PWD/${archive%.tar.gz}"
 prefix="$PWD/prefix"
 meson setup build-server "$VR_SOURCE" --wrap-mode=nodownload \
-  --prefix "$prefix" --bindir bin -Ddemo=disabled -Dtests=disabled
+  --prefix "$prefix" --bindir bin --libdir lib -Ddemo=disabled -Dtests=disabled
 meson compile -C build-server
 meson install -C build-server
-"$prefix/bin/valareborn" --version
+export PATH="$prefix/bin:$PATH"
+export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+valareborn new mon-app
+cd mon-app
+valareborn run
 ```
 
-Le préfixe contient la CLI. Le [parcours avec la CLI installée](/docs/application/#utiliser-la-cli-installee) réutilise `prefix` et `VR_SOURCE`. Le [guide de validation](/docs/validation/) présente aussi les vérifications de l’archive et du checkout complet.
+## Développer avec un sous-projet
+
+Pour modifier le framework en même temps que votre application, fournissez
+un checkout local à Meson. Depuis la racine du framework :
+
+```sh
+VR_SOURCE="$PWD"
+tools/valareborn new ../mon-app
+cd ../mon-app
+mkdir -p subprojects
+ln -s "$VR_SOURCE" subprojects/valareborn
+meson setup build --wrap-mode=nodownload
+meson compile -C build
+./build/vr-app
+```
+
+Le sous-projet local a priorité sur une bibliothèque installée. Les projets
+existants qui utilisent `valareborn_dep` gardent les mêmes commandes, y
+compris avec le tag public `v0.1.0-rc.1`. Pour partager un projet qui embarque
+les sources, vous pouvez remplacer le lien symbolique par un sous-module Git
+épinglé à un commit ; chaque collaborateur le récupère avec
+`git submodule update --init`.
 
 ## Configurer WASI
 

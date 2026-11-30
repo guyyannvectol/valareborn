@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Create a ValaReborn server application from the bundled starter."""
+"""Create and run a ValaReborn server application."""
 
 import argparse
+import fcntl
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 
 
@@ -14,12 +17,17 @@ STARTER = {
 project('vr-app', ['vala', 'c'], version: '0.1.0', meson_version: '>=1.2.0')
 
 fs = import('fs')
-if not fs.is_file('subprojects/valareborn/meson.build')
-  error('Fournissez ValaReborn dans subprojects/valareborn (voir README.md).')
+if fs.is_file('subprojects/valareborn/meson.build')
+  vr = subproject('valareborn', default_options: ['demo=disabled', 'tests=disabled'])
+  executable('vr-app', 'main.vala', dependencies: vr.get_variable('valareborn_dep'))
+else
+  vr = dependency('valareborn', method: 'pkg-config', required: false)
+  if not vr.found()
+    error('Installez le paquet ValaReborn et réessayez (voir README.md).')
+  endif
+  executable('vr-app', 'main.vala', dependencies: vr,
+    vala_args: ['--vapidir=' + vr.get_variable(pkgconfig: 'vapidir')])
 endif
-
-vr = subproject('valareborn', default_options: ['demo=disabled', 'tests=disabled'])
-executable('vr-app', 'main.vala', dependencies: vr.get_variable('valareborn_dep'))
 """,
     "main.vala": r'''using ValaReborn;
 
@@ -73,7 +81,12 @@ int main () {
         });
         app.listen ((uint) port);
         print ("http://127.0.0.1:%d/\n", port);
+        stdout.flush ();
         new MainLoop ().run ();
+    } catch (IOError.ADDRESS_IN_USE error) {
+        int alternative = port == 9000 ? 9001 : 9000;
+        stderr.printf ("Le port %d est occupé. Essayez : PORT=%d valareborn run\n", port, alternative);
+        return 1;
     } catch (Error error) {
         stderr.printf ("%s\n", error.message);
         return 1;
@@ -87,50 +100,20 @@ int main () {
 Application SSR en Vala : `/` affiche l’accueil, `/formulaire/` affiche et
 valide un formulaire HTML. Le serveur écoute uniquement en boucle locale.
 
-## Dépendances et compilation
-
-Sous Debian 13 :
-
-```sh
-sudo apt install build-essential valac meson ninja-build pkg-config \\
-  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
-```
-
-Meson attend les sources de ValaReborn dans `subprojects/valareborn`. Le
-générateur ne les télécharge pas. Pour utiliser l’archive source de la même
-version que `valareborn --version`, placez son dossier extrait à cet emplacement :
+Sur Debian 13, installez votre paquet local ValaReborn avec
+`sudo apt install ./<paquet>.deb`. Il fournit la bibliothèque et les outils
+nécessaires pour compiler l’application.
 
 ```sh
-VR_SOURCE=/chemin/absolu/vers/valareborn-extrait
-mkdir -p subprojects
-cp -R "$VR_SOURCE" subprojects/valareborn
-meson setup build --wrap-mode=nodownload
-meson compile -C build
-./build/vr-app
+valareborn run
 ```
 
-Ouvrez <http://127.0.0.1:8080/>. Pour changer de port :
-`PORT=9000 ./build/vr-app`.
+Ouvrez l’adresse affichée (par défaut <http://127.0.0.1:8080/>).
+Arrêtez le serveur avec `Ctrl+C`, modifiez `Home.render()` dans `main.vala`,
+puis relancez `valareborn run`. Pour changer de port : `PORT=9000 valareborn run`.
 
-En développement, vous pouvez remplacer la copie par un lien symbolique vers
-un checkout local. Pour versionner cette dépendance, vous pouvez utiliser un
-sous-module Git à la place. Commencez avec un emplacement libre pour
-`subprojects/valareborn`. Choisissez une URL accessible aux collaborateurs
-(`VR_GIT_URL`) et le SHA d’un commit du framework qui contient le générateur
-(`VR_COMMIT`). Si vous avez déjà créé le lien symbolique d’essai, retirez-le
-avec `unlink subprojects/valareborn` avant d’ajouter le sous-module :
-
-```sh
-git init
-git submodule add "$VR_GIT_URL" subprojects/valareborn
-git -C subprojects/valareborn checkout --detach "$VR_COMMIT"
-git add .gitmodules subprojects/valareborn .gitignore README.md meson.build main.vala
-git commit -m "Crée l’application et épingle ValaReborn"
-```
-
-Le projet enregistre le commit exact du sous-module. Après un clone du projet,
-`git submodule update --init` récupère explicitement cette révision ; les
-commandes Meson restent les mêmes.
+Pour travailler avec les sources du framework, consultez le
+[guide d’installation avancé](https://valareborn.com/docs/installation/#developper-avec-un-sous-projet).
 """,
     ".gitignore": "/build/\n",
 }
@@ -151,6 +134,20 @@ def create_project(destination):
         project.rename(destination)
 
 
+def run_project():
+    if not Path("meson.build").is_file():
+        raise RuntimeError("lancez cette commande depuis le dossier du projet (avec meson.build)")
+    build = Path("build")
+    build.mkdir(exist_ok=True)
+    with (build / ".valareborn.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not (build / "build.ninja").is_file() or not (build / "meson-private/coredata.dat").is_file():
+            subprocess.run(["meson", "setup", build, "--wrap-mode=nodownload"], check=True)
+        subprocess.run(["meson", "compile", "-C", build], check=True)
+    executable = str(build / "vr-app")
+    os.execv(executable, [executable])
+
+
 def main():
     parser = argparse.ArgumentParser(prog="valareborn")
     version = VERSION
@@ -160,12 +157,20 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     new = commands.add_parser("new", help="générer une application SSR")
     new.add_argument("dossier", type=Path)
+    commands.add_parser("run", help="compiler et lancer l’application SSR")
     args = parser.parse_args()
     try:
-        create_project(args.dossier.expanduser().absolute())
+        if args.command == "run":
+            run_project()
+        else:
+            create_project(args.dossier.expanduser().absolute())
+            print(f"Application créée dans {args.dossier}. Lancez valareborn run depuis ce dossier.")
+    except KeyboardInterrupt:
+        parser.exit(130)
+    except subprocess.CalledProcessError as error:
+        parser.exit(error.returncode if error.returncode > 0 else 128 - error.returncode)
     except (OSError, RuntimeError) as error:
         parser.exit(1, f"valareborn : {error}\n")
-    print(f"Application créée dans {args.dossier}. Voir README.md pour fournir ValaReborn.")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate a release from Git, or install and test a versioned source archive."""
+"""Validate a release from Git, a source archive, or a Debian package."""
 
 import argparse
 from contextlib import contextmanager
@@ -72,6 +72,7 @@ def native_tools(work):
     meson = shutil.which("meson")
     if meson is None:
         raise RuntimeError("Outil natif absent : meson")
+    (native / "meson").symlink_to(Path(meson).absolute())
     home = work / "home"
     home.mkdir()
     env = {"PATH": str(native), "CC": "gcc", "HOME": str(home), "LC_ALL": "C.UTF-8",
@@ -112,15 +113,59 @@ def validate_archive(archive, work):
     print(reported, flush=True)
 
     app = work / "mon-app"
-    run(cli, "new", app, cwd=work, env=env)
-    framework = app / "subprojects/valareborn"
-    shutil.copytree(source, framework)
-    run(meson, "setup", "build", "--wrap-mode=nodownload", cwd=app, env=env)
-    run(meson, "compile", "-C", "build", cwd=app, env=env)
+    pc, = prefix.rglob("valareborn.pc")
+    env["PKG_CONFIG_PATH"] = os.pathsep.join(filter(None, (str(pc.parent), env.get("PKG_CONFIG_PATH"))))
+    run(cli, "new", app.name, cwd=work, env=env)
     sys.path.insert(0, str(source / "tests"))
     from standalone_app import check_http
 
-    check_http(app, env=env)
+    check_http(app, env=env, cli=cli)
+    assert not (app / "subprojects").exists()
+
+
+def validate_deb(package, work):
+    release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines()
+                   if "=" in line)
+    if release.get("ID") != "debian" or release.get("VERSION_ID", "").strip('"') != "13":
+        raise RuntimeError("utilisez une instance Debian 13 propre")
+    if shutil.which("valareborn") or shutil.which("valac"):
+        raise RuntimeError("ValaReborn et la chaîne Vala doivent être absents avant le test")
+
+    apt_env = {**ENV, "DEBIAN_FRONTEND": "noninteractive"}
+    run("apt-get", "update", env=apt_env)
+    run("apt", "install", "-y", "--no-install-recommends", package, env=apt_env, timeout=600)
+    for tool in ("git", "clang", "wasm-ld"):
+        assert not shutil.which(tool), f"Outil inattendu : {tool}"
+    assert not list(Path("/usr/lib").glob("wasm32-wasi*/libc.a")), "Un sysroot WASI est installé"
+
+    run("valareborn", "--version")
+    run("valareborn", "new", "mon-app", cwd=work)
+    app = work / "mon-app"
+    sys.path.insert(0, str(ROOT / "tests"))
+    from standalone_app import check_http
+
+    check_http(app, env=ENV, cli="valareborn", port=8080)
+    assert not (app / "subprojects").exists()
+    pcdir = output("pkg-config", "--variable=pcfiledir", "valareborn")
+    library = Path(pcdir).parent / "libvalareborn.a"
+    build = app / "build"
+    assert str(library) in (build / "build.ninja").read_text()
+
+    binary = build / "vr-app"
+    initial_build = binary.stat().st_mtime_ns
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 8080))
+        listener.listen()
+        conflict = subprocess.run(["valareborn", "run"], cwd=app, env=ENV, timeout=30,
+                                  capture_output=True, text=True)
+        assert conflict.returncode == 1, conflict
+        assert "PORT=9000 valareborn run" in conflict.stderr, conflict.stderr
+        assert binary.stat().st_mtime_ns == initial_build, "Le build existant a été recompilé"
+
+    main = app / "main.vala"
+    title = "Bienvenue dans mon application"
+    main.write_text(main.read_text().replace("Bienvenue dans ValaReborn", title))
+    check_http(app, env={**ENV, "PORT": "9000"}, cli="valareborn", port=9000, title=title)
 
 
 def build(source, directory, *options):
@@ -266,8 +311,11 @@ def compose(source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=Path,
-                        help="tester uniquement l’installation et l’application SSR depuis cette archive")
+    artifact = parser.add_mutually_exclusive_group()
+    artifact.add_argument("--archive", type=Path,
+                          help="tester uniquement l’installation et l’application SSR depuis cette archive")
+    artifact.add_argument("--deb", type=Path,
+                          help="installer et tester le paquet dans une instance Debian 13 propre")
     parser.add_argument("--allow-missing-compose", action="store_true",
                         help="ne pas échouer si aucun moteur de conteneurs n’est opérationnel")
     parser.add_argument("--install-browser-deps", action="store_true",
@@ -275,10 +323,8 @@ def main():
     args = parser.parse_args()
     if not __debug__:
         parser.error("lancer Python sans -O : les tests utilisent assert")
-    if args.archive and args.allow_missing_compose:
-        parser.error("--allow-missing-compose ne s’applique pas au parcours archive")
-    if args.archive and args.install_browser_deps:
-        parser.error("--install-browser-deps ne s’applique pas au parcours archive")
+    if (args.archive or args.deb) and (args.allow_missing_compose or args.install_browser_deps):
+        parser.error("les options de la validation complète ne s’appliquent pas aux artefacts")
     results = []
 
     def step(name, action, *, blocked=False):
@@ -301,6 +347,12 @@ def main():
         with tempfile.TemporaryDirectory(prefix="vr-archive-") as directory:
             ok = step("Archive source : installation, SSR et formulaire sans Git ni WebAssembly",
                       lambda: validate_archive(args.archive.resolve(), Path(directory)))
+        return int(not ok)
+
+    if args.deb:
+        with tempfile.TemporaryDirectory(prefix="vr-deb-") as directory:
+            ok = step("Paquet Debian 13 : installation, démarrage, SSR et formulaire",
+                      lambda: validate_deb(args.deb.resolve(), Path(directory)))
         return int(not ok)
 
     with tempfile.TemporaryDirectory(prefix="vr-release-") as directory:
