@@ -1,1 +1,3 @@
+option('demo', type: 'feature', value: 'auto', description: 'Build the demo and its WebAssembly assets')
+option('tests', type: 'feature', value: 'auto', description: 'Enable framework tests (demo HTTP tests require the demo)')
 option('wasi_sysroot', type: 'string', value: '/usr', description: 'WASI libc sysroot')

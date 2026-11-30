@@ -5,7 +5,59 @@ navigation côté navigateur, routeur HTTP, formulaires serveur, export statique
 et groupes WebSocket. La démonstration n’a pas de JavaScript applicatif ; le
 framework embarque le pont JavaScript pour le DOM, WebAssembly et les WebSockets.
 
-## Démarrer
+## Créer une application serveur indépendante
+
+Sous Debian 13, installer les outils natifs et les bibliothèques du framework :
+
+```sh
+sudo apt install build-essential valac meson ninja-build pkg-config git python3 \
+  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
+```
+
+Depuis un checkout de ValaReborn qui contient le générateur :
+
+```sh
+VR_SOURCE="$(pwd)"
+export PATH="$VR_SOURCE/tools:$PATH"
+valareborn new ../mon-app
+cd ../mon-app
+mkdir -p subprojects
+ln -s "$VR_SOURCE" subprojects/valareborn
+meson setup build --wrap-mode=nodownload
+meson compile -C build
+./build/vr-app
+```
+
+Ouvrir <http://127.0.0.1:8080/> puis suivre le lien vers le formulaire. On
+peut aussi essayer directement le GET et le POST :
+
+```sh
+curl http://127.0.0.1:8080/formulaire/
+curl --data-urlencode 'nom=Camille' http://127.0.0.1:8080/formulaire/
+```
+
+`valareborn new` accepte un nouveau dossier ou un dossier vide et ne récupère
+aucune dépendance. Le lien vers le checkout est pratique pour travailler en
+local ; le `README.md` généré explique comment le remplacer par un sous-module
+Git épinglé à un commit pour partager le projet.
+
+Pour intégrer le framework dans un projet existant, fournir ses sources
+dans `subprojects/valareborn`, puis utiliser la dépendance Meson exportée :
+
+```meson
+vr = subproject('valareborn', default_options: ['demo=disabled', 'tests=disabled'])
+executable('mon-app', 'main.vala', dependencies: vr.get_variable('valareborn_dep'))
+```
+
+En mode sous-projet, `demo` et `tests` sont désactivés par défaut. Une
+application serveur n’a besoin ni de Clang, ni de `wasm-ld`, ni de sysroot
+WASI. Depuis le dépôt du framework, `meson setup build-server -Ddemo=disabled`
+permet de lancer `meson test -C build-server --print-errorlogs` pour vérifier
+le noyau et le projet généré sans la démo. Ajouter `-Dtests=disabled` pour
+compiler seulement la bibliothèque. `meson install -C build-server` installe
+la commande `valareborn` dans le `bindir` du préfixe choisi.
+
+## Démarrer la démonstration
 
 Sous Debian 13 :
 
