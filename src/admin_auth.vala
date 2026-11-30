@@ -88,18 +88,14 @@ namespace ValaReborn {
             string? csrf = read_cookie (message, LOGIN_COOKIE);
             var input = new LoginInput ();
             if (method == "POST") {
-                try {
-                    var form = read_admin_form (app, message, out input.status);
-                    if (form != null) {
-                        if (!valid_token (csrf) || !secure_equal (form.lookup ("csrf"), csrf)) {
-                            input.status = 403;
-                        } else {
-                            input.username = form.lookup ("username") ?? "";
-                            input.password = form.lookup ("password") ?? "";
-                        }
+                var form = read_admin_form (app, message, out input.status);
+                if (form != null) {
+                    if (!valid_token (csrf) || !secure_equal (form.lookup ("csrf"), csrf)) {
+                        input.status = 403;
+                    } else {
+                        input.username = form.lookup ("username") ?? "";
+                        input.password = form.lookup ("password") ?? "";
                     }
-                } catch (DatabaseError error) {
-                    input.error = error;
                 }
             }
             if (executor != null && (valid_token (session) || input.password != null)) {
@@ -120,7 +116,6 @@ namespace ValaReborn {
 
         private class LoginInput : Object {
             public uint status;
-            public Error? error;
             public string? username;
             public string? password;
         }
@@ -157,8 +152,6 @@ namespace ValaReborn {
                 login_page (message, page_csrf, false);
                 return;
             }
-            if (input.error != null)
-                throw input.error.copy ();
             if (input.status != 0) {
                 message.set_status (input.status, null);
                 return;
@@ -259,8 +252,7 @@ namespace ValaReborn {
         message.set_status (405, null);
     }
 
-    internal static HashTable<weak string, weak string>? admin_form (Application app, Soup.ServerMessage message)
-                                                                     throws DatabaseError {
+    internal static FormData? admin_form (Application app, Soup.ServerMessage message) {
         uint status;
         var form = read_admin_form (app, message, out status);
         if (status != 0)
@@ -268,33 +260,12 @@ namespace ValaReborn {
         return form;
     }
 
-    private static HashTable<weak string, weak string>? read_admin_form (Application app, Soup.ServerMessage message,
-                                                                        out uint status) throws DatabaseError {
-        status = 0;
+    private static FormData? read_admin_form (Application app, Soup.ServerMessage message, out uint status) {
         if (!app.same_origin (message)) {
             status = 403;
             return null;
         }
-        if (message.get_request_headers ().get_content_type (null) != "application/x-www-form-urlencoded") {
-            status = 415;
-            return null;
-        }
-        var body = message.get_request_body ().flatten ();
-        if (body.get_size () > 65536) {
-            status = 413;
-            return null;
-        }
-        var data = body.get_data ();
-        // Terminate raw bytes before passing them to libsoup's form parser.
-        var form = new uint8[data.length + 1];
-        for (int i = 0; i < data.length; i++) {
-            if (data[i] == 0)
-                throw new DatabaseError.INVALID_VALUE ("Formulaire invalide");
-            form[i] = data[i];
-        }
-        if (((string) form).contains ("%00"))
-            throw new DatabaseError.INVALID_VALUE ("Formulaire invalide");
-        return Soup.Form.decode ((string) form);
+        return FormData.read (message, out status);
     }
 
     internal static void admin_error (Soup.ServerMessage message, Error error) {

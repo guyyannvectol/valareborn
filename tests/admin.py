@@ -34,9 +34,9 @@ class Admin:
         self.origin = f"http://localhost:{port}"
         self.opener = build_opener(NoRedirect(), HTTPCookieProcessor(CookieJar()))
 
-    def request(self, path, expected=200, data=None):
-        body = None if data is None else urlencode(data).encode()
-        request = Request(self.origin + path, body, {"Origin": self.origin})
+    def request(self, path, expected=200, data=None, *, headers=None, location=None):
+        body = data if data is None or isinstance(data, bytes) else urlencode(data).encode()
+        request = Request(self.origin + path, body, {"Origin": self.origin, **(headers or {})})
         try:
             response = self.opener.open(request, timeout=3)
         except HTTPError as error:
@@ -44,6 +44,8 @@ class Admin:
         with response:
             html = response.read().decode()
             assert response.code == expected, (path, response.code, expected, html[:300])
+            if location is not None:
+                assert response.headers["Location"] == location
             return html
 
     def login(self, username):

@@ -15,6 +15,9 @@ namespace ValaReborn {
                                            AdminAuth auth, ManyToMany? relation, string relation_label) {
         return_if_fail (Regex.match_simple ("^/(?:[a-zA-Z0-9_-]+/)+\\z", path));
         return_if_fail (auth.covers (path));
+        var create_schema = new FormSchema ();
+        foreach (var field in model.get_columns ())
+            create_schema.add_model_field ("field_" + field.name, field);
         app.add_handler (path, (server, message, request_path, query) => {
             if (request_path != path) {
                 message.set_status (404, null);
@@ -50,9 +53,25 @@ namespace ValaReborn {
                             auth.permission_denied (message, session);
                             return;
                         }
-                        bool change_relation = relation != null && action != "delete" && form.contains ("related");
+                        bool change_relation = relation != null && action != "delete" && form.lookup ("related") != null;
                         if (change_relation && !can_view_relation) {
                             auth.permission_denied (message, session);
+                            return;
+                        }
+                        var created = action == "create" ? create_schema.bind (form) : null;
+                        if (created != null && !created.valid) {
+                            var html = new StringBuilder ();
+                            auth.append_navigation (html, session);
+                            html.append_printf ("<h1>%s</h1>", Markup.escape_text (model.label));
+                            var choices = can_view_relation ? admin_many_choices (database, relation)
+                                : new GenericArray<Row> ();
+                            int label_index = can_view_relation
+                                ? admin_relation_label_index (relation.target.get_columns ()) : 0;
+                            admin_create_form (html, path, model.get_columns (), session,
+                                choices, label_index, can_view_relation ? relation_label : null, created,
+                                change_relation ? form : null);
+                            admin_relation_options (html, database, model.get_columns (), session);
+                            Application.respond (message, 400, "text/html; charset=utf-8", admin_document (html.str));
                             return;
                         }
                         if (admin_change (database, model, action, form, change_relation ? relation : null))
@@ -170,7 +189,7 @@ namespace ValaReborn {
     }
 
     private static bool admin_change (Database database, Model model, string action,
-                                      HashTable<weak string, weak string> form, ManyToMany? relation)
+                                      FormData form, ManyToMany? relation)
                                      throws DatabaseError {
         int64 id = 0;
         if (action != "create" && (!parse_decimal (form.lookup ("id") ?? "", out id) || id <= 0))
@@ -178,6 +197,7 @@ namespace ValaReborn {
         if (action == "delete")
             return model.remove (database, id);
         string?[] values = {};
+        // The ORM still takes raw values: custom field normalization need not be idempotent.
         foreach (var field in model.get_columns ()) {
             string? value = form.lookup ("field_" + field.name);
             values += field.nullable && value == "" ? null : value;
@@ -189,11 +209,11 @@ namespace ValaReborn {
             return true;
         }
 
-        // Use distinct field names because Soup.Form.decode stores one value per name.
+        // Each selected target is represented by its own control name.
         if (form.lookup ("related") != "1")
             throw new DatabaseError.INVALID_VALUE ("Formulaire de relation invalide");
         int64[] target_ids = {};
-        foreach (unowned string key in form.get_keys ()) {
+        foreach (unowned string key in form.get_names ()) {
             if (!key.has_prefix ("related_"))
                 continue;
             int64 target_id;
@@ -237,17 +257,11 @@ namespace ValaReborn {
                 memberships += new MembershipFilter (relation, target_id);
             }
             relation_label_index = admin_relation_label_index (relation.target.get_columns ());
-            choices = database.query ("SELECT " + relation.target.record_columns ("t")
-                + " FROM " + relation.target.table + " AS t ORDER BY t.id");
+            choices = admin_many_choices (database, relation);
         }
-        if (session.allows (permission + "create")) {
-            html.append_printf ("<h2>Créer</h2><form method=\"post\" action=\"%s\">", path);
-            append_csrf (html, session.csrf_token);
-            admin_fields (html, fields, null, true);
-            if (relation != null)
-                admin_many_fields (html, choices, null, relation_label_index, relation_label, true);
-            html.append ("<button name=\"action\" value=\"create\">Ajouter</button></form>");
-        }
+        if (session.allows (permission + "create"))
+            admin_create_form (html, path, fields, session, choices, relation_label_index,
+                relation != null ? relation_label : null);
         html.append ("<h2>Enregistrements</h2>");
         string column = query.column;
         string value = query.value;
@@ -370,8 +384,24 @@ namespace ValaReborn {
             direction == "desc" ? " selected" : "", direction == "asc" ? " selected" : "", path);
     }
 
+    private static GenericArray<Row> admin_many_choices (Database database, ManyToMany relation) throws DatabaseError {
+        return database.query ("SELECT " + relation.target.record_columns ("t")
+            + " FROM " + relation.target.table + " AS t ORDER BY t.id");
+    }
+
+    private static void admin_create_form (StringBuilder html, string path, Field[] fields, AccountSession session,
+                                           GenericArray<Row> choices, int label_index, string? relation_label,
+                                           FormResult? result = null, FormData? form = null) {
+        html.append_printf ("<h2>Créer</h2><form method=\"post\" action=\"%s\">", path);
+        append_csrf (html, session.csrf_token);
+        admin_fields (html, fields, null, true, result);
+        if (relation_label != null)
+            admin_many_fields (html, choices, null, label_index, relation_label, true, form);
+        html.append ("<button name=\"action\" value=\"create\">Ajouter</button></form>");
+    }
+
     private static void admin_many_fields (StringBuilder html, GenericArray<Row> choices, GenericArray<Row>? links,
-                                           int label_index, string label, bool editable) {
+                                           int label_index, string label, bool editable, FormData? form = null) {
         string escaped_label = Markup.escape_text (label);
         if (links != null) {
             html.append_printf ("<p>%s : ", escaped_label);
@@ -395,9 +425,10 @@ namespace ValaReborn {
         html.append_printf ("<fieldset><legend>%s</legend><input type=\"hidden\" name=\"related\" value=\"1\">",
             escaped_label);
         foreach (var option in choices) {
+            string id = option.get (0);
             html.append_printf ("<label><input type=\"checkbox\" name=\"related_%s\" value=\"1\"%s> %s (#%s)</label>",
-                option.get (0), selected.contains (option.get (0)) ? " checked" : "",
-                Markup.escape_text (option.get (label_index)), option.get (0));
+                id, selected.contains (id) || form?.lookup ("related_" + id) == "1" ? " checked" : "",
+                Markup.escape_text (option.get (label_index)), id);
         }
         html.append ("</fieldset>");
     }
@@ -408,18 +439,23 @@ namespace ValaReborn {
                 columns[i] == selected ? " selected" : "", Markup.escape_text (labels[i]));
     }
 
-    private static void admin_fields (StringBuilder html, Field[] fields, Row? row, bool editable) {
+    private static void admin_fields (StringBuilder html, Field[] fields, Row? row, bool editable,
+                                      FormResult? result = null) {
         for (int i = 0; i < fields.length; i++) {
             var field = fields[i];
-            var value = row == null ? "" : (row.get (i + 1) ?? "");
+            var name = "field_" + field.name;
+            var value = result != null ? (result.raw (name) ?? "") : (row?.get (i + 1) ?? "");
             string disabled = editable ? "" : " disabled";
             html.append_printf ("<label>%s ", Markup.escape_text (field.label));
             if (field is BooleanField) {
-                html.append_printf ("<select name=\"field_%s\"%s><option value=\"0\"%s>Non</option>"
-                    + "<option value=\"1\"%s>Oui</option></select>", field.name, disabled,
-                    value == "1" ? "" : " selected", value == "1" ? " selected" : "");
+                html.append_printf ("<select name=\"%s\"%s>", name, disabled);
+                if (result != null && value != "0" && value != "1")
+                    html.append_printf ("<option value=\"%s\" selected>%s</option>", Markup.escape_text (value),
+                        value == "" ? "—" : Markup.escape_text (value));
+                html.append ("<option value=\"0\">Non</option>");
+                html.append_printf ("<option value=\"1\"%s>Oui</option></select>", value == "1" ? " selected" : "");
             } else {
-                html.append_printf ("<input name=\"field_%s\" value=\"%s\"%s%s", field.name,
+                html.append_printf ("<input name=\"%s\" value=\"%s\"%s%s", name,
                     Markup.escape_text (value), disabled, field.nullable ? "" : " required");
                 if (field is IntegerField || field is ForeignKey)
                     html.append (" inputmode=\"numeric\"");
@@ -427,6 +463,9 @@ namespace ValaReborn {
                     html.append_printf (" list=\"choices_%s\"", field.name);
                 html.append (">");
             }
+            var error = result?.field_error (name);
+            if (error != null)
+                html.append_printf (" <span role=\"alert\">%s</span>", Markup.escape_text (error));
             html.append ("</label>");
         }
     }

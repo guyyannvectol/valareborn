@@ -125,12 +125,14 @@ private ValaReborn.Application demo (bool development) throws Error {
         + "<a href=\"/listes/\">Listes locales</a>"
         + "<a href=\"/demo/projets/atlas/\">Projet Atlas</a>"
         + "<a href=\"/demo/projets/boreal/\">Projet Boréal</a>"
+        + "<a href=\"/demo/formulaire/\" data-vr-full-load>Formulaire</a>"
         + "<a href=\"/offline/\" data-vr-full-load>Hors ligne</a>"
         + "<a href=\"/a-propos/\" data-vr-full-load>À propos</a>";
     nav += "<a href=\"/admin/\" data-vr-full-load>Admin : tâches</a>"
         + "<a href=\"/admin/projects/\" data-vr-full-load>Admin : projets</a>"
         + "<a href=\"/admin/tags/\" data-vr-full-load>Admin : étiquettes</a></nav>";
     add_project_routes (app, nav);
+    add_form_demo (app);
     app.add_page ("/", "ValaReborn", () => new ValaReborn.Mount (
         new Html (nav + "<h1>ValaReborn</h1><p>Le compteur hérite du mode global : serveur interactif.</p>"),
         null, null, { new ValaReborn.Mount (new Counter ()) }));

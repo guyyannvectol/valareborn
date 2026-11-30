@@ -1,7 +1,7 @@
 # ValaReborn
 
 Premier socle d’un framework web en Vala : composants avec modes de rendu,
-navigation côté navigateur, routeur HTTP, export statique, PWA, modèles SQL, administration
+navigation côté navigateur, routeur HTTP, formulaires serveur, export statique, PWA, modèles SQL, administration
 et groupes WebSocket. La démonstration n’a pas de JavaScript applicatif ; le
 framework embarque le pont JavaScript pour le DOM, WebAssembly et les WebSockets.
 
@@ -31,6 +31,7 @@ avec `meson setup build -Dwasi_sysroot=/chemin/vers/le/sysroot`.
 | `/sans-prerendu/` | Composant serveur interactif dont le HTML est rendu à l’ouverture du WebSocket. |
 | `/demo/projets/atlas/` | Page SSR avec paramètre de chemin, accessible aussi par navigation améliorée. |
 | `/api/demo/projets/atlas/` | Les mêmes données publiques de démonstration en JSON. |
+| `/demo/formulaire/` | Formulaire HTML sans JavaScript : erreurs à la saisie ou aperçu sans enregistrement. |
 | `/a-propos/` | SSR statique, avec navigation HTTP complète. |
 | `/offline/` | Compteur et deux listes WebAssembly indépendantes, utilisables hors connexion après activation du service worker sur localhost ou HTTPS. |
 
@@ -89,6 +90,71 @@ route.use (request => {
 Dans [`examples/demo.vala`](examples/demo.vala), les deux routes de projets
 partagent un jeu de données public (`atlas`, `boreal`), indépendant de
 l’administration, et ajoutent l’en-tête `X-Request-ID`.
+
+## Valider un formulaire HTML côté serveur
+
+Déclarez un `FormSchema` une fois, puis liez les données de chaque POST avec
+`bind()`. Voici le principe utilisé dans [`examples/form_demo.vala`](examples/form_demo.vala) :
+
+```vala
+var schema = new FormSchema ();
+schema.add_text ("titre", "Titre");
+schema.add_integer ("quantite", "Quantité");
+schema.add_boolean ("suivi", "Suivi demandé");
+schema.add_text ("note", "Note", 200, true); // facultative
+
+app.add_route ("/apercu/", { "POST" }, request => {
+    uint status;
+    var data = FormData.read (request.message, out status);
+    if (data == null) {
+        request.message.set_status (status, null);
+        return;
+    }
+    var form = schema.bind (data);
+    var quantite = form.integer ("quantite");
+    if (quantite != null && quantite <= 0)
+        form.set_field_error ("quantite", "La quantité doit être positive.");
+    if (form.valid && form.boolean ("suivi") == true && form.value ("note") == null)
+        form.form_error = "Ajoutez une note si vous demandez un suivi.";
+    if (!form.valid) {
+        // Pour réafficher les contrôles HTML : raw(), field_error() et form_error.
+        request.respond (422, "text/plain; charset=utf-8",
+            form.form_error ?? form.field_error ("quantite") ?? "Vérifiez les champs.");
+        return;
+    }
+    request.respond (200, "text/html; charset=utf-8",
+        "<p>Aperçu : " + Markup.escape_text (form.value ("titre")) + "</p>");
+});
+```
+
+- `FormData.read()` lit le corps fourni par libsoup. Seul
+  `application/x-www-form-urlencoded` est accepté, en UTF-8 (paramètre `charset`
+  facultatif), sans compression. JSON et `multipart/form-data` sont refusés
+  (`415`). Au-delà de 65 536 octets de corps, la lecture renvoie `413` avant
+  décodage.
+- `+` représente une espace ; `%XX` représente un octet. Les noms vides,
+  échappements mal formés, octets NUL, séquences UTF-8 invalides et noms
+  dupliqués après décodage provoquent `400`. Un nom sans `=` a une valeur vide ;
+  `lookup()` et `raw()` distinguent une chaîne vide d’un champ absent (`null`).
+  Les noms non déclarés sont ignorés par `bind()`, mais restent accessibles
+  via `FormData` (par exemple, `csrf` ou `action`).
+- Pour les types intégrés au schéma, un champ obligatoire absent ou vide est
+  en erreur ; un champ facultatif absent ou vide vaut `null`. Le texte retire les espaces ASCII aux extrémités,
+  puis doit être non vide et respecter sa longueur maximale en caractères
+  Unicode. L’entier signé sur 64 bits est lu en base 10 puis normalisé ;
+  le booléen attend `0` ou `1`, par exemple avec un `<select>`.
+- `field_error()` et `form_error` contiennent au plus un message par champ et
+  un pour l’ensemble du formulaire. Vérifiez `valid` avant d’utiliser les valeurs
+  normalisées. Échappez valeurs et messages avec `Markup.escape_text()` pour un
+  réaffichage dans du texte ou un attribut HTML entre guillemets. La démo
+  réaffiche les erreurs en `422` et les valeurs valides en `200`.
+- `add_model_field()` reprend la normalisation et la nullabilité d’un champ ORM.
+  L’admin l’utilise pour la création : `400` avec les erreurs des champs,
+  `409` pour une contrainte SQL et `303` après insertion. L’autorisation,
+  le contrôle d’origine et le jeton CSRF restent à la charge du handler.
+
+`meson test -C build forms-http --print-errorlogs` vérifie le parcours public
+et la création de tâche avec SQLite via HTTP.
 
 ## Développer avec rechargement automatique
 
