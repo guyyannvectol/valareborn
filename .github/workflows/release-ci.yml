@@ -1,0 +1,48 @@
+name: Validation de la candidate
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validation et archive source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Récupérer le code et l’historique de migration
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # Le validateur reconstruit la référence de migration v4.
+          persist-credentials: false
+
+      - name: Installer les dépendances
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential valac meson ninja-build pkg-config \
+            libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev \
+            clang lld wasi-libc postgresql postgresql-client redis-server
+
+      - name: Exécuter la validation complète
+        run: python3 tools/validate-release.py --install-browser-deps
+
+      - name: Construire et vérifier l’archive source
+        run: |
+          release_dir="$RUNNER_TEMP/valareborn-release"
+          bash tools/package-release.sh "$release_dir"
+          (cd "$release_dir" && sha256sum --check --strict -- *.tar.gz.sha256)
+          python3 tools/validate-release.py --archive "$release_dir"/*.tar.gz
+
+      - name: Mettre l’archive et sa somme à disposition
+        uses: actions/upload-artifact@v7
+        with:
+          name: valareborn-source
+          path: |
+            ${{ runner.temp }}/valareborn-release/*.tar.gz
+            ${{ runner.temp }}/valareborn-release/*.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0

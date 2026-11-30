@@ -196,12 +196,13 @@ def redis(build_dir, work):
             server.wait(timeout=5)
 
 
-def browser(source, demo, work):
+def browser(source, demo, work, *, install_deps):
     from admin import Admin, serve
 
     npm = work / "browser"
     run("npm", "install", "--prefix", npm, "--no-save", "--no-audit", "--no-fund", "playwright-core@1.65.1")
-    run(npm / "node_modules/.bin/playwright-core", "install", "chromium", timeout=900)
+    options = ["--with-deps"] if install_deps else []
+    run(npm / "node_modules/.bin/playwright-core", "install", *options, "chromium", timeout=900)
     exported = work / "export"
     run(demo, "export", exported, cwd=work)
     port = free_port()
@@ -269,11 +270,15 @@ def main():
                         help="tester uniquement l’installation et l’application SSR depuis cette archive")
     parser.add_argument("--allow-missing-compose", action="store_true",
                         help="ne pas échouer si aucun moteur de conteneurs n’est opérationnel")
+    parser.add_argument("--install-browser-deps", action="store_true",
+                        help="installer aussi les dépendances système de Chromium (sudo si nécessaire)")
     args = parser.parse_args()
     if not __debug__:
         parser.error("lancer Python sans -O : les tests utilisent assert")
     if args.archive and args.allow_missing_compose:
         parser.error("--allow-missing-compose ne s’applique pas au parcours archive")
+    if args.archive and args.install_browser_deps:
+        parser.error("--install-browser-deps ne s’applique pas au parcours archive")
     results = []
 
     def step(name, action, *, blocked=False):
@@ -336,8 +341,8 @@ def main():
         step("PostgreSQL : noyau et HTTP, migration si la référence est compilée",
              postgresql_tests, blocked=not built)
         step("Redis : cache et diffusion entre deux instances", lambda: redis(build_dir, work), blocked=not built)
-        step("Chromium : rendu interactif, export et hors-ligne", lambda: browser(source, demo, work),
-             blocked=not built)
+        step("Chromium : rendu interactif, export et hors-ligne",
+             lambda: browser(source, demo, work, install_deps=args.install_browser_deps), blocked=not built)
         step("Construction et vérification du site de documentation", site)
         step("Compose / Nginx", lambda: compose(source))
 
