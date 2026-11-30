@@ -23,6 +23,7 @@ namespace ValaReborn {
         private const string RUNTIME = "/_vr/runtime.js";
         private const string STYLE = "/_vr/style.css";
         private const string SOCKET = "/_vr/socket";
+        private const uint MAX_EVENT_PAYLOAD = 4096;
         private HashTable<string, Route> routes = new HashTable<string, Route> (str_hash, str_equal);
         private HashTable<string, Asset> assets = new HashTable<string, Asset> (str_hash, str_equal);
         private HashTable<string, RenderedPage> pending =
@@ -284,7 +285,7 @@ namespace ValaReborn {
             }
             pending.remove (ticket);
             active_circuits.add (connection);
-            connection.set_max_incoming_payload_size (64);
+            connection.set_max_incoming_payload_size (MAX_EVENT_PAYLOAD + 64);
             connection.set_keepalive_interval (20);
             connection.closed.connect (socket => { active_circuits.remove (socket); });
             connection.message.connect ((socket, type, data) => handle_event (socket, page, type, data));
@@ -297,13 +298,16 @@ namespace ValaReborn {
             string event = ((string) data.get_data ()).substring (0, (long) data.get_size ());
             if (event.length != data.get_size ())
                 return;
-            var parts = event.split (":", 2);
+            var parts = event.split (":", 3);
             int id = 0, event_id = 0;
-            if (parts.length != 2 || !int.try_parse (parts[0], out id)
+            if (parts.length < 2 || !int.try_parse (parts[0], out id)
                 || !int.try_parse (parts[1], out event_id))
                 return;
+            string payload = parts.length == 3 ? parts[2] : "";
+            if (payload.length > MAX_EVENT_PAYLOAD || !payload.validate ())
+                return;
             var component = page.server_components.lookup (id);
-            if (component != null && (event_id == 0 || component.dispatch (event_id)))
+            if (component != null && (event_id == 0 ? payload == "" : component.dispatch_payload (event_id, payload)))
                 socket.send_text ("%d\n%s".printf (id, component.render ()));
         }
     }

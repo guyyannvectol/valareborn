@@ -23,6 +23,30 @@ private class Counter : Component {
     }
 }
 
+private class LocalList : Component {
+    private string state;
+
+    public LocalList (string initial = "") {
+        assert (initial.validate () && vr_text_validate (initial));
+        state = initial;
+    }
+
+    public override string? wasm_module { owned get { return "/_vr/local_list.wasm"; } }
+    public override string? browser_state_text { owned get { return state; } }
+
+    public override string render () {
+        return vr_text_view (state);
+    }
+
+    public override bool dispatch_payload (int event_id, string payload) {
+        string? next = vr_text_dispatch (state, event_id, payload);
+        if (next == null)
+            return false;
+        state = (owned) next;
+        return true;
+    }
+}
+
 private class Notice : Component {
     public override RenderMode? get_render_mode () { return RenderMode.STATIC; }
     public override string render () {
@@ -40,11 +64,20 @@ private ValaReborn.Mount browser_counter (string key, RenderMode? mode = null) {
     return mount;
 }
 
+private ValaReborn.Mount list_section (string title, string key, RenderMode mode,
+                                     string initial = "", bool prerender = true) {
+    var mount = new ValaReborn.Mount (new LocalList (initial), mode, prerender);
+    mount.dev_state_key = key + ":v1";
+    return new ValaReborn.Mount (new Html ("<h2>%s</h2>".printf (Markup.escape_text (title))),
+        RenderMode.STATIC, null, { mount });
+}
+
 private ValaReborn.Application demo (bool development) throws Error {
     var app = new ValaReborn.Application ();
     app.render_mode = RenderMode.INTERACTIVE_SERVER;
     app.pwa = !development;
     add_resource (app, "/_vr/counter.wasm", "counter.wasm", "application/wasm");
+    add_resource (app, "/_vr/local_list.wasm", "local_list.wasm", "application/wasm");
     if (!development) {
         add_resource (app, "/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json");
         add_resource (app, "/sw.js", "sw.js", "text/javascript; charset=utf-8");
@@ -52,6 +85,7 @@ private ValaReborn.Application demo (bool development) throws Error {
     add_resource (app, "/icon.svg", "icon.svg", "image/svg+xml");
 
     string nav = "<nav><a href=\"/\">Accueil</a><a href=\"/mix/\">Modes mixtes</a>"
+        + "<a href=\"/listes/\">Listes locales</a>"
         + "<a href=\"/offline/\" data-vr-full-load>Hors ligne</a>"
         + "<a href=\"/a-propos/\" data-vr-full-load>À propos</a>";
     nav += "<a href=\"/admin/\" data-vr-full-load>Admin : tâches</a>"
@@ -68,15 +102,27 @@ private ValaReborn.Application demo (bool development) throws Error {
             section ("Auto interactif", RenderMode.INTERACTIVE_AUTO)
         }));
     app.add_page ("/auto/", "Auto — ValaReborn", () => browser_counter ("auto"), RenderMode.INTERACTIVE_AUTO);
+    app.add_page ("/listes/", "Listes locales — ValaReborn", () => new ValaReborn.Mount (
+        new Html (nav + "<h1>Listes locales</h1><p>La même liste Vala sur les deux hôtes.</p>"),
+        RenderMode.STATIC, null, {
+            list_section ("Serveur interactif", "list-server", RenderMode.INTERACTIVE_SERVER),
+            list_section ("WebAssembly interactif", "list-wasm", RenderMode.INTERACTIVE_WEBASSEMBLY),
+            list_section ("Auto interactif", "list-auto", RenderMode.INTERACTIVE_AUTO)
+        }));
     app.add_page ("/sans-prerendu/", "Sans prérendu — ValaReborn", () =>
         new ValaReborn.Mount (new Counter (), RenderMode.INTERACTIVE_SERVER, false));
     app.add_page ("/a-propos/", "À propos — ValaReborn", () => new ValaReborn.Mount (
         new Html ("<h1>À propos</h1><p>Cette page est exportable en HTML statique.</p>"
-            + "<p><a href=\"/offline/\">Compteur hors ligne</a></p>")), RenderMode.STATIC, true);
-    app.add_page ("/offline/", "Compteur hors ligne — ValaReborn", () => new ValaReborn.Mount (
-        new Html ("<h1>Compteur hors ligne</h1><p>Le même code Vala tourne dans WebAssembly.</p>"
+            + "<p><a href=\"/offline/\">Démonstration hors ligne</a></p>")), RenderMode.STATIC, true);
+    app.add_page ("/offline/", "Composants hors ligne — ValaReborn", () => new ValaReborn.Mount (
+        new Html ("<h1>Composants hors ligne</h1><p>Le même code Vala tourne dans WebAssembly.</p>"
             + "<p><a href=\"/a-propos/\">À propos</a></p>"),
-        null, null, { browser_counter ("offline", RenderMode.INTERACTIVE_WEBASSEMBLY) }),
+        null, null, {
+            browser_counter ("offline", RenderMode.INTERACTIVE_WEBASSEMBLY),
+            list_section ("Première liste", "offline-list-1", RenderMode.INTERACTIVE_WEBASSEMBLY),
+            list_section ("Deuxième liste", "offline-list-2", RenderMode.INTERACTIVE_WEBASSEMBLY,
+                "0Déjà : 東京 🌱\n", false)
+        }),
         RenderMode.STATIC, true);
     return app;
 }

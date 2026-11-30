@@ -68,6 +68,35 @@ private class BrowserComponent : Component {
     public override string render () { return "<p>rendu</p>"; }
 }
 
+private void local_list () {
+    string label = "Été : 東京 🌱 <b>&amp;</b>";
+    string? first = vr_text_dispatch ("", 1, label);
+    assert (first == "0" + label + "\n" && vr_text_validate (first));
+    string view = vr_text_view (first);
+    assert (("Été : 東京 🌱 &lt;b&gt;&amp;amp;&lt;/b&gt;" in view) && !("<b>" in view));
+    string? second = vr_text_dispatch (first, 1, "autre");
+    assert (second == first + "1autre\n");
+    assert (vr_text_dispatch (second, 2, "0") == "1autre\n");
+    assert (vr_text_dispatch (second, 2, "1") == first);
+    assert (vr_text_dispatch (first, 2, "0") == "");
+    assert (vr_text_dispatch (first, 2, "1") == null);
+    assert (vr_text_dispatch (first, 1, "") == null);
+    assert (vr_text_dispatch (first, 1, "une\nligne") == null);
+    assert (vr_text_dispatch (first, 1, string.nfill (513, 'x')) == null);
+    assert (!vr_text_validate ("0sans fin") && !vr_text_validate ("0\n"));
+    assert (!vr_text_validate ("0a\n0b\n") && !vr_text_validate ("ga\n"));
+    assert (vr_text_validate (""));
+
+    string full = "";
+    for (int i = 0; i < 16; i++) {
+        string? added = vr_text_dispatch (full, 1, "élément");
+        assert (added != null);
+        full = (owned) added;
+    }
+    assert (vr_text_validate (full) && vr_text_dispatch (full, 1, "en trop") == null);
+    assert (!("form" in vr_text_view (full)));
+}
+
 private void database () {
     try {
         string? uri = Environment.get_variable ("VR_TEST_POSTGRES");
@@ -202,6 +231,7 @@ private void redis_cache () {
 public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/render/modes", render_modes);
+    Test.add_func ("/render/local-list", local_list);
     Test.add_func ("/database/crud-and-migrations", database);
     Test.add_func ("/redis/cache-round-trip", redis_cache);
     return Test.run ();

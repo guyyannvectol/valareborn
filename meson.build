@@ -11,23 +11,33 @@ add_project_arguments('--vapidir=' + meson.current_source_dir() / 'src', languag
 valac = find_program('valac')
 clang = find_program('clang')
 wasm_ld = find_program('wasm-ld', 'wasm-ld-19', 'wasm-ld-18', 'wasm-ld-17')
-counter_c = custom_target('portable Vala to C',
-  input: 'examples/counter_logic.vala',
-  output: 'counter_logic.c',
-  command: [valac, '--profile=posix', '-C', '--directory=@OUTDIR@', '@INPUT@'],
-)
-counter_object = custom_target('WebAssembly object',
-  input: counter_c,
-  output: 'counter.wasm.o',
-  command: [clang, '--target=wasm32-wasi', '--sysroot=' + get_option('wasi_sysroot'),
-            '-nostdlib', '-O2', '-c', '@INPUT@', '-o', '@OUTPUT@'],
-)
-counter_wasm = custom_target('browser bundle',
-  input: counter_object,
-  output: 'counter.wasm',
-  command: [wasm_ld, '--no-entry', '--export=vr_view', '--export=vr_dispatch',
-            '--export-memory', '--strip-all', '@INPUT@', '-o', '@OUTPUT@'],
-)
+wasm_bundles = []
+foreach name, symbols : {
+  'counter': ['vr_view', 'vr_dispatch'],
+  'local_list': ['vr_text_validate', 'vr_text_view', 'vr_text_dispatch', 'malloc', 'free'],
+}
+  portable_c = custom_target(name + ' portable Vala to C',
+    input: 'examples/' + name + '_logic.vala',
+    output: name + '_logic.c',
+    command: [valac, '--profile=posix', '--pkg=posix', '-C', '--directory=@OUTDIR@', '@INPUT@'],
+  )
+  wasm_object = custom_target(name + ' WebAssembly object',
+    input: portable_c,
+    output: name + '.wasm.o',
+    command: [clang, '--target=wasm32-wasi', '--sysroot=' + get_option('wasi_sysroot'),
+              '-nostdlib', '-O2', '-c', '@INPUT@', '-o', '@OUTPUT@'],
+  )
+  exports = []
+  foreach symbol : symbols
+    exports += '--export=' + symbol
+  endforeach
+  wasm_bundles += custom_target(name + ' browser bundle',
+    input: wasm_object,
+    output: name + '.wasm',
+    command: [wasm_ld, '--no-entry', '--export-memory', '--strip-all', exports,
+              '@INPUT@', '-L' + get_option('wasi_sysroot') / 'lib/wasm32-wasi', '-lc', '-o', '@OUTPUT@'],
+  )
+endforeach
 gnome = import('gnome')
 runtime_resources = gnome.compile_resources('valareborn-runtime', 'web/runtime.xml',
   source_dir: 'web',
@@ -35,7 +45,7 @@ runtime_resources = gnome.compile_resources('valareborn-runtime', 'web/runtime.x
 )
 resources = gnome.compile_resources('valareborn-assets', 'web/assets.xml',
   source_dir: ['web', meson.current_build_dir()],
-  dependencies: counter_wasm,
+  dependencies: wasm_bundles,
 )
 
 framework = static_library('valareborn',
@@ -53,7 +63,8 @@ valareborn_dep = declare_dependency(
   dependencies: core_dependencies,
 )
 
-executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala', 'examples/dev_updates.vala',
+executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala',
+  'examples/local_list_logic.vala', 'examples/dev_updates.vala',
   resources,
   dependencies: valareborn_dep,
   vala_args: ['--pkg=posix'],
@@ -62,4 +73,6 @@ executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala
 
 configure_file(input: 'tools/dev.py', output: 'valareborn-dev.py', copy: true)
 
-subdir('tests')
+core_test = executable('core-test', 'tests/core.vala', 'examples/local_list_logic.vala',
+  dependencies: valareborn_dep, vala_args: ['--pkg=posix'])
+test('core', core_test)

@@ -27,9 +27,10 @@ avec `meson setup build -Dwasi_sysroot=/chemin/vers/le/sysroot`.
 | `/` | Compteur qui hérite du mode serveur interactif global. |
 | `/mix/` | Quatre modes sur une même page. Le lien depuis l’accueil utilise la navigation côté client. |
 | `/auto/` | Sur un profil neuf, le compteur tourne côté serveur. Après la mise en cache du module, recharger pour le voir fonctionner sans WebSocket. |
+| `/listes/` | La même liste locale montée en Serveur, WebAssembly et Auto. Saisir du texte puis appuyer sur Entrée ou cliquer sur « Ajouter ». |
 | `/sans-prerendu/` | Composant serveur interactif dont le HTML est rendu à l’ouverture du WebSocket. |
 | `/a-propos/` | SSR statique, avec navigation HTTP complète. |
-| `/offline/` | Compteur WebAssembly utilisable hors connexion après activation du service worker sur localhost ou HTTPS. |
+| `/offline/` | Compteur et deux listes WebAssembly indépendantes, utilisables hors connexion après activation du service worker sur localhost ou HTTPS. |
 
 ```sh
 ./build/valareborn-demo export dist
@@ -70,20 +71,25 @@ un redémarrage, elle se rétablit automatiquement.
   requises. Si une sauvegarde arrive pendant la compilation, le résultat
   intermédiaire est écarté ; Meson repart alors de sorties propres avant la
   prochaine publication. Un binaire modifié est démarré automatiquement,
-  puis les onglets rechargent la page dès qu’il répond. Le compteur
-  WebAssembly partage son code Vala avec le serveur : une édition de ce code
-  suit aussi ce parcours.
+   puis les onglets rechargent la page dès qu’il répond. Le compteur et la
+   liste WebAssembly partagent leur code Vala avec le serveur : une édition
+   de ce code suit aussi ce parcours.
 - **État lors d’un redémarrage :** le rechargement complet recrée les
   WebSockets de rendu et remet à zéro les circuits serveur, y compris
   Auto monté côté serveur, ainsi que l’état DOM non sauvegardé (p. ex.
-  les saisies). Les données persistées en base sont conservées. Le compteur
-  WebAssembly (y compris Auto monté côté navigateur) retrouve son entier
-  si son identité et son schéma restent compatibles. Pour un composant
-  WebAssembly, définir `Mount.dev_state_key` avec une valeur unique et
+   les saisies non soumises). Les données persistées en base sont conservées.
+   Le compteur et les listes déjà montés dans WebAssembly (y compris Auto
+   côté navigateur) retrouvent leur état si leur identité et leur schéma
+   restent compatibles. Pour un composant WebAssembly, définir
+   `Mount.dev_state_key` avec une valeur unique et
   stable dans la page, p. ex. `"panier:v1"`, et changer le suffixe si l’état
-  change de sens ou de format. La restauration utilise `sessionStorage`
-  dans le même onglet. Il s’agit d’un redémarrage avec restauration
-  d’état, sans remplacement du code natif à chaud. Les WebSockets ouverts
+   change de sens ou de format. La restauration utilise `sessionStorage`
+   dans le même onglet et sur la même URL. Un changement de clé, de mode ou
+   de chemin de module, une clé absente ou dupliquée, un stockage indisponible
+   ou un instantané refusé par le module ramènent à l’état initial. Une
+   navigation ou un rechargement manuel ne sauvegarde pas l’état. Il s’agit
+   d’un redémarrage avec restauration d’état, sans remplacement du code
+   natif à chaud. Les WebSockets ouverts
   par un client de Channels, p. ex. `/ws/annonces`, sont à rouvrir par ce client.
 - **Erreur de compilation :** la version en service continue de répondre
   et le diagnostic apparaît dans le terminal et dans la page, même en SSR
@@ -103,6 +109,11 @@ ensuite la vue ou l’incrément de `examples/counter_logic.vala`, introduire
 une erreur Vala, puis la corriger. La version valide doit fonctionner
 pendant l’erreur. Les routes `/a-propos/`, `/sans-prerendu/`, `/offline/`
 et `/auto/` permettent de vérifier les mêmes transitions par mode.
+Sur `/offline/`, ajouter des éléments aux deux listes (et laisser une saisie
+non soumise), puis changer le texte d’un bouton dans
+`examples/local_list_logic.vala` : seuls les éléments déjà ajoutés réapparaissent
+dans leurs listes respectives. Modifier le suffixe de `dev_state_key` dans
+`list_section` force la réinitialisation des listes au prochain redémarrage.
 
 ## Choisir le mode de rendu
 
@@ -135,11 +146,70 @@ hôte au montage : il ne migre pas un composant déjà monté. Dans cette versio
 il choisit WebAssembly si le module correspondant est en cache et utilisable ;
 sinon il choisit le serveur et télécharge le module en arrière-plan.
 
-Le prototype navigateur compile la vue et la logique du compteur en Vala,
-[`examples/counter_logic.vala`](examples/counter_logic.vala), vers C puis
-WebAssembly sans GLib côté client. L’interface actuelle expose une vue HTML
-UTF‑8 (`vr_view`) et une transition d’état entier (`vr_dispatch`). Elle ne
-compile pas encore des composants GObject arbitraires vers le navigateur.
+## Écrire un composant WebAssembly
+
+[`examples/local_list_logic.vala`](examples/local_list_logic.vala) définit la
+vue, la validation de l’état et les transitions de la liste. Meson compile le
+même fichier dans le binaire serveur et, avec le profil POSIX de Vala, vers C
+puis WebAssembly. Le module navigateur utilise un sous-ensemble de la libc
+WASI et n’a besoin d’aucun import. Voir la boucle de compilation dans
+[`meson.build`](meson.build) et le montage `LocalList` dans
+[`examples/demo.vala`](examples/demo.vala).
+
+1. Enregistrer le binaire avec `Application.add_asset` et le type
+   `application/wasm`. Dans le `Component` serveur, retourner son chemin via
+   `wasm_module`, son état initial sérialisé via `browser_state_text` (une chaîne
+   non nulle, éventuellement vide) et appeler la logique partagée depuis
+   `render()` et `dispatch_payload(int event_id, string payload)`. Retourner
+   `true` pour demander un nouveau rendu après l’événement.
+2. Exporter `memory`, `malloc` et `free`, ainsi que ces fonctions Vala :
+
+   ```vala
+   public bool vr_text_validate (string state);
+   public string vr_text_view (string state);
+   public string? vr_text_dispatch (string state, int event_id, string payload);
+   ```
+
+   Les chaînes de l’interface sont en UTF‑8, terminées par NUL et sans NUL
+   interne. Les arguments sont empruntés le temps de l’appel. `vr_text_view`
+   renvoie du HTML et `vr_text_dispatch` renvoie le nouvel état sérialisé
+   (`null` signifie ignorer l’événement). Toute chaîne retournée doit être
+   allouée et libérable par `free` ; le pont la copie avant de la libérer.
+   `vr_text_validate` rejette un état initial ou restauré incompatible.
+   Le module définit le format : la liste encode des enregistrements
+   clé/libellé, le pont ne les interprète pas.
+3. Déclarer les événements dans la vue : `button type="button"` avec
+   `data-vr-event="2"` et éventuellement `data-vr-payload="..."`, ou
+   `form data-vr-event="1"` avec un champ `input` ou `textarea` nommé
+   `vr-payload`. L’identifiant est un entier signé sur 32 bits différent de
+   zéro. La donnée est une chaîne (vide par défaut), limitée à 4 096 octets
+   UTF‑8. Un contrôle avec un `data-vr-focus` unique dans la vue reprend le
+   focus après le rendu s’il l’avait auparavant.
+
+Le pont remplace le HTML de la vue ; il revient au composant d’échapper les
+données utilisateur selon leur contexte. La liste échappe les libellés pour
+un nœud texte et utilise uniquement ses propres clés dans les attributs. Ses
+libellés tiennent sur une ligne, avec au plus 16 éléments ; le formulaire
+limite la saisie à 160 unités UTF‑16 et la logique limite les libellés à
+512 octets UTF‑8. Chaque montage a son propre état en mémoire. Les listes ne
+sont ni synchronisées ni persistées ; le service worker conserve la page et
+ses binaires pour permettre une nouvelle session hors ligne.
+
+L’interface entière du compteur reste disponible via `browser_state`, `vr_view`
+et `vr_dispatch`. WebAssembly ne prend pas en charge des composants
+GLib/GObject arbitraires, les API du serveur ou les appels directs au DOM.
+
+### Régression dans Chromium
+
+Avec la démo et l’export statique servis sur deux ports comme ci-dessus, installer
+`playwright-core` dans un dossier temporaire et indiquer son `node_modules` :
+
+```sh
+npm install --prefix /tmp/vr-browser playwright-core
+/tmp/vr-browser/node_modules/.bin/playwright-core install chromium
+NODE_PATH=/tmp/vr-browser/node_modules node tests/browser.cjs \
+  http://localhost:8080 http://localhost:8081
+```
 
 ## Administration, base de données et Channels
 
@@ -271,5 +341,4 @@ Le moteur serveur garde les circuits en mémoire ; Redis diffuse les messages
 des groupes, pas l’état de rendu des circuits. Les jointures, les relations
 plusieurs-à-plusieurs et les évolutions de schéma avancées passent encore par
 SQL. Les accès SQL et la vérification des mots de passe sont synchrones.
-Il reste notamment à généraliser le runtime WebAssembly et à étendre les
-requêtes relationnelles.
+Les requêtes relationnelles avancées restent à étendre.

@@ -1,4 +1,4 @@
-const CACHE = "valareborn-offline-v1";
+const CACHE = "valareborn-offline-v2";
 const OFFLINE = "/offline/";
 const assets = ["/_vr/runtime.js", "/_vr/style.css", "/manifest.webmanifest", "/icon.svg"];
 
