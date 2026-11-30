@@ -4,7 +4,7 @@ Le site est une application ValaReborn en Vala (`site.vala`). Ses composants son
 
 ## Prévisualiser
 
-Depuis `site/`, avec les dépendances natives de ValaReborn, Meson, Node.js 18+ et Python 3 :
+Sous Linux, depuis `site/`, avec les dépendances natives de ValaReborn, Meson, Node.js 18+, Python 3 et `flock` :
 
 ```sh
 npm ci
@@ -27,6 +27,8 @@ La publication construit les fichiers localement et envoie uniquement `dist/` da
 ## Suivre le développement du framework
 
 La tâche planifiée appelle `bash site/deploy/update.sh`. Elle prend le commit Git local (`HEAD` par défaut, ou `VALAREBORN_DEPLOY_REF`), ignore les modifications non commitées et n’avance que si le commit descend du dernier publié. Le code est construit à partir d’un instantané Git isolé. Un build ou un test en échec laisse la version en ligne en place ; le détail des erreurs est dans `~/.local/state/valareborn-site/last-build.log` (ou sous `$XDG_STATE_HOME`).
+
+Sur le poste de publication, cette tâche OpenCode est une commande shell planifiée toutes les dix minutes. Elle s’appuie sur le service local partagé, indépendamment du terminal ou du dossier avec lequel on ouvre un client. Elle ne lance aucun modèle. Sans nouveau commit, le script quitte après la vérification Git, sans compilation ni connexion au VPS. Le verrou local empêche deux mises à jour simultanées.
 
 Le build de publication lance les tests Meson, régénère les signatures de l’API à partir de `valareborn.vapi`, et vérifie les routes, les liens, les ancres et l’index de recherche. Il requiert aussi Clang, `wasm-ld` et `wasi-libc` comme la démonstration. La révision publiée est lisible sur `/revision.txt`.
 

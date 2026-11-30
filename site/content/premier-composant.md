@@ -1,6 +1,6 @@
 ## Écrire l’application
 
-Depuis la racine du dépôt, créez `examples/first_app.vala` :
+Vous pouvez faire cet exercice dans [une application autonome](/docs/application/) ou directement dans le dépôt du framework. Dans l’application autonome, remplacez le contenu de `main.vala`. Dans le dépôt du framework, créez `examples/first_app.vala` :
 
 ```vala examples/first_app.vala
 using ValaReborn;
@@ -41,13 +41,15 @@ int main () {
 
 ## Ajouter la cible Meson
 
-Dans le `meson.build` à la racine, sous la déclaration de `valareborn_dep`, ajoutez :
+Si vous êtes dans une application autonome, la cible `vr-app` est déjà déclarée : exécutez `meson compile -C build` puis `./build/vr-app`. Cette méthode utilise le serveur et ne nécessite pas l’outillage WASI.
+
+Si vous travaillez dans le dépôt du framework, ajoutez la cible suivante dans le `meson.build` à la racine, sous la déclaration de `valareborn_dep` :
 
 ```meson meson.build
 executable('first-app', 'examples/first_app.vala', dependencies: valareborn_dep)
 ```
 
-Arrêtez d’abord la démo si elle utilise déjà le port 8080, puis exécutez :
+Utilisez le build Meson déjà configuré (dans cet exemple il se nomme `build`). Arrêtez d’abord la démo si elle utilise déjà le port 8080, puis exécutez :
 
 ```sh
 meson compile -C build first-app

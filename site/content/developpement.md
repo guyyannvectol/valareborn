@@ -1,6 +1,6 @@
 ## Lancer la boucle de développement
 
-Depuis le dépôt et après compilation, avec Python 3 installé :
+Le mode `dev` de la démo est prévu pour Linux, y compris un environnement Linux sous WSL 2. Sur macOS ou Windows sans environnement Linux, utilisez une VM ou une machine distante pour ce mode. Depuis le dépôt et après compilation, avec Python 3 installé :
 
 ```sh
 ./build/valareborn-demo dev

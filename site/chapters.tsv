@@ -1,5 +1,6 @@
 Commencer	index	Introduction	Ce que fournit ValaReborn et comment s’orienter dans la documentation.
-Commencer	installation	Installation	Installer les dépendances, compiler le framework et lancer la démonstration.
+Commencer	installation	Installation	Choisir un parcours Linux, Windows, macOS, conteneur ou machine distante.
+Commencer	editeurs	Éditeurs et IDE	Configurer le serveur de langage Vala, Meson et le débogage dans son éditeur.
 Commencer	premier-composant	Premier composant	Écrire une petite application Vala avec une route et un compteur interactif.
 Commencer	application	Projet autonome	Créer une application indépendante du dépôt avec Meson et le générateur ValaReborn.
 Construire	composants	Composants et événements	Composer les vues, gérer l’état, les clics et les envois de formulaires.
@@ -13,6 +14,7 @@ Données et production	administration	Administration et comptes	Générer un bac
 Données et production	channels	Channels et Redis	Relier des clients WebSocket et diffuser des messages entre instances.
 Données et production	developpement	Rechargement en développement	Utiliser le mode dev et comprendre ce qui est conservé après un changement.
 Données et production	deploiement	Déploiement	Déployer en statique ou faire tourner une application avec Compose et Nginx.
+Données et production	validation	Tests et validation d’une version	Vérifier une application, la démonstration ou une version du framework depuis un checkout propre.
 Référence	api	API Vala	Retrouver les classes, types et méthodes publiques du framework.
 Référence	configuration	Configuration et CLI	Retrouver les commandes, variables d’environnement et options Meson.
 Référence	depannage	Dépannage	Diagnostiquer un échec de compilation, de rendu, de connexion ou de déploiement.
