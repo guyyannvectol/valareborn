@@ -1,20 +1,21 @@
 ## Créer mon premier projet
 
-### Installer ValaReborn sur Debian 13
+### Installer ValaReborn sur Debian 13 (amd64)
 
-Si vous avez déjà un paquet `.deb` ValaReborn pour votre architecture, ouvrez un
-terminal dans le dossier qui le contient et installez-le avec :
+[Télécharger le paquet ValaReborn 0.1.0-rc.2 pour Debian 13 amd64 (.deb)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.2/valareborn_0.1.0-rc.2_amd64.deb).
+
+Ouvrez un terminal dans le dossier qui contient le fichier téléchargé et lancez :
 
 ```sh
-sudo apt install ./<paquet>.deb
+sudo apt update
+sudo apt install ./valareborn_0.1.0-rc.2_amd64.deb
 ```
 
-Remplacez `<paquet>.deb` par le nom du fichier. APT installe aussi les outils
-Vala et les bibliothèques nécessaires. Le projet serveur utilise la bibliothèque
-installée et ne demande aucun outil WebAssembly.
+APT installe aussi les outils Vala et les bibliothèques nécessaires. Vous pouvez
+ensuite créer votre projet dans le dossier de votre choix.
 
-Vous n’avez pas de paquet local ? Consultez le
-[guide d’installation avancé](/docs/installation/) pour le construire ou utiliser les sources.
+Vous utilisez un autre système ou une autre architecture ? Consultez le
+[guide d’installation avancé](/docs/installation/).
 
 ### Créer et lancer l’application
 
