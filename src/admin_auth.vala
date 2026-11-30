@@ -7,11 +7,19 @@ namespace ValaReborn {
         private string login;
         private string logout;
         private AuthStore store;
+        internal DatabaseExecutor? executor { get; private set; }
+        internal Database database { get { return store.database; } }
 
         public AdminAuth (Application app, AuthStore store, string path) throws AuthError {
+            this.with_executor (app, store, path, null);
+        }
+
+        public AdminAuth.with_executor (Application app, AuthStore store, string path, DatabaseExecutor? executor)
+                                        throws AuthError {
             if (!Regex.match_simple ("^/(?:[a-zA-Z0-9_-]+/)+\\z", path))
                 throw new AuthError.INVALID_VALUE ("Chemin de l’administration invalide");
             this.store = store;
+            this.executor = executor;
             home = path;
             login = path + "login/";
             logout = path + "logout/";
@@ -46,7 +54,11 @@ namespace ValaReborn {
         }
 
         internal AccountSession? session (Soup.ServerMessage message) throws DatabaseError {
-            return store.find_session (read_cookie (message, SESSION_COOKIE));
+            return store.find_session (session_token (message));
+        }
+
+        internal static string? session_token (Soup.ServerMessage message) {
+            return read_cookie (message, SESSION_COOKIE);
         }
 
         internal void require_login (Soup.ServerMessage message) { admin_redirect (message, login); }
@@ -72,28 +84,86 @@ namespace ValaReborn {
                 admin_method_not_allowed (message, "GET, HEAD, POST");
                 return;
             }
-            if (session (message) != null) {
+            string? session = session_token (message);
+            string? csrf = read_cookie (message, LOGIN_COOKIE);
+            var input = new LoginInput ();
+            if (method == "POST") {
+                try {
+                    var form = read_admin_form (app, message, out input.status);
+                    if (form != null) {
+                        if (!valid_token (csrf) || !secure_equal (form.lookup ("csrf"), csrf)) {
+                            input.status = 403;
+                        } else {
+                            input.username = form.lookup ("username") ?? "";
+                            input.password = form.lookup ("password") ?? "";
+                        }
+                    }
+                } catch (DatabaseError error) {
+                    input.error = error;
+                }
+            }
+            if (executor != null && (valid_token (session) || input.password != null)) {
+                app.run_database (message, executor, database, login_work (session, input),
+                    (message, result, error) => {
+                        try {
+                            if (error != null)
+                                throw error;
+                            finish_login (app, message, csrf, input, (LoginResult) result);
+                        } catch (Error failure) {
+                            admin_error (message, failure);
+                        }
+                    });
+                return;
+            }
+            finish_login (app, message, csrf, input, check_login (store, session, input));
+        }
+
+        private class LoginInput : Object {
+            public uint status;
+            public Error? error;
+            public string? username;
+            public string? password;
+        }
+
+        private class LoginResult : Object {
+            public bool already_signed_in;
+            public string? token;
+        }
+
+        private static LoginResult check_login (AuthStore store, string? session, LoginInput input) throws Error {
+            var result = new LoginResult ();
+            result.already_signed_in = store.find_session (session) != null;
+            if (!result.already_signed_in && input.password != null)
+                result.token = store.sign_in (input.username, input.password);
+            return result;
+        }
+
+        private static DatabaseWork login_work (string? session, LoginInput input) {
+            return db => check_login (new AuthStore (db), session, input);
+        }
+
+        private void finish_login (Application app, Soup.ServerMessage message, string? csrf,
+                                   LoginInput input, LoginResult result) throws Error {
+            if (result.already_signed_in) {
                 admin_redirect (message, home);
                 return;
             }
-            if (method == "GET" || method == "HEAD") {
-                string? csrf = read_cookie (message, LOGIN_COOKIE);
-                if (!valid_token (csrf)) {
-                    csrf = random_token ();
-                    set_cookie (app, message, LOGIN_COOKIE, csrf, login, 600);
+            if (message.get_method () != "POST") {
+                string? page_csrf = csrf;
+                if (!valid_token (page_csrf)) {
+                    page_csrf = random_token ();
+                    set_cookie (app, message, LOGIN_COOKIE, page_csrf, login, 600);
                 }
-                login_page (message, csrf, false);
+                login_page (message, page_csrf, false);
                 return;
             }
-            var form = admin_form (app, message);
-            if (form == null)
-                return;
-            string? csrf = read_cookie (message, LOGIN_COOKIE);
-            if (!valid_token (csrf) || !secure_equal (form.lookup ("csrf"), csrf)) {
-                message.set_status (403, null);
+            if (input.error != null)
+                throw input.error.copy ();
+            if (input.status != 0) {
+                message.set_status (input.status, null);
                 return;
             }
-            var token = store.sign_in (form.lookup ("username") ?? "", form.lookup ("password") ?? "");
+            var token = result.token;
             if (token == null) {
                 login_page (message, csrf, true);
                 return;
@@ -191,17 +261,27 @@ namespace ValaReborn {
 
     internal static HashTable<weak string, weak string>? admin_form (Application app, Soup.ServerMessage message)
                                                                      throws DatabaseError {
+        uint status;
+        var form = read_admin_form (app, message, out status);
+        if (status != 0)
+            message.set_status (status, null);
+        return form;
+    }
+
+    private static HashTable<weak string, weak string>? read_admin_form (Application app, Soup.ServerMessage message,
+                                                                        out uint status) throws DatabaseError {
+        status = 0;
         if (!app.same_origin (message)) {
-            message.set_status (403, null);
+            status = 403;
             return null;
         }
         if (message.get_request_headers ().get_content_type (null) != "application/x-www-form-urlencoded") {
-            message.set_status (415, null);
+            status = 415;
             return null;
         }
         var body = message.get_request_body ().flatten ();
         if (body.get_size () > 65536) {
-            message.set_status (413, null);
+            status = 413;
             return null;
         }
         var data = body.get_data ();

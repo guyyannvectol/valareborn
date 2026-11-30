@@ -50,7 +50,7 @@ resources = gnome.compile_resources('valareborn-assets', 'web/assets.xml',
 
 framework = static_library('valareborn',
   'src/render.vala', 'src/application.vala', 'src/database.vala', 'src/auth.vala',
-  'src/admin_auth.vala', 'src/admin.vala', 'src/channels.vala',
+  'src/admin_auth.vala', 'src/admin.vala', 'src/channels.vala', 'src/database_executor.vala',
   runtime_resources,
   dependencies: core_dependencies,
   include_directories: include_directories('.'),
@@ -63,7 +63,7 @@ valareborn_dep = declare_dependency(
   dependencies: core_dependencies,
 )
 
-executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala',
+demo = executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala',
   'examples/local_list_logic.vala', 'examples/dev_updates.vala',
   resources,
   dependencies: valareborn_dep,
@@ -76,3 +76,6 @@ configure_file(input: 'tools/dev.py', output: 'valareborn-dev.py', copy: true)
 core_test = executable('core-test', 'tests/core.vala', 'examples/local_list_logic.vala',
   dependencies: valareborn_dep, vala_args: ['--pkg=posix'])
 test('core', core_test)
+python = find_program('python3')
+test('async-admin', python, args: [files('tests/async_admin.py'), demo],
+  env: ['PYTHONDONTWRITEBYTECODE=1'])

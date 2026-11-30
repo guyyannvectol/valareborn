@@ -208,8 +208,13 @@ private void migrate_database (Database database) throws DatabaseError {
 
 private void admin (ValaReborn.Application app) throws Error {
     var database = open_database ();
+    int workers = 0, queue_capacity = 0;
+    if (!int.try_parse (Environment.get_variable ("VR_DB_WORKERS") ?? "2", out workers)
+        || !int.try_parse (Environment.get_variable ("VR_DB_QUEUE") ?? "16", out queue_capacity))
+        throw new IOError.INVALID_ARGUMENT ("VR_DB_WORKERS ou VR_DB_QUEUE invalide");
+    var executor = new DatabaseExecutor (workers, queue_capacity);
     migrate_database (database);
-    var auth = new AdminAuth (app, new AuthStore (database), "/admin/");
+    var auth = new AdminAuth.with_executor (app, new AuthStore (database), "/admin/", executor);
     var projects = new Model ("projects", "Projets", { new TextField ("name", "Nom") });
     var tasks = new Model.with_fields ("tasks", "Tâches", {
         new TextField ("title", "Titre"),

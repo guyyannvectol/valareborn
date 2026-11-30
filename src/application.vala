@@ -63,6 +63,16 @@ namespace ValaReborn {
             server.add_handler (path, (owned) handler);
         }
 
+        /**
+         * Pause a request for one job. The worker must capture only detached, thread-safe inputs.
+         * The reply sets the response; this method manages pausing, resuming and overload.
+         */
+        public void run_database (Soup.ServerMessage message, DatabaseExecutor executor, Database database,
+                                  owned DatabaseWork work, owned DatabaseReply reply) {
+            return_if_fail (executor.context.is_owner ());
+            new DatabaseRequest (server, message, executor, (owned) reply).start (database, (owned) work);
+        }
+
         public void add_channel (string path, ChannelGroup group) {
             return_if_fail (path != SOCKET);
             add_websocket (path, (server, message, request_path, connection) => group.attach (connection));

@@ -26,7 +26,7 @@ namespace ValaReborn {
 
     public class AuthStore : Object {
         public const int SESSION_SECONDS = 8 * 60 * 60;
-        private Database database;
+        internal Database database { get; private set; }
 
         public AuthStore (Database database) {
             this.database = database;

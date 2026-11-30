@@ -51,8 +51,12 @@ namespace ValaReborn {
     public class Database : Object {
         private Sqlite.Database? sqlite_connection;
         private Postgres.Database? postgres_connection;
+        private string connection_spec;
+        private bool is_postgres;
 
         public Database.sqlite (string path) throws DatabaseError {
+            connection_spec = path == "" || path == ":memory:" || path.has_prefix ("file:") || Path.is_absolute (path)
+                ? path : Path.build_filename (Environment.get_current_dir (), path);
             Sqlite.Database connection;
             if (Sqlite.Database.open (path, out connection) != Sqlite.OK)
                 throw new DatabaseError.CONNECTION (connection.errmsg ());
@@ -62,9 +66,18 @@ namespace ValaReborn {
         }
 
         public Database.postgres (string connection_string) throws DatabaseError {
+            is_postgres = true;
+            connection_spec = connection_string;
             postgres_connection = Postgres.connect_db (connection_string);
             if (postgres_connection.get_status () != Postgres.ConnectionStatus.OK)
                 throw new DatabaseError.CONNECTION (postgres_connection.get_error_message ());
+        }
+
+        internal Database open_peer () throws DatabaseError {
+            if (!is_postgres && (connection_spec == "" || connection_spec == ":memory:"
+                || connection_spec.has_prefix ("file:")))
+                throw new DatabaseError.CONNECTION ("Les travaux asynchrones SQLite exigent un fichier partagé");
+            return is_postgres ? new Database.postgres (connection_spec) : new Database.sqlite (connection_spec);
         }
 
         /** Executes one SQL statement. Use $1, $2, etc. for parameters on both backends. */

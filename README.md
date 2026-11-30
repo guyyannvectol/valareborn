@@ -11,7 +11,7 @@ Sous Debian 13 :
 
 ```sh
 sudo apt install build-essential valac meson ninja-build pkg-config clang lld wasi-libc \
-  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
+  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev python3
 meson setup build
 meson compile -C build
 meson test -C build --print-errorlogs
@@ -282,6 +282,48 @@ existantes, créer un `AuthStore` avec la base migrée, puis partager un `AdminA
 entre les appels à `mount_admin` sous un même préfixe. Monter la page d’accueil
 de l’administration à ce préfixe : c’est la destination après connexion.
 
+### Travail SQL hors de la boucle serveur
+
+La connexion admin (y compris PBKDF2) et les listes admin `GET`/`HEAD`, dont
+les tâches avec leurs projets et étiquettes, utilisent un `DatabaseExecutor`
+commun dans la démo. Chaque travail ouvre et ferme sa propre connexion sur un
+thread de travail. Les objets libsoup, cookies et réponses restent sur le
+contexte serveur. Les écritures des formulaires, la déconnexion admin, les
+migrations et la CLI utilisent les API synchrones.
+
+| Configuration de `serve` / `dev` | Défaut | Plage |
+| --- | --- | --- |
+| `VR_DB_WORKERS` : travaux simultanés | 2 | 1–64 |
+| `VR_DB_QUEUE` : places en attente (FIFO) | 16 | 0–4096 |
+
+Une file pleine renvoie `503 Service Unavailable` avec `Retry-After: 1`.
+Quand une fermeture est détectée, un travail encore en file est retiré et
+libère sa place. Un travail déjà lancé garde sa place jusqu’à son retour :
+ni la requête SQL ni le calcul de mot de passe ne sont interrompus, les
+écritures peuvent donc aboutir (par exemple la création d’une session dont
+le cookie n’a pas été livré). La réponse est abandonnée. Pour les requêtes
+HTTP/1 mises en pause, le serveur surveille aussi le socket : un EOF TCP
+visible (y compris une demi-fermeture d’écriture) vaut abandon. Derrière un
+proxy, la détection dépend de la fermeture de sa connexion au serveur.
+
+La file borne le nombre de travaux et de connexions de l’exécuteur, sans
+fixer de délai d’exécution. SQLite conserve son attente de verrou de trois
+secondes ; pour PostgreSQL, configurer au besoin `connect_timeout` dans le
+DSN et `statement_timeout` ou `lock_timeout` côté serveur. Utiliser un fichier
+SQLite ordinaire ; une base en mémoire, temporaire ou ouverte via URI ne
+convient pas à ce mécanisme.
+
+Pour réutiliser le mécanisme, créer un `DatabaseExecutor` sur le contexte
+principal du serveur et appeler `Application.run_database` depuis un
+handler. Copier d’abord les données de la requête ; le travail ne doit
+capturer ni le message libsoup ni une connexion existante, et doit utiliser
+la connexion reçue en argument. Le callback de réponse est appelé sur le
+contexte serveur si la requête est toujours active. `AdminAuth.with_executor`
+active la connexion asynchrone et les lectures des modèles montés avec le
+même objet `Database` que l’`AuthStore`.
+
+### ORM relationnel
+
 L’ORM accepte `TextField`, `IntegerField` (entier signé 64 bits), `BooleanField`
 et `ForeignKey` (relation facultative si déclarée nullable). Exemple en Vala :
 
@@ -395,10 +437,15 @@ indiquer le chemin de son binaire :
 ```sh
 meson test -C build --print-errorlogs
 python3 tests/admin.py /chemin/vers/demo-v4 build/valareborn-demo
-# Fournir deux bases de test PostgreSQL vides et distinctes.
+# Fournir des bases de test PostgreSQL vides et distinctes (client psql requis).
 VR_TEST_POSTGRES='dbname=vr_core_test' meson test -C build --print-errorlogs
 VR_DATABASE_URL='dbname=vr_admin_test' python3 tests/admin.py /chemin/vers/demo-v4 build/valareborn-demo
+VR_TEST_ASYNC_POSTGRES='dbname=vr_async_test' meson test -C build async-admin --print-errorlogs
 ```
+
+`async-admin` tourne par défaut sur SQLite. Il maintient un verrou SQL pendant
+les requêtes admin et vérifie qu’une page publique et un WebSocket de rendu
+répondent pendant l’attente, puis vérifie la saturation et l’abandon de requêtes.
 
 ### Channels
 

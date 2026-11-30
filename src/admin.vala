@@ -21,6 +21,11 @@ namespace ValaReborn {
                 return;
             }
             admin_headers (message);
+            string method = message.get_method ();
+            if (method == "GET" || method == "HEAD") {
+                handle_admin_list (app, message, path, database, model, query, auth, relation, relation_label);
+                return;
+            }
             try {
                 var session = auth.session (message);
                 if (session == null) {
@@ -29,29 +34,7 @@ namespace ValaReborn {
                 }
                 string permission = model.table_name + ".";
                 bool can_view_relation = relation != null && session.allows (relation.target.table_name + ".view");
-                switch (message.get_method ()) {
-                    case "GET":
-                    case "HEAD":
-                        if (!session.allows (permission + "view")) {
-                            auth.permission_denied (message, session);
-                            return;
-                        }
-                        int offset = 0;
-                        if (query != null && query.contains ("offset")
-                            && (!int.try_parse (query.lookup ("offset"), out offset) || offset < 0
-                                || offset > int.MAX - 20)) {
-                            message.set_status (400, null);
-                            return;
-                        }
-                        if (relation != null && !can_view_relation && query != null
-                            && (query.lookup ("related_id") ?? "") != "") {
-                            auth.permission_denied (message, session);
-                            return;
-                        }
-                        Application.respond (message, 200, "text/html; charset=utf-8",
-                            admin_page (path, database, model, offset, query, auth, session,
-                                can_view_relation ? relation : null, relation_label));
-                        break;
+                switch (method) {
                     case "POST":
                         var form = admin_form (app, message);
                         if (form == null)
@@ -85,6 +68,105 @@ namespace ValaReborn {
                 admin_error (message, error);
             }
         });
+    }
+
+    internal class AdminListQuery : Object {
+        public string? offset;
+        public string related_id = "";
+        public string column = "";
+        public string value = "";
+        public string order = "id";
+        public string direction = "desc";
+
+        public AdminListQuery (HashTable<string, string>? query) {
+            if (query == null)
+                return;
+            offset = query.lookup ("offset");
+            related_id = query.lookup ("related_id") ?? "";
+            column = query.lookup ("column") ?? "";
+            value = query.lookup ("value") ?? "";
+            order = query.lookup ("order") ?? "id";
+            direction = query.lookup ("direction") ?? "desc";
+        }
+    }
+
+    internal class AdminListResult : Object {
+        public uint status;
+        public AccountSession? denied;
+        public string? html;
+
+        public AdminListResult (uint status, AccountSession? denied = null, string? html = null) {
+            this.status = status;
+            this.denied = denied;
+            this.html = html;
+        }
+    }
+
+    private static void handle_admin_list (Application app, Soup.ServerMessage message, string path,
+                                           Database database, Model model, HashTable<string, string>? query,
+                                           AdminAuth auth, ManyToMany? relation, string relation_label) {
+        string? token = AdminAuth.session_token (message);
+        if (!valid_token (token)) {
+            auth.require_login (message);
+            return;
+        }
+        var input = new AdminListQuery (query);
+        if (auth.executor != null && database == auth.database) {
+            app.run_database (message, auth.executor, database,
+                admin_list_work (path, model, input, auth, token, relation, relation_label),
+                (message, result, error) => {
+                    if (error != null)
+                        admin_error (message, error);
+                    else
+                        reply_admin_list (message, auth, (AdminListResult) result);
+                });
+            return;
+        }
+        try {
+            var session = auth.session (message);
+            reply_admin_list (message, auth,
+                load_admin_list (path, database, model, input, auth, session, relation, relation_label));
+        } catch (DatabaseError error) {
+            admin_error (message, error);
+        }
+    }
+
+    private static DatabaseWork admin_list_work (string path, Model model, AdminListQuery query, AdminAuth auth,
+                                                 string token, ManyToMany? relation, string relation_label) {
+        return db => load_admin_list (path, db, model, query, auth, new AuthStore (db).find_session (token),
+            relation, relation_label);
+    }
+
+    private static AdminListResult load_admin_list (string path, Database database, Model model,
+                                                    AdminListQuery query, AdminAuth auth, AccountSession? session,
+                                                    ManyToMany? relation, string relation_label)
+                                                    throws DatabaseError {
+        if (session == null)
+            return new AdminListResult (303);
+        if (!session.allows (model.table_name + ".view"))
+            return new AdminListResult (403, session);
+        int offset = 0;
+        if (query.offset != null && (!int.try_parse (query.offset, out offset) || offset < 0
+            || offset > int.MAX - 20))
+            return new AdminListResult (400);
+        if (relation != null && !session.allows (relation.target.table_name + ".view")) {
+            if (query.related_id != "")
+                return new AdminListResult (403, session);
+            relation = null;
+        }
+        return new AdminListResult (200, null,
+            admin_page (path, database, model, offset, query, auth, session, relation, relation_label));
+    }
+
+    private static void reply_admin_list (Soup.ServerMessage message, AdminAuth auth, AdminListResult result) {
+        if (result.status == 200)
+            Application.respond (message, 200, "text/html; charset=utf-8", result.html);
+        else if (result.status == 303)
+            auth.require_login (message);
+        else if (result.status == 403)
+            auth.permission_denied (message, result.denied);
+        else
+            message.set_status (result.status, null);
     }
 
     private static bool admin_change (Database database, Model model, string action,
@@ -131,7 +213,7 @@ namespace ValaReborn {
     }
 
     private static string admin_page (string path, Database database, Model model, int offset,
-                                      HashTable<string, string>? query, AdminAuth auth, AccountSession session,
+                                      AdminListQuery query, AdminAuth auth, AccountSession session,
                                       ManyToMany? relation, string relation_label)
                                      throws DatabaseError {
         var html = new StringBuilder ();
@@ -146,7 +228,7 @@ namespace ValaReborn {
         string related_id = "";
         MembershipFilter[] memberships = {};
         if (relation != null) {
-            related_id = query == null ? "" : (query.lookup ("related_id") ?? "");
+            related_id = query.related_id;
             if (related_id != "") {
                 int64 target_id;
                 if (!parse_decimal (related_id, out target_id) || target_id <= 0)
@@ -167,10 +249,10 @@ namespace ValaReborn {
             html.append ("<button name=\"action\" value=\"create\">Ajouter</button></form>");
         }
         html.append ("<h2>Enregistrements</h2>");
-        string column = query == null ? "" : (query.lookup ("column") ?? "");
-        string value = query == null ? "" : (query.lookup ("value") ?? "");
-        string order = query == null ? "id" : (query.lookup ("order") ?? "id");
-        string direction = query == null ? "desc" : (query.lookup ("direction") ?? "desc");
+        string column = query.column;
+        string value = query.value;
+        string order = query.order;
+        string direction = query.direction;
         string[] columns = { "id" };
         string[] labels = { "Identifiant" };
         foreach (var field in fields) {
