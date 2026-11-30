@@ -1,5 +1,9 @@
 const wasmCache = "valareborn-wasm-v1";
 const decoder = new TextDecoder();
+const development = document.querySelector('meta[name="vr-dev"]')?.content;
+const devStateStorage = "valareborn-dev-state";
+const devModules = new Map();
+const warmDevModules = new Set();
 
 async function cachedModule(url) {
     if (!("caches" in window)) return null;
@@ -21,7 +25,25 @@ async function fetchModule(url) {
     return module;
 }
 
-async function mountWasm(element, module) {
+function fetchDevModule(url) {
+    if (!devModules.has(url)) {
+        const versioned = new URL(url, location.href);
+        versioned.searchParams.set("dev", development);
+        devModules.set(url, (async () => {
+            const response = await fetch(versioned, { cache: "no-store" });
+            if (!response.ok) throw new Error(`Module WebAssembly indisponible : ${url}`);
+            const module = await WebAssembly.compile(await response.arrayBuffer());
+            warmDevModules.add(url);
+            return module;
+        })().catch(error => {
+            devModules.delete(url);
+            throw error;
+        }));
+    }
+    return devModules.get(url);
+}
+
+async function mountWasm(element, module, initial) {
     const { memory, vr_view, vr_dispatch } = (await WebAssembly.instantiate(module)).exports;
     const bytes = new Uint8Array(memory.buffer);
     const start = vr_view();
@@ -29,21 +51,27 @@ async function mountWasm(element, module) {
     if (start < 0 || end < 0) throw new Error("Vue WebAssembly invalide");
     const view = element.firstElementChild;
     view.innerHTML = decoder.decode(bytes.subarray(start, end));
-    let state = Number(element.dataset.vrInitial);
+    let state = initial;
     const outputs = view.querySelectorAll("[data-vr-state]");
     const update = () => outputs.forEach(output => { output.textContent = state; });
     update();
-    return eventId => {
-        state = vr_dispatch(state, eventId);
-        update();
+    return {
+        state: () => state,
+        dispatch(eventId) {
+            state = vr_dispatch(state, eventId);
+            update();
+        },
     };
 }
 
-function mountPage(page) {
+function mountPage(page, restored = new Map()) {
     const controller = new AbortController();
     const options = { signal: controller.signal };
     const serverViews = new Map();
     const handlers = new Map();
+    const wasmStates = new Map();
+    const stateKeys = new Map();
+    const duplicates = new Set();
     let socket;
     let connected;
 
@@ -88,8 +116,19 @@ function mountPage(page) {
         button.disabled = true;
     });
 
+    if (development) {
+        for (const { dataset } of page.querySelectorAll("[data-vr-dev-state]")) {
+            const key = dataset.vrDevState;
+            if (stateKeys.has(key)) duplicates.add(key);
+            stateKeys.set(key, JSON.stringify([key, dataset.vrMode, new URL(dataset.vrModule, location.href).pathname]));
+        }
+    }
+
     for (const element of page.querySelectorAll("[data-vr-mode]")) {
         const { vrMode: mode, vrModule: url } = element.dataset;
+        const key = element.dataset.vrDevState;
+        const stateKey = duplicates.has(key) ? undefined : stateKeys.get(key);
+        const previous = restored.get(stateKey);
         const parent = element.parentElement.closest("[data-vr-mode]");
         // Auto descendants use the same host as their parent.
         const inherited = parent && handlers.get(parent);
@@ -99,15 +138,18 @@ function mountPage(page) {
                 if (mode === "auto") void warmModule(url);
                 return { host: "server", dispatch: mountServer(element) };
             }
-            const cached = await cachedModule(url);
+            const cached = development ? null : await cachedModule(url);
             if (controller.signal.aborted) return null;
             try {
-                if (cached || mode === "wasm" || parentMount?.host === "wasm") {
-                    const module = cached
+                if (cached || mode === "wasm" || parentMount?.host === "wasm" ||
+                    (development && (previous !== undefined || warmDevModules.has(url)))) {
+                    const module = development ? await fetchDevModule(url) : cached
                         ? await WebAssembly.compile(await cached.arrayBuffer()).catch(() => fetchModule(url))
                         : await fetchModule(url);
                     if (controller.signal.aborted) return null;
-                    return { host: "wasm", dispatch: await mountWasm(element, module) };
+                    const mount = await mountWasm(element, module, previous ?? Number(element.dataset.vrInitial));
+                    if (stateKey !== undefined) wasmStates.set(stateKey, mount.state);
+                    return { host: "wasm", dispatch: mount.dispatch };
                 }
             } catch (error) {
                 if (mode !== "auto" || parentMount?.host === "wasm") throw error;
@@ -131,14 +173,21 @@ function mountPage(page) {
         if (!controller.signal.aborted) mount?.dispatch(Number(button.dataset.vrEvent));
     }, options);
 
-    return () => {
-        controller.abort();
-        socket?.close();
+    return {
+        snapshot: () => Array.from(wasmStates, ([key, state]) => [key, state()]),
+        unmount() {
+            controller.abort();
+            socket?.close();
+        },
     };
 }
 
 async function warmModule(url) {
     try {
+        if (development) {
+            await fetchDevModule(url);
+            return;
+        }
         if (!await cachedModule(url)) await fetchModule(url);
     } catch {
         // The current mount remains interactive on the server.
@@ -146,7 +195,7 @@ async function warmModule(url) {
 }
 
 let page = document.querySelector("#vr-page");
-let unmount = mountPage(page);
+let mounted = mountPage(page, development ? takeDevState() : undefined);
 let navigation;
 
 async function navigate(url, push) {
@@ -154,18 +203,20 @@ async function navigate(url, push) {
     navigation = new AbortController();
     const { signal } = navigation;
     try {
-        const response = await fetch(url, { signal });
+        const response = await fetch(url, development ? { signal, cache: "no-store" } : { signal });
         if (!response.ok || response.redirected) throw new Error("Navigation HTTP");
         const parsed = new DOMParser().parseFromString(await response.text(), "text/html");
+        if (development && parsed.querySelector('meta[name="vr-dev"]')?.content !== development)
+            throw new Error("Version du serveur modifiée");
         const next = parsed.querySelector("#vr-page[data-vr-navigate]");
         if (!next) throw new Error("Navigation complète requise");
         if (signal.aborted) return;
-        unmount();
+        mounted.unmount();
         if (push) history.pushState(null, "", url);
         document.title = parsed.title;
         page.replaceWith(next);
         page = next;
-        unmount = mountPage(page);
+        mounted = mountPage(page);
         if (push) window.scrollTo(0, 0);
     } catch {
         if (!signal.aborted) location.assign(url);
@@ -186,13 +237,102 @@ window.addEventListener("popstate", () => {
     if (page.hasAttribute("data-vr-navigate")) void navigate(location.href, false);
 });
 window.addEventListener("pagehide", event => {
-    if (event.persisted) unmount();
+    if (event.persisted) mounted.unmount();
 });
 window.addEventListener("pageshow", event => {
     if (event.persisted && page.hasAttribute("data-vr-ticket")) location.reload();
-    else if (event.persisted) unmount = mountPage(page);
+    else if (event.persisted) mounted = mountPage(page);
 });
 
 if (page.hasAttribute("data-vr-pwa") && "serviceWorker" in navigator) {
     void navigator.serviceWorker.register("/sw.js").catch(error => console.warn(error));
+}
+
+function takeDevState() {
+    try {
+        const saved = JSON.parse(sessionStorage.getItem(devStateStorage));
+        sessionStorage.removeItem(devStateStorage);
+        if (saved?.revision === development && saved.url === location.href)
+            return new Map(saved.components.filter(([, state]) => Number.isInteger(state)));
+    } catch {
+        // Storage can be unavailable; the component then uses its normal initial state.
+    }
+    return new Map();
+}
+
+function replaceStylesheet(css) {
+    const active = document.querySelector('link[rel="stylesheet"][href^="/_vr/style.css"]');
+    if (!active) return Promise.resolve();
+    const next = active.cloneNode();
+    const url = new URL(active.href);
+    url.searchParams.set("css", css);
+    next.setAttribute("href", url.pathname + url.search);
+    return new Promise((resolve, reject) => {
+        next.addEventListener("load", () => { active.remove(); resolve(); }, { once: true });
+        next.addEventListener("error", () => { next.remove(); reject(new Error("CSS indisponible")); }, { once: true });
+        active.after(next);
+    });
+}
+
+async function watchDevelopment() {
+    let css;
+    let diagnostic;
+    async function poll() {
+        let reloading = false;
+        try {
+            const response = await fetch("/_vr/dev-status", {
+                cache: "no-store", signal: AbortSignal.timeout(2500),
+            });
+            if (!response.ok) return;
+            const status = await response.json();
+            if (status.revision !== development) {
+                try {
+                    sessionStorage.setItem(devStateStorage, JSON.stringify({
+                        revision: status.revision, url: location.href, components: mounted.snapshot(),
+                    }));
+                } catch {
+                    // Reload even if the browser cannot save WebAssembly state.
+                }
+                reloading = true;
+                location.reload();
+                return;
+            }
+            if (status.error) {
+                if (!diagnostic) {
+                    diagnostic = document.createElement("pre");
+                    diagnostic.setAttribute("role", "alert");
+                    diagnostic.tabIndex = 0;
+                    diagnostic.id = "vr-dev-error";
+                    diagnostic.style.cssText = "max-height:30vh;overflow:auto;padding:1rem;background:#380d18;" +
+                        "color:white;white-space:pre-wrap;overflow-wrap:anywhere";
+                    page.before(diagnostic);
+                }
+                const message = `ValaReborn dev — dernière version compilée toujours disponible\n\n${status.error}`;
+                if (diagnostic.textContent !== message) diagnostic.textContent = message;
+            } else if (diagnostic) {
+                diagnostic.remove();
+                diagnostic = undefined;
+            }
+            if (status.css && css !== status.css) {
+                await replaceStylesheet(status.css);
+                css = status.css;
+            }
+        } catch {
+            // The native process may be switching; retry on this same page.
+        } finally {
+            if (!reloading) setTimeout(poll, 350);
+        }
+    }
+    void poll();
+}
+
+if (development) {
+    if ("serviceWorker" in navigator) {
+        void navigator.serviceWorker.getRegistration("/").then(registration => {
+            const worker = registration?.active ?? registration?.waiting ?? registration?.installing;
+            if (registration?.scope === `${location.origin}/` && worker?.scriptURL === `${location.origin}/sw.js`)
+                return registration.unregister();
+        }).catch(error => console.warn(error));
+    }
+    void watchDevelopment();
 }

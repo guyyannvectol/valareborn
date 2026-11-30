@@ -35,6 +35,7 @@ namespace ValaReborn {
         public RenderMode render_mode { get; set; default = RenderMode.STATIC; }
         public bool enhanced_navigation { get; set; default = true; }
         public bool pwa { get; set; }
+        public string? development_revision { get; set; }
 
         public Application () {
             server = new Soup.Server ("server-header", "ValaReborn", null);
@@ -123,7 +124,8 @@ namespace ValaReborn {
 
         private RenderedPage render_route (Route route, bool exporting) throws RenderError {
             var root = route.factory ();
-            return new Renderer (assets, exporting).render (root, route.mode ?? render_mode);
+            return new Renderer (assets, exporting, !exporting && development_revision != null)
+                .render (root, route.mode ?? render_mode);
         }
 
         private string document (Route route, RenderedPage page, string? ticket, bool exporting) {
@@ -131,11 +133,17 @@ namespace ValaReborn {
             var html = new StringBuilder ("<!doctype html><html lang=\"fr\"><head>");
             html.append ("<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
             html.append_printf ("<title>%s</title>", Markup.escape_text (route.title));
+            string? revision = exporting || development_revision == null
+                ? null : Markup.escape_text (development_revision);
             if (assets.contains (STYLE))
-                html.append_printf ("<link rel=\"stylesheet\" href=\"%s\">", STYLE);
+                html.append_printf ("<link rel=\"stylesheet\" href=\"%s%s\">", STYLE,
+                    revision == null ? "" : "?dev=" + revision);
             if (pwa)
                 html.append ("<link rel=\"manifest\" href=\"/manifest.webmanifest\">");
-            if (ticket != null || page.has_browser_components || navigate || pwa)
+            if (revision != null) {
+                html.append_printf ("<meta name=\"vr-dev\" content=\"%s\">", revision);
+                html.append_printf ("<script type=\"module\" src=\"%s?dev=%s\"></script>", RUNTIME, revision);
+            } else if (ticket != null || page.has_browser_components || navigate || pwa)
                 html.append_printf ("<script type=\"module\" src=\"%s\"></script>", RUNTIME);
             html.append ("</head><body><main id=\"vr-page\"");
             if (ticket != null)
@@ -159,6 +167,16 @@ namespace ValaReborn {
             }
             var asset = assets.lookup (path);
             if (asset != null) {
+                if (development_revision != null) {
+                    message.get_response_headers ().replace ("Cache-Control", "no-store");
+                    var requested = query == null ? null : query.lookup ("dev");
+                    var version = query == null ? null : query.lookup ("v");
+                    if ((requested != null && requested != development_revision)
+                        || (asset.content_type == "application/wasm" && version != null && version != asset.revision)) {
+                        message.set_status (404, null);
+                        return;
+                    }
+                }
                 message.get_response_headers ().replace ("X-Content-Type-Options", "nosniff");
                 message.set_response (asset.content_type, Soup.MemoryUse.COPY, asset.bytes.get_data ());
                 message.set_status (200, null);

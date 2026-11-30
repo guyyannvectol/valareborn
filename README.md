@@ -40,6 +40,66 @@ L’export sert `/a-propos/` et `/offline/` depuis un hébergement statique.
 Les routes exportables peuvent contenir du SSR statique et du WebAssembly ;
 un composant serveur ou Auto dans une telle route provoque une erreur à l’export.
 
+## Développer avec rechargement automatique
+
+Depuis le dossier du projet sous Linux, après avoir installé les dépendances
+ci-dessus et `python3` :
+
+```sh
+meson setup build  # à faire une fois
+meson compile -C build
+./build/valareborn-demo dev
+```
+
+Ouvrir <http://localhost:8082/mix/>. `PORT=9000 ./build/valareborn-demo dev`
+change le port. Le serveur de développement écoute uniquement en boucle locale.
+`Ctrl+C` l’arrête, ainsi que la compilation éventuellement en cours. Lancer
+une seule session dev par dossier de build et laisser cette session piloter
+Meson pendant les modifications.
+
+- **CSS (`web/style.css`) :** la feuille est remplacée dans l’onglet après
+  son chargement, sans compilation ni navigation. L’état des composants et
+  les connexions restent en place.
+- **Vala et autres assets embarqués :** les sauvegardes dans `src/`, `examples/`
+  et `web/` ainsi que les changements de configuration Meson à la racine
+  déclenchent une compilation incrémentale. Meson ne refait que les cibles
+  requises. Si une sauvegarde arrive pendant la compilation, le résultat
+  intermédiaire est écarté ; Meson repart alors de sorties propres avant la
+  prochaine publication. Un binaire modifié est démarré automatiquement,
+  puis les onglets rechargent la page dès qu’il répond. Le compteur
+  WebAssembly partage son code Vala avec le serveur : une édition de ce code
+  suit aussi ce parcours.
+- **État lors d’un redémarrage :** le rechargement complet recrée les
+  WebSockets de rendu et remet à zéro les circuits serveur, y compris
+  Auto monté côté serveur, ainsi que l’état DOM non sauvegardé (p. ex.
+  les saisies). Les données persistées en base sont conservées. Le compteur
+  WebAssembly (y compris Auto monté côté navigateur) retrouve son entier
+  si son identité et son schéma restent compatibles. Pour un composant
+  WebAssembly, définir `Mount.dev_state_key` avec une valeur unique et
+  stable dans la page, p. ex. `"panier:v1"`, et changer le suffixe si l’état
+  change de sens ou de format. La restauration utilise `sessionStorage`
+  dans le même onglet. Il s’agit d’un redémarrage avec restauration
+  d’état, sans remplacement du code natif à chaud. Les WebSockets ouverts
+  par un client de Channels, p. ex. `/ws/annonces`, sont à rouvrir par ce client.
+- **Erreur de compilation :** la version en service continue de répondre
+  et le diagnostic apparaît dans le terminal et dans la page, même en SSR
+  statique. Corriger et sauvegarder suffit ; aucune commande à relancer.
+
+En développement, la PWA n’est pas installée et un service worker de cette
+démo déjà présent sur cette origine est désinscrit. Les modules WebAssembly
+sont versionnés et chargés depuis le réseau, sans le cache persistant de
+production. Une première visite Auto utilise le serveur si aucun module
+n’est prêt ; un nouveau montage dans le même document peut choisir le
+module déjà préparé. Un composant monté conserve son hôte tant qu’il reste
+monté. `serve` et `export` utilisent les règles et caches de production.
+
+Pour vérifier le parcours sur `/mix/`, incrémenter les compteurs et modifier
+`web/style.css` : ils doivent garder leur valeur sans navigation. Modifier
+ensuite la vue ou l’incrément de `examples/counter_logic.vala`, introduire
+une erreur Vala, puis la corriger. La version valide doit fonctionner
+pendant l’erreur. Les routes `/a-propos/`, `/sans-prerendu/`, `/offline/`
+et `/auto/` permettent de vérifier les mêmes transitions par mode.
+
 ## Choisir le mode de rendu
 
 Extrait de [`examples/demo.vala`](examples/demo.vala) :

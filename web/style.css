@@ -18,3 +18,6 @@ nav a { margin-inline-end: 1rem; }
     display: block;
     padding-block-end: .5rem;
 }
+:root:has(meta[name="vr-dev"]) [data-vr-disconnected]::before {
+    content: "Connexion interrompue. La page se rechargera quand la nouvelle version sera prête.";
+}

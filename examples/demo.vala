@@ -34,13 +34,21 @@ private void add_resource (ValaReborn.Application app, string path, string resou
     app.add_asset (path, type, resources_lookup_data ("/valareborn/" + resource, 0));
 }
 
-private ValaReborn.Application demo () throws Error {
+private ValaReborn.Mount browser_counter (string key, RenderMode? mode = null) {
+    var mount = new ValaReborn.Mount (new Counter (), mode);
+    mount.dev_state_key = key + ":v1";
+    return mount;
+}
+
+private ValaReborn.Application demo (bool development) throws Error {
     var app = new ValaReborn.Application ();
     app.render_mode = RenderMode.INTERACTIVE_SERVER;
-    app.pwa = true;
+    app.pwa = !development;
     add_resource (app, "/_vr/counter.wasm", "counter.wasm", "application/wasm");
-    add_resource (app, "/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json");
-    add_resource (app, "/sw.js", "sw.js", "text/javascript; charset=utf-8");
+    if (!development) {
+        add_resource (app, "/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json");
+        add_resource (app, "/sw.js", "sw.js", "text/javascript; charset=utf-8");
+    }
     add_resource (app, "/icon.svg", "icon.svg", "image/svg+xml");
 
     string nav = "<nav><a href=\"/\">Accueil</a><a href=\"/mix/\">Modes mixtes</a>"
@@ -60,8 +68,7 @@ private ValaReborn.Application demo () throws Error {
             section ("WebAssembly interactif", RenderMode.INTERACTIVE_WEBASSEMBLY),
             section ("Auto interactif", RenderMode.INTERACTIVE_AUTO)
         }));
-    app.add_page ("/auto/", "Auto — ValaReborn", () => new ValaReborn.Mount (
-        new Counter ()), RenderMode.INTERACTIVE_AUTO);
+    app.add_page ("/auto/", "Auto — ValaReborn", () => browser_counter ("auto"), RenderMode.INTERACTIVE_AUTO);
     app.add_page ("/sans-prerendu/", "Sans prérendu — ValaReborn", () =>
         new ValaReborn.Mount (new Counter (), RenderMode.INTERACTIVE_SERVER, false));
     app.add_page ("/a-propos/", "À propos — ValaReborn", () => new ValaReborn.Mount (
@@ -70,7 +77,7 @@ private ValaReborn.Application demo () throws Error {
     app.add_page ("/offline/", "Compteur hors ligne — ValaReborn", () => new ValaReborn.Mount (
         new Html ("<h1>Compteur hors ligne</h1><p>Le même code Vala tourne dans WebAssembly.</p>"
             + "<p><a href=\"/a-propos/\">À propos</a></p>"),
-        null, null, { new ValaReborn.Mount (new Counter (), RenderMode.INTERACTIVE_WEBASSEMBLY) }),
+        null, null, { browser_counter ("offline", RenderMode.INTERACTIVE_WEBASSEMBLY) }),
         RenderMode.STATIC, true);
     return app;
 }
@@ -78,7 +85,42 @@ private ValaReborn.Application demo () throws Error {
 private ValaReborn.Mount section (string title, RenderMode mode) {
     // Sibling components can choose different modes under a static parent.
     return new ValaReborn.Mount (new Html ("<h2>%s</h2>".printf (Markup.escape_text (title))),
-        null, null, { new ValaReborn.Mount (new Counter (), mode) });
+        null, null, { browser_counter (mode.to_string (), mode) });
+}
+
+private void dev_file (ValaReborn.Application app, string path, string file, string type) {
+    app.add_handler (path, (server, message, request_path, query) => {
+        if (request_path != path) {
+            message.set_status (404, null);
+            return;
+        }
+        if (message.get_method () != "GET" && message.get_method () != "HEAD") {
+            message.get_response_headers ().replace ("Allow", "GET, HEAD");
+            message.set_status (405, null);
+            return;
+        }
+        message.get_response_headers ().replace ("Cache-Control", "no-store");
+        message.get_response_headers ().replace ("X-Content-Type-Options", "nosniff");
+        try {
+            uint8[] data;
+            FileUtils.get_data (file, out data);
+            message.set_response (type, Soup.MemoryUse.COPY, data);
+            message.set_status (200, null);
+        } catch (FileError error) {
+            message.set_status (503, null);
+        }
+    });
+}
+
+private void await_publication (string directory) throws Error {
+    string published = Path.build_filename (directory, "published");
+    FileUtils.set_contents (Path.build_filename (directory, "ready"), "");
+    int64 deadline = get_monotonic_time () + 12 * TimeSpan.SECOND;
+    while (!FileUtils.test (published, FileTest.EXISTS)) {
+        if (get_monotonic_time () >= deadline)
+            throw new IOError.TIMED_OUT ("La nouvelle version n’a pas été publiée");
+        Thread.usleep (20 * 1000);
+    }
 }
 
 private void admin (ValaReborn.Application app) throws Error {
@@ -101,14 +143,28 @@ private void admin (ValaReborn.Application app) throws Error {
 
 public int main (string[] args) {
     try {
-        var app = demo ();
+        if (args.length == 2 && args[1] == "dev") {
+            string executable = FileUtils.read_link ("/proc/self/exe");
+            string script = Path.build_filename (Path.get_dirname (executable), "valareborn-dev.py");
+            if (!FileUtils.test (script, FileTest.IS_REGULAR))
+                throw new IOError.NOT_FOUND ("Lancer dev avec l’exécutable du dossier de build Meson.");
+            Posix.execvp ("python3", { "python3", script });
+            throw new IOError.FAILED ("Impossible de lancer python3 : %s", strerror (Posix.errno));
+        }
+        bool development = args.length == 4 && args[1] == "dev-worker";
+        var app = demo (development);
         if (args.length == 3 && args[1] == "export") {
             app.export_static (args[2]);
             return 0;
         }
-        if (args.length > 2 || (args.length == 2 && args[1] != "serve")) {
-            stderr.printf ("Usage : %s [serve | export DOSSIER]\n", args[0]);
+        if (!development && (args.length > 2 || (args.length == 2 && args[1] != "serve"))) {
+            stderr.printf ("Usage : %s [serve | dev | export DOSSIER]\n", args[0]);
             return 2;
+        }
+        if (development) {
+            app.development_revision = args[3];
+            dev_file (app, "/_vr/style.css", Path.build_filename (args[2], "style.css"), "text/css; charset=utf-8");
+            dev_file (app, "/_vr/dev-status", Path.build_filename (args[2], "status.json"), "application/json");
         }
         int port;
         if (!int.try_parse (Environment.get_variable ("PORT") ?? "8080", out port) || port < 1 || port > 65535)
@@ -121,8 +177,10 @@ public int main (string[] args) {
             throw new IOError.INVALID_ARGUMENT ("VR_REDIS_PORT invalide");
         var redis = redis_host == null || redis_host == "" ? null : new RedisClient (redis_host, (uint16) redis_port);
         app.add_channel ("/ws/annonces", new ChannelGroup ("annonces", redis));
-        app.listen ((uint) port, Environment.get_variable ("VR_BIND_ALL") == "1",
-            Environment.get_variable ("VR_ORIGIN"));
+        app.listen ((uint) port, !development && Environment.get_variable ("VR_BIND_ALL") == "1",
+            development ? null : Environment.get_variable ("VR_ORIGIN"));
+        if (development)
+            await_publication (Path.build_filename (args[2], args[3]));
         stdout.printf ("ValaReborn : http://localhost:%d\n", port);
         new MainLoop ().run ();
         return 0;

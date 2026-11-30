@@ -53,7 +53,10 @@ valareborn_dep = declare_dependency(
 executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala',
   resources,
   dependencies: valareborn_dep,
+  vala_args: ['--pkg=posix'],
   install: true,
 )
+
+configure_file(input: 'tools/dev.py', output: 'valareborn-dev.py', copy: true)
 
 subdir('tests')

@@ -28,6 +28,8 @@ namespace ValaReborn {
         internal RenderMode? mode;
         internal bool? prerender;
         public Mount[] children;
+        /** Optional stable instance key with a schema version, for dev reload of WebAssembly state. */
+        public string? dev_state_key { get; set; }
 
         public Mount (Component component, RenderMode? mode = null,
                       bool? prerender = null, Mount[]? children = null) {
@@ -64,10 +66,12 @@ namespace ValaReborn {
         private StringBuilder html = new StringBuilder ();
         private int next_id;
         private bool exporting;
+        private bool development;
 
-        public Renderer (HashTable<string, Asset> assets, bool exporting) {
+        public Renderer (HashTable<string, Asset> assets, bool exporting, bool development = false) {
             this.assets = assets;
             this.exporting = exporting;
+            this.development = development;
         }
 
         public RenderedPage render (Mount root, RenderMode global_mode) throws RenderError {
@@ -113,6 +117,8 @@ namespace ValaReborn {
             if (module_url != null)
                 html.append_printf (" data-vr-module=\"%s\" data-vr-initial=\"%d\"",
                     Markup.escape_text (module_url), component.browser_state);
+            if (development && browser && mount.dev_state_key != null)
+                html.append_printf (" data-vr-dev-state=\"%s\"", Markup.escape_text (mount.dev_state_key));
 
             html.append ("><div data-vr-view>");
             if (mode == RenderMode.STATIC || prerender)
