@@ -203,7 +203,7 @@ private void admin (ValaReborn.Application app) throws Error {
     var tasks = new Model.with_fields ("tasks", "Tâches", {
         new TextField ("title", "Titre"),
         new BooleanField ("done", "Terminée"),
-        new ForeignKey ("project_id", "Projet (identifiant facultatif)", projects, true)
+        new ForeignKey ("project_id", "Projet", projects, true)
     });
     mount_admin (app, "/admin/", database, tasks, auth);
     mount_admin (app, "/admin/projects/", database, projects, auth);

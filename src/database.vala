@@ -333,19 +333,41 @@ namespace ValaReborn {
 
         public GenericArray<Row> list (Database db, int limit = 100, int offset = 0,
                                        EqualFilter[] filters = {}) throws DatabaseError {
+            foreach (var filter in filters) {
+                if (filter.column != "id" && !field_by_name.contains (filter.column))
+                    throw new DatabaseError.INVALID_VALUE ("Colonne inconnue : " + filter.column);
+            }
+            return list_related (db, {}, limit, offset, filters);
+        }
+
+        /**
+         * Lists base rows followed by the requested columns, in projection order.
+         * Use foreign_key.column for a direct relation. Missing targets yield NULL.
+         */
+        public GenericArray<Row> list_related (Database db, string[] projection = {},
+                                               int limit = 100, int offset = 0,
+                                               EqualFilter[] filters = {}, string order_by = "id",
+                                               bool descending = true) throws DatabaseError {
             if (limit < 1 || limit > 1000 || offset < 0)
                 throw new DatabaseError.INVALID_VALUE ("Pagination invalide");
+            var aliases = new HashTable<string, string> (str_hash, str_equal);
+            var joins = new StringBuilder ();
+            var select = new StringBuilder ("SELECT t0.id");
+            foreach (var field in fields)
+                select.append (", t0." + field.quoted_name ());
+            foreach (string path in projection)
+                select.append (", " + resolve_column (path, aliases, joins, null));
+
             string?[] parameters = { limit.to_string (), offset.to_string () };
-            var sql = new StringBuilder ("SELECT id, " + columns + " FROM " + table);
+            var where = new StringBuilder ();
             for (int i = 0; i < filters.length; i++) {
                 var filter = filters[i];
-                var field = field_by_name.lookup (filter.column);
-                if (field == null && filter.column != "id")
-                    throw new DatabaseError.INVALID_VALUE ("Colonne inconnue : " + filter.column);
-                sql.append (i == 0 ? " WHERE " : " AND ");
-                sql.append (quote (filter.column));
+                unowned Field? field;
+                string column = resolve_column (filter.column, aliases, joins, out field);
+                where.append (i == 0 ? " WHERE " : " AND ");
+                where.append (column);
                 if (filter.value == null) {
-                    sql.append (" IS NULL");
+                    where.append (" IS NULL");
                 } else {
                     if (field == null) {
                         int64 id;
@@ -355,11 +377,44 @@ namespace ValaReborn {
                     } else {
                         parameters += field.normalize (filter.value);
                     }
-                    sql.append_printf (" = $%d", parameters.length);
+                    where.append_printf (" = $%d", parameters.length);
                 }
             }
-            sql.append (" ORDER BY id DESC LIMIT $1 OFFSET $2");
-            return db.query (sql.str, parameters);
+            string sort = resolve_column (order_by, aliases, joins, null);
+            string direction = descending ? " DESC" : " ASC";
+            return db.query (select.str + " FROM " + table + " AS t0" + joins.str + where.str
+                + " ORDER BY " + sort + direction + " NULLS LAST"
+                + (order_by == "id" ? "" : ", t0.id DESC") + " LIMIT $1 OFFSET $2", parameters);
+        }
+
+        private string resolve_column (string path, HashTable<string, string> aliases, StringBuilder joins,
+                                       out unowned Field? field) throws DatabaseError {
+            var parts = path.split (".", 2);
+            string column = path;
+            unowned Model source = this;
+            unowned ForeignKey? relation = null;
+            if (parts.length == 2) {
+                relation = field_by_name.lookup (parts[0]) as ForeignKey;
+                if (relation == null)
+                    throw new DatabaseError.INVALID_VALUE ("Relation inconnue : " + path);
+                source = relation.target;
+                column = parts[1];
+            }
+            field = source.field_by_name.lookup (column);
+            if (field == null && column != "id")
+                throw new DatabaseError.INVALID_VALUE ("Colonne inconnue : " + path);
+
+            string alias = "t0";
+            if (relation != null) {
+                alias = aliases.lookup (relation.name) ?? "";
+                if (alias == "") {
+                    alias = "t%u".printf (aliases.size () + 1);
+                    aliases.insert (relation.name, alias);
+                    joins.append (" LEFT JOIN " + source.table + " AS " + alias + " ON "
+                        + alias + ".id = t0." + relation.quoted_name ());
+                }
+            }
+            return alias + "." + quote (column);
         }
 
         public int64 insert (Database db, string?[] values) throws DatabaseError {

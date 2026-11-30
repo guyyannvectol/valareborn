@@ -101,13 +101,37 @@ namespace ValaReborn {
         html.append ("<h2>Enregistrements</h2>");
         string column = query == null ? "" : (query.lookup ("column") ?? "");
         string value = query == null ? "" : (query.lookup ("value") ?? "");
+        string order = query == null ? "id" : (query.lookup ("order") ?? "id");
+        string direction = query == null ? "desc" : (query.lookup ("direction") ?? "desc");
+        string[] columns = { "id" };
+        string[] labels = { "Identifiant" };
+        foreach (var field in fields) {
+            columns += field.name;
+            labels += field.label;
+        }
+        int base_count = columns.length;
+        foreach (var field in fields) {
+            var relation = field as ForeignKey;
+            if (relation == null || !session.allows (relation.target.table_name + ".view"))
+                continue;
+            var target_fields = relation.target.get_columns ();
+            int label_index = admin_relation_label_index (target_fields);
+            columns += relation.name + "." + (label_index == 0 ? "id" : target_fields[label_index - 1].name);
+            labels += "%s (%s)".printf (relation.label,
+                label_index == 0 ? "Identifiant" : target_fields[label_index - 1].label);
+        }
+        if ((column != "" && !(column in columns)) || !(order in columns))
+            throw new DatabaseError.INVALID_VALUE ("Colonne inconnue");
+        if (direction != "asc" && direction != "desc")
+            throw new DatabaseError.INVALID_VALUE ("Sens du tri invalide");
         if (!value.validate ())
             throw new DatabaseError.INVALID_VALUE ("Valeur de filtre invalide");
         EqualFilter[] filters = {};
         if (column != "" && value != "")
             filters += new EqualFilter (column, value);
-        var rows = model.list (database, 21, offset, filters);
-        admin_filter (html, path, fields, column, value);
+        var rows = model.list_related (database, columns[base_count:columns.length], 21, offset,
+            filters, order, direction == "desc");
+        admin_filter (html, path, columns, labels, column, value, order, direction);
         for (uint i = 0; i < uint.min (rows.length, 20); i++) {
             var row = rows[i];
             var id = Markup.escape_text (row.get (0));
@@ -118,6 +142,9 @@ namespace ValaReborn {
             }
             html.append_printf ("<fieldset><legend>#%s</legend>", id);
             admin_fields (html, fields, row, can_update);
+            for (int j = base_count; j < columns.length; j++)
+                html.append_printf ("<p>%s : %s</p>", Markup.escape_text (labels[j]),
+                    Markup.escape_text (row.get (j) ?? "—"));
             if (can_update)
                 html.append ("<button name=\"action\" value=\"update\">Enregistrer</button> ");
             if (can_delete)
@@ -126,25 +153,36 @@ namespace ValaReborn {
             if (can_update || can_delete)
                 html.append ("</form>");
         }
-        var filter_query = filters.length == 0 ? "" : "&amp;column=" + Uri.escape_string (column)
-            + "&amp;value=" + Uri.escape_string (value);
+        var page_query = filters.length == 0 ? "" : "&amp;column=" + Uri.escape_string (column)
+            + "&amp;value=" + Uri.escape_string (value, null, false);
+        page_query += "&amp;order=" + Uri.escape_string (order) + "&amp;direction=" + direction;
         if (offset > 0)
-            html.append_printf ("<a href=\"?offset=%d%s\">Précédent</a> ", int.max (offset - 20, 0), filter_query);
+            html.append_printf ("<a href=\"?offset=%d%s\">Précédent</a> ", int.max (offset - 20, 0), page_query);
         if (rows.length > 20 && offset <= int.MAX - 40)
-            html.append_printf ("<a href=\"?offset=%d%s\">Suivant</a>", offset + 20, filter_query);
+            html.append_printf ("<a href=\"?offset=%d%s\">Suivant</a>", offset + 20, page_query);
         admin_relation_options (html, database, fields, session);
         return admin_document (html.str);
     }
 
-    private static void admin_filter (StringBuilder html, string path, Field[] fields, string column, string value) {
+    private static void admin_filter (StringBuilder html, string path, string[] columns, string[] labels,
+                                      string column, string value, string order, string direction) {
         html.append_printf ("<form method=\"get\" action=\"%s\"><label>Colonne à filtrer "
             + "<select name=\"column\"><option value=\"\">Toutes</option>", path);
-        html.append_printf ("<option value=\"id\"%s>Identifiant</option>", column == "id" ? " selected" : "");
-        foreach (var field in fields)
-            html.append_printf ("<option value=\"%s\"%s>%s</option>", field.name,
-                column == field.name ? " selected" : "", Markup.escape_text (field.label));
-        html.append_printf ("</select></label><label>Valeur exacte <input name=\"value\" value=\"%s\"></label>"
-            + "<button>Filtrer</button> <a href=\"%s\">Effacer</a></form>", Markup.escape_text (value), path);
+        admin_column_options (html, columns, labels, column);
+        html.append_printf ("</select></label><label>Valeur exacte <input name=\"value\" value=\"%s\"></label>",
+            Markup.escape_text (value));
+        html.append ("<label>Trier par <select name=\"order\">");
+        admin_column_options (html, columns, labels, order);
+        html.append_printf ("</select></label><label>Sens <select name=\"direction\">"
+            + "<option value=\"desc\"%s>Décroissant</option><option value=\"asc\"%s>Croissant</option>"
+            + "</select></label><button>Filtrer</button> <a href=\"%s\">Effacer</a></form>",
+            direction == "desc" ? " selected" : "", direction == "asc" ? " selected" : "", path);
+    }
+
+    private static void admin_column_options (StringBuilder html, string[] columns, string[] labels, string selected) {
+        for (int i = 0; i < columns.length; i++)
+            html.append_printf ("<option value=\"%s\"%s>%s</option>", columns[i],
+                columns[i] == selected ? " selected" : "", Markup.escape_text (labels[i]));
     }
 
     private static void admin_fields (StringBuilder html, Field[] fields, Row? row, bool editable) {
@@ -170,6 +208,14 @@ namespace ValaReborn {
         }
     }
 
+    private static int admin_relation_label_index (Field[] target_fields) {
+        for (int i = 0; i < target_fields.length; i++) {
+            if (target_fields[i] is TextField)
+                return i + 1;
+        }
+        return 0;
+    }
+
     private static void admin_relation_options (StringBuilder html, Database database, Field[] fields,
                                                 AccountSession session)
                                                 throws DatabaseError {
@@ -177,14 +223,7 @@ namespace ValaReborn {
             var relation = field as ForeignKey;
             if (relation == null || !session.allows (relation.target.table_name + ".view"))
                 continue;
-            var target_fields = relation.target.get_columns ();
-            int label_index = 0;
-            for (int i = 0; i < target_fields.length; i++) {
-                if (target_fields[i] is TextField) {
-                    label_index = i + 1;
-                    break;
-                }
-            }
+            int label_index = admin_relation_label_index (relation.target.get_columns ());
             html.append_printf ("<datalist id=\"choices_%s\">", field.name);
             var options = relation.target.list (database, 50);
             foreach (var option in options)

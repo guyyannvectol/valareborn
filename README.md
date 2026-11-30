@@ -243,8 +243,9 @@ Les permissions sont `tasks.view`, `tasks.create`, `tasks.update`, `tasks.delete
 et leurs équivalents `projects.*`. Pour utiliser les formulaires d’un modèle,
 octroyer `view` et les droits d’écriture voulus. Une modification de permission
 s’applique à la requête suivante, même si le compte est déjà connecté. Les
-suggestions de projets nécessitent `projects.view`. Le bouton « Se déconnecter »
-révoque la session en base.
+suggestions et les noms de projets nécessitent `projects.view`, de même que
+le filtre et le tri par nom de projet. Le bouton « Se déconnecter » révoque
+la session en base.
 
 Les mots de passe sont salés et hachés par PBKDF2-HMAC-SHA-256 (600 000
 itérations via OpenSSL). Les sessions ont une durée de huit heures et utilisent un
@@ -296,6 +297,32 @@ typées. `EqualFilter` lie les paramètres et combine les filtres par `AND` ;
 une valeur `null` recherche les lignes dont la colonne est `NULL`. Les
 migrations déjà publiées doivent conserver leur SQL, même lorsque les modèles
 évoluent.
+
+Pour charger le nom du projet dans la même requête que les tâches, utiliser
+`list_related`. Le chemin `project_id.name` désigne le champ `name` du modèle
+ciblé par la clé étrangère `project_id` :
+
+```vala
+var page = tasks.list_related (db, { "project_id.name" }, 20, 0, {
+    new EqualFilter ("project_id.name", "Refonte"),
+    new EqualFilter ("done", "0")
+}, "project_id.name", false); // 20 lignes, offset 0, tri croissant
+
+foreach (var row in page) {
+    print ("%s — %s\n", row.get (1), row.get (4) ?? "Sans projet");
+}
+```
+
+Chaque ligne contient l’identifiant et les champs de la tâche dans l’ordre
+habituel, suivis des colonnes demandées dans l’ordre de la projection.
+Sans filtre sur le projet, les tâches sans projet restent visibles, avec
+`null` pour les colonnes du projet. On peut filtrer ou trier sans projeter
+la colonne concernée. Les valeurs `NULL` sont triées en dernier et les
+égalités sont départagées par l’identifiant de la tâche décroissant.
+Pour la page suivante, garder les mêmes filtres et le même tri et passer
+`20` comme offset. Seules les colonnes déclarées, `id` et les chemins
+directs `clé_étrangère.colonne` sont acceptés. Les migrations existantes
+suffisent pour utiliser cette API.
 
 `ChannelGroup` relie les WebSockets d’un groupe. Sans Redis, les messages sont
 diffusés dans le processus. Avec `VR_REDIS_HOST` et éventuellement `VR_REDIS_PORT`,

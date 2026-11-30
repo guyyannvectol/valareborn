@@ -159,9 +159,68 @@ private void database () {
 
         db.migrate ({ full[0], full[1], full[2], AuthStore.migration (4) });
         assert (items.list (db).length == 2);
+        relational_queries (db, model, items, first, second);
         account_sessions (db);
     } catch (Error error) {
         Test.fail_printf ("%s", error.message);
+    }
+}
+
+private void relational_queries (Database db, Model records, Model items, int64 first_unassigned,
+                                 int64 second_unassigned) throws DatabaseError {
+    const string title_path = "record_id.title";
+    const string title = "L’été & l’automne";
+    int64 parent = records.insert (db, { title });
+    int64 same_title = records.insert (db, { title });
+    int64 other_parent = records.insert (db, { "Autre" });
+    int64 first = items.insert (db, { parent.to_string (), "1", "0" });
+    int64 second = items.insert (db, { same_title.to_string (), "2", "0" });
+    int64 third = items.insert (db, { other_parent.to_string (), "3", "1" });
+
+    var all = items.list_related (db, { title_path, "record_id.id" }, 5, 0, {}, title_path, false);
+    assert (all.length == 5 && all[0].get_integer (0) == third);
+    assert (all[1].get_integer (0) == second && all[2].get_integer (0) == first);
+    assert (all[1].get_integer (1) == same_title && all[1].get_integer (2) == 2);
+    assert (all[1].get_boolean (3) == false && all[1].get (4) == title);
+    assert (all[1].get_integer (5) == same_title && all[2].get_integer (5) == parent);
+    assert (all[3].get_integer (0) == second_unassigned && all[4].get_integer (0) == first_unassigned);
+    assert (all[3].get (4) == null && all[3].get_integer (5) == null);
+
+    EqualFilter[] matches = { new EqualFilter (title_path, title), new EqualFilter ("done", "0") };
+    var page_one = items.list_related (db, { title_path }, 1, 0, matches, title_path);
+    var page_two = items.list_related (db, { title_path }, 1, 1, matches, title_path);
+    assert (page_one.length == 1 && page_one[0].get_integer (0) == second);
+    assert (page_two.length == 1 && page_two[0].get_integer (0) == first);
+    assert (items.list_related (db, {}, 1, 2, matches, title_path).length == 0);
+    var missing = items.list_related (db, {}, 5, 0, { new EqualFilter ("record_id.id", null) });
+    assert (missing.length == 2 && missing[0].get_integer (0) == second_unassigned);
+    var sorted = items.list_related (db, {}, 1, 0, {}, title_path, false);
+    assert (sorted.length == 1 && sorted[0].get_integer (0) == third);
+    assert (items.list_related (db, {}, 5, 0, { new EqualFilter ("record_id.id", parent.to_string ()) })
+        .length == 1);
+
+    foreach (string invalid in new string[] { "", "unknown", "unknown.title", "priority.title",
+                                             "record_id.unknown", "record_id.", "record_id.title.id" }) {
+        try {
+            items.list_related (db, { invalid });
+            Test.fail ();
+        } catch (DatabaseError.INVALID_VALUE expected) {
+        }
+        try {
+            items.list_related (db, {}, 5, 0, { new EqualFilter (invalid, title) });
+            Test.fail ();
+        } catch (DatabaseError.INVALID_VALUE expected) {
+        }
+        try {
+            items.list_related (db, {}, 5, 0, {}, invalid);
+            Test.fail ();
+        } catch (DatabaseError.INVALID_VALUE expected) {
+        }
+    }
+    try {
+        items.list (db, 5, 0, matches);
+        Test.fail ();
+    } catch (DatabaseError.INVALID_VALUE expected) {
     }
 }
 
