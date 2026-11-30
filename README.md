@@ -1,7 +1,7 @@
 # ValaReborn
 
 Premier socle d’un framework web en Vala : composants avec modes de rendu,
-navigation côté navigateur, export statique, PWA, modèles SQL, administration
+navigation côté navigateur, routeur HTTP, export statique, PWA, modèles SQL, administration
 et groupes WebSocket. La démonstration n’a pas de JavaScript applicatif ; le
 framework embarque le pont JavaScript pour le DOM, WebAssembly et les WebSockets.
 
@@ -29,6 +29,8 @@ avec `meson setup build -Dwasi_sysroot=/chemin/vers/le/sysroot`.
 | `/auto/` | Sur un profil neuf, le compteur tourne côté serveur. Après la mise en cache du module, recharger pour le voir fonctionner sans WebSocket. |
 | `/listes/` | La même liste locale montée en Serveur, WebAssembly et Auto. Saisir du texte puis appuyer sur Entrée ou cliquer sur « Ajouter ». |
 | `/sans-prerendu/` | Composant serveur interactif dont le HTML est rendu à l’ouverture du WebSocket. |
+| `/demo/projets/atlas/` | Page SSR avec paramètre de chemin, accessible aussi par navigation améliorée. |
+| `/api/demo/projets/atlas/` | Les mêmes données publiques de démonstration en JSON. |
 | `/a-propos/` | SSR statique, avec navigation HTTP complète. |
 | `/offline/` | Compteur et deux listes WebAssembly indépendantes, utilisables hors connexion après activation du service worker sur localhost ou HTTPS. |
 
@@ -40,6 +42,53 @@ python3 -m http.server 8081 --bind 127.0.0.1 --directory dist
 L’export sert `/a-propos/` et `/offline/` depuis un hébergement statique.
 Les routes exportables peuvent contenir du SSR statique et du WebAssembly ;
 un composant serveur ou Auto dans une telle route provoque une erreur à l’export.
+
+## Déclarer des routes HTTP
+
+`Application.add_route()` enregistre un callback HTTP ; `add_page_route()`
+enregistre une fabrique SSR (`GET`, `HEAD`) qui reçoit le même `HttpRequest`.
+`request.param("id")` donne la valeur validée du paramètre (ou `null` pour un nom
+absent) et `request.message` donne accès au `Soup.ServerMessage`. Une fabrique
+SSR peut retourner `null` pour signaler que la ressource demandée n’existe pas.
+
+```vala
+var route = app.add_route ("/echo/{id}/", { "GET", "HEAD" }, request => {
+    request.respond (200, "text/plain; charset=utf-8", request.param ("id"));
+});
+route.use (request => {
+    request.message.get_response_headers ().replace ("X-Request-ID", Uuid.string_random ());
+    return true;
+});
+```
+
+- Les motifs commencent par `/`. Chaque `{nom}` occupe un segment entier ;
+  les noms sont uniques dans le motif et suivent `[A-Za-z_][A-Za-z0-9_]*`.
+  Les segments littéraux utilisent `[A-Za-z0-9_.~-]+`, hors `.` et `..`.
+  La résolution porte sur le chemin normalisé et décodé par libsoup (un `%2F` devient
+  un séparateur), sans second décodage. Chaque paramètre capturé doit respecter
+  `[A-Za-z0-9_-]+`. Le chemin est sensible à la casse et au `/` final ;
+  les paramètres de requête après `?` n’interviennent pas.
+- Un chemin exact l’emporte sur un motif paramétré, avant de vérifier la
+  méthode. Les doublons exacts et les motifs paramétrés qui peuvent reconnaître
+  un même chemin sont rejetés par `RouteError.CONFLICT`, même si leurs méthodes
+  diffèrent. `add_route()` prend une liste non vide de méthodes en majuscules
+  sans doublon, sans `HEAD` ni `OPTIONS` implicites. Un chemin non reconnu
+  donne `404` ; un chemin reconnu avec une méthode non déclarée donne `405`
+  avec `Allow`.
+- `route.use()` ajoute un middleware synchrone à cette seule route. Les étapes
+  s’exécutent dans l’ordre d’ajout, après validation du chemin et de la méthode,
+  avant le callback HTTP ou la fabrique SSR. `true` poursuit la chaîne ;
+  pour l’interrompre, renseigner la réponse et retourner `false`. Les étapes
+  restantes et le callback ne sont alors pas appelés.
+- Les handlers libsoup (`add_handler`, admin, hot reload, WebSockets) gardent
+  leur dispatch. Les assets et les pages `add_page` gardent leur priorité ;
+  un chemin exact du nouveau routeur ne peut pas être partagé avec eux.
+  Aucun de ces points d’entrée ne traverse le middleware du routeur. L’export
+  statique ne traite que les pages `add_page` marquées exportables et les assets.
+
+Dans [`examples/demo.vala`](examples/demo.vala), les deux routes de projets
+partagent un jeu de données public (`atlas`, `boreal`), indépendant de
+l’administration, et ajoutent l’en-tête `X-Request-ID`.
 
 ## Développer avec rechargement automatique
 

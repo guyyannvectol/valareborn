@@ -49,7 +49,7 @@ resources = gnome.compile_resources('valareborn-assets', 'web/assets.xml',
 )
 
 framework = static_library('valareborn',
-  'src/render.vala', 'src/application.vala', 'src/database.vala', 'src/auth.vala',
+  'src/render.vala', 'src/application.vala', 'src/http_router.vala', 'src/database.vala', 'src/auth.vala',
   'src/admin_auth.vala', 'src/admin.vala', 'src/channels.vala', 'src/database_executor.vala',
   runtime_resources,
   dependencies: core_dependencies,

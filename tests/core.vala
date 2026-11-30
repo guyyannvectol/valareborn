@@ -68,6 +68,106 @@ private class BrowserComponent : Component {
     public override string render () { return "<p>rendu</p>"; }
 }
 
+private async void check_route (Soup.Session client, string origin, string method, string path,
+                                uint status, string body = "", string? allow = null,
+                                string? steps = null) throws Error {
+    var message = new Soup.Message (method, origin + path);
+    var data = yield client.send_and_read_async (message, Priority.DEFAULT, null);
+    Test.message ("%s %s", method, path);
+    assert_cmpuint (message.status_code, CompareOperator.EQ, status);
+    assert_cmpstr (message.response_headers.get_one ("Allow"), CompareOperator.EQ, allow);
+    assert_cmpstr (message.response_headers.get_one ("X-Steps"), CompareOperator.EQ, steps);
+    if (body != "" || method == "HEAD")
+        assert (data.compare (new Bytes (body.data)) == 0);
+}
+
+private async void http_round_trip () throws Error {
+    var app = new ValaReborn.Application ();
+    var dynamic_route = app.add_route ("/items/{id}/", { "GET", "HEAD" }, request => {
+        assert (request.param ("unknown") == null);
+        request.respond (200, "text/plain", request.param ("id"));
+    });
+    dynamic_route.use (request => {
+        request.message.get_response_headers ().replace ("X-Steps", "first");
+        if (request.param ("id") != "blocked")
+            return true;
+        request.respond (403, "text/plain", "blocked by middleware");
+        return false;
+    });
+    dynamic_route.use (request => {
+        var headers = request.message.get_response_headers ();
+        headers.replace ("X-Steps", headers.get_one ("X-Steps") + ", second");
+        return true;
+    });
+    app.add_route ("/items/fixed/", { "POST" }, request => request.respond (200, "text/plain", "exact"));
+    app.add_page ("/items/legacy/", "Legacy", () => new ValaReborn.Mount (new TestComponent ()));
+    app.add_handler ("/items/native/", (server, message, path, query) =>
+        ValaReborn.Application.respond (message, 200, "text/plain", "native"));
+    app.add_asset ("/items/asset", "text/plain", new Bytes ("asset".data));
+    app.add_route ("/items/{id}", { "POST" }, request => assert_not_reached ());
+    app.add_route ("/pairs/{group}/{id}/", { "GET" }, request =>
+        request.respond (200, "text/plain", request.param ("group") + ":" + request.param ("id")));
+
+    try {
+        app.add_route ("/items/{other}/", { "POST" }, request => assert_not_reached ());
+        assert_not_reached ();
+    } catch (RouteError.CONFLICT expected) {
+    }
+    try {
+        app.add_route ("/{section}/valid/", { "GET" }, request => assert_not_reached ());
+        assert_not_reached ();
+    } catch (RouteError.CONFLICT expected) {
+    }
+    try {
+        app.add_route ("/items/fixed/", { "GET" }, request => assert_not_reached ());
+        assert_not_reached ();
+    } catch (RouteError.CONFLICT expected) {
+    }
+    try {
+        app.add_route ("/{id}/{id}/", { "GET" }, request => assert_not_reached ());
+        assert_not_reached ();
+    } catch (RouteError.INVALID_PATTERN expected) {
+    }
+    try {
+        app.add_route ("/other/", { "GET, POST" }, request => assert_not_reached ());
+        assert_not_reached ();
+    } catch (RouteError.INVALID_METHODS expected) {
+    }
+
+    var listener = new SocketListener ();
+    var port = listener.add_any_inet_port (null);
+    listener.close ();
+    app.listen (port);
+    string origin = "http://127.0.0.1:%u".printf (port);
+    var client = new Soup.Session ();
+    client.timeout = 3;
+    yield check_route (client, origin, "GET", "/items/valid/?id=ignored", 200, "valid", null, "first, second");
+    yield check_route (client, origin, "GET", "/items/%76alid/", 200, "valid", null, "first, second");
+    yield check_route (client, origin, "HEAD", "/items/valid/", 200, "", null, "first, second");
+    yield check_route (client, origin, "POST", "/items/fixed/", 200, "exact");
+    yield check_route (client, origin, "GET", "/items/fixed/", 405, "", "POST");
+    yield check_route (client, origin, "GET", "/items/legacy/", 200);
+    yield check_route (client, origin, "GET", "/items/native/", 200, "native");
+    yield check_route (client, origin, "GET", "/items/asset", 200, "asset");
+    yield check_route (client, origin, "GET", "/pairs/a_b/c-2/", 200, "a_b:c-2");
+    yield check_route (client, origin, "GET", "/items/blocked/", 403, "blocked by middleware", null, "first");
+    yield check_route (client, origin, "POST", "/items/valid/", 405, "", "GET, HEAD");
+    yield check_route (client, origin, "POST", "/unknown/", 404);
+    foreach (string invalid in new string[] { "/items//", "/items/bad.id/", "/items/%20/",
+                                             "/items/%C3%A9/", "/items/valid%2Fextra/", "/items/%252F/" })
+        yield check_route (client, origin, "GET", invalid, 404);
+}
+
+private void http_router () {
+    var loop = new MainLoop ();
+    http_round_trip.begin ((source, result) => {
+        try { http_round_trip.end (result); }
+        catch (Error error) { Test.fail_printf ("%s", error.message); }
+        loop.quit ();
+    });
+    loop.run ();
+}
+
 private void local_list () {
     string label = "Été : 東京 🌱 <b>&amp;</b>";
     string? first = vr_text_dispatch ("", 1, label);
@@ -376,6 +476,7 @@ public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/render/modes", render_modes);
     Test.add_func ("/render/local-list", local_list);
+    Test.add_func ("/http/router", http_router);
     Test.add_func ("/database/crud-and-migrations", database);
     Test.add_func ("/redis/cache-round-trip", redis_cache);
     return Test.run ();

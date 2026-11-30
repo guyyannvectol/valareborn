@@ -82,6 +82,22 @@ async function hosted(browser) {
         for (const host of ["server", "wasm", "auto"]) await increment(page.locator(mode(host)));
         await page.goto(at(demo, "/sans-prerendu/"));
         await increment(page.locator(mode("server")));
+
+        const project = await page.goto(at(demo, "/demo/projets/boreal/"));
+        assert(project.ok());
+        assert.match(project.headers()["x-request-id"], /^[0-9a-f-]{36}$/);
+        await page.getByRole("heading", { name: "Projet boreal" }).waitFor();
+        await page.evaluate(() => { window.vrNavigationTest = true; });
+        await page.getByRole("link", { name: "Projet Atlas" }).click();
+        await page.waitForURL("**/demo/projets/atlas/");
+        await page.getByRole("heading", { name: "Projet atlas" }).waitFor();
+        assert.equal(await page.evaluate(() => window.vrNavigationTest), true);
+
+        const json = await context.request.get(at(demo, "/api/demo/projets/atlas/"));
+        assert(json.ok());
+        assert.match(json.headers()["x-request-id"], /^[0-9a-f-]{36}$/);
+        assert.deepEqual(await json.json(), { id: "atlas", active: true });
+        assert.equal((await context.request.get(at(demo, "/api/demo/projets/absent/"))).status(), 404);
     } finally {
         await context.close();
     }
@@ -136,7 +152,7 @@ async function offline(browser) {
     try {
         await hosted(browser);
         await offline(browser);
-        console.log("Chromium : serveur, WebAssembly, Auto, export et hors ligne validés.");
+        console.log("Chromium : SSR dynamique, serveur, WebAssembly, Auto, export et hors ligne validés.");
     } finally {
         await browser.close();
     }

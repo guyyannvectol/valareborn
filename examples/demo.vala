@@ -72,6 +72,43 @@ private ValaReborn.Mount list_section (string title, string key, RenderMode mode
         RenderMode.STATIC, null, { mount });
 }
 
+// Public demo data, independent of the projects managed by the admin.
+private bool? demo_project_active (string? id) {
+    switch (id) {
+        case "atlas": return true;
+        case "boreal": return false;
+        default: return null;
+    }
+}
+
+private bool request_id (HttpRequest request) {
+    request.message.get_response_headers ().replace ("X-Request-ID", Uuid.string_random ());
+    return true;
+}
+
+private void add_project_routes (ValaReborn.Application app, string nav) throws RouteError {
+    app.add_page_route ("/demo/projets/{id}/", "Projet de démonstration — ValaReborn", request => {
+        var id = request.param ("id");
+        bool? active = demo_project_active (id);
+        if (active == null)
+            return null;
+        return new ValaReborn.Mount (new Html (nav + ("<h1>Projet %s</h1><p>État : %s</p>"
+            + "<p><a href=\"/api/demo/projets/%s/\" data-vr-full-load>Voir le JSON</a></p>")
+            .printf (Markup.escape_text (id), active ? "actif" : "archivé", id)), RenderMode.STATIC);
+    }).use (request_id);
+
+    app.add_route ("/api/demo/projets/{id}/", { "GET", "HEAD" }, request => {
+        var id = request.param ("id");
+        bool? active = demo_project_active (id);
+        if (active == null) {
+            request.respond (404, "application/json", "{\"error\":\"Projet introuvable\"}");
+            return;
+        }
+        request.respond (200, "application/json",
+            "{\"id\":\"%s\",\"active\":%s}".printf (id, active ? "true" : "false"));
+    }).use (request_id);
+}
+
 private ValaReborn.Application demo (bool development) throws Error {
     var app = new ValaReborn.Application ();
     app.render_mode = RenderMode.INTERACTIVE_SERVER;
@@ -86,11 +123,14 @@ private ValaReborn.Application demo (bool development) throws Error {
 
     string nav = "<nav><a href=\"/\">Accueil</a><a href=\"/mix/\">Modes mixtes</a>"
         + "<a href=\"/listes/\">Listes locales</a>"
+        + "<a href=\"/demo/projets/atlas/\">Projet Atlas</a>"
+        + "<a href=\"/demo/projets/boreal/\">Projet Boréal</a>"
         + "<a href=\"/offline/\" data-vr-full-load>Hors ligne</a>"
         + "<a href=\"/a-propos/\" data-vr-full-load>À propos</a>";
     nav += "<a href=\"/admin/\" data-vr-full-load>Admin : tâches</a>"
         + "<a href=\"/admin/projects/\" data-vr-full-load>Admin : projets</a>"
         + "<a href=\"/admin/tags/\" data-vr-full-load>Admin : étiquettes</a></nav>";
+    add_project_routes (app, nav);
     app.add_page ("/", "ValaReborn", () => new ValaReborn.Mount (
         new Html (nav + "<h1>ValaReborn</h1><p>Le compteur hérite du mode global : serveur interactif.</p>"),
         null, null, { new ValaReborn.Mount (new Counter ()) }));
