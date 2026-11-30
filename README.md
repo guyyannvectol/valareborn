@@ -5,6 +5,58 @@ navigation côté navigateur, routeur HTTP, formulaires serveur, export statique
 et groupes WebSocket. La démonstration n’a pas de JavaScript applicatif ; le
 framework embarque le pont JavaScript pour le DOM, WebAssembly et les WebSockets.
 
+## Valider une version depuis un checkout propre
+
+Depuis la racine du dépôt, sous Linux avec un compte non root :
+
+```sh
+python3 tools/validate-release.py
+```
+
+La commande valide les fichiers suivis de `HEAD`, sans réutiliser `build/`,
+`node_modules`, `.env` ou les bases locales. Commitez les modifications à
+valider avant de la lancer. L’historique Git doit contenir `67852a1`,
+la version de référence de la migration v4 (prévoir un clone non superficiel
+en CI). Les builds, bases et exports de test sont temporaires.
+
+Sous Debian 13, installer :
+
+```sh
+sudo apt install build-essential valac meson ninja-build pkg-config git python3 \
+  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev \
+  clang lld wasi-libc postgresql postgresql-client redis-server nodejs npm
+```
+
+Meson 1.2+ et Node.js 20+ sont requis. Le parcours SSR utilise GCC et ne voit
+ni Clang, ni `wasm-ld`, ni sysroot WASI. Pour la démo, `WASI_SYSROOT` permet
+de modifier le sysroot (`/usr` par défaut). Le PostgreSQL de test est démarré
+sur un socket Unix privé ; aucun serveur ni identifiant préexistant n’est
+nécessaire. Prévoir l’accès au registre npm et au téléchargement Chromium
+pour Playwright (`1.65.1`), ainsi que les bibliothèques système de Chromium
+([dépendances Playwright](https://playwright.dev/docs/browsers#install-system-dependencies)).
+Pour le déploiement, prévoir un moteur Docker ou Podman opérationnel avec
+Compose et l’accès aux images utilisées par `compose.yaml` et `Dockerfile`.
+
+La validation réutilise les tests du projet généré (SSR et formulaire), les
+tests Meson et HTTP sur SQLite et PostgreSQL, le scénario de migration v4,
+le cache et la diffusion WebSocket entre deux instances via Redis, ainsi que
+les tests Chromium (rendu interactif, export et hors-ligne). Elle construit
+et vérifie aussi le site, puis teste HTTP,
+la connexion et une écriture PostgreSQL via l’admin, et un clic transmis
+par WebSocket derrière Nginx. La pile Compose utilise un projet, un volume
+et un port temporaires.
+
+Le bilan affiche `RÉUSSI`, `ÉCHOUÉ` ou `IGNORÉ` pour chaque vérification.
+Le code de sortie est non nul si la validation est incomplète. Pour une
+exécution locale sans moteur de conteneurs,
+`python3 tools/validate-release.py --allow-missing-compose` tolère uniquement
+ce motif d’omission et affiche toujours le déploiement comme `IGNORÉ`. Ne
+pas utiliser cette option pour valider une version à distribuer.
+
+**Dernière vérification (clone neuf, Debian 13) :** application externe,
+framework avec SQLite et PostgreSQL, Redis, Chromium et site réussis.
+Compose/Nginx ignoré faute de moteur de conteneurs disponible.
+
 ## Créer une application serveur indépendante
 
 Sous Debian 13, installer les outils natifs et les bibliothèques du framework :

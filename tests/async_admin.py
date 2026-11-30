@@ -81,31 +81,47 @@ def expect_waiting(sock):
 
 
 @contextmanager
-def render_socket(admin, port):
-    html = admin.request("/sans-prerendu/")
-    ticket = re.search(r'data-vr-ticket="([^"]+)"', html)[1]
-    component = re.search(r'data-vr-component="(\d+)" data-vr-mode="server"', html)[1]
+def websocket(admin, port, path):
     key = base64.b64encode(os.urandom(16)).decode()
     with connect(port) as sock, sock.makefile("rb") as stream:
-        sock.sendall((f"GET /_vr/socket?{ticket} HTTP/1.1\r\nHost: localhost:{port}\r\n"
+        sock.sendall((f"GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n"
                       f"Origin: {admin.origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
                       f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n").encode())
         assert stream.readline().startswith(b"HTTP/1.1 101 ")
         for line in stream:
             if line == b"\r\n":
                 break
+        else:
+            raise AssertionError("Réponse WebSocket incomplète")
+        yield sock, stream
+
+
+@contextmanager
+def render_socket(admin, port):
+    html = admin.request("/sans-prerendu/")
+    ticket = re.search(r'data-vr-ticket="([^"]+)"', html)[1]
+    component = re.search(r'data-vr-component="(\d+)" data-vr-mode="server"', html)[1]
+    with websocket(admin, port, f"/_vr/socket?{ticket}") as (sock, stream):
         yield sock, stream, component
+
+
+def send_text(sock, payload):
+    assert len(payload) < 126
+    mask = os.urandom(4)
+    sock.sendall(bytes([0x81, 0x80 | len(payload)]) + mask
+                 + bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload)))
+
+
+def receive_text(stream):
+    opcode, length = stream.read(2)
+    assert opcode == 0x81 and length < 126
+    return stream.read(length)
 
 
 def increment(circuit):
     sock, stream, component = circuit
-    payload = f"{component}:1".encode()
-    mask = os.urandom(4)
-    sock.sendall(bytes([0x81, 0x80 | len(payload)]) + mask
-                 + bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload)))
-    opcode, length = stream.read(2)
-    assert opcode == 0x81 and length < 126
-    assert b"<output data-vr-state>1</output>" in stream.read(length)
+    send_text(sock, f"{component}:1".encode())
+    assert b"<output data-vr-state>1</output>" in receive_text(stream)
 
 
 def run(binary, env, port):

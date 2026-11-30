@@ -54,6 +54,19 @@ class Admin:
         })
         self.token = csrf(self.request(TASKS))
 
+    def wait(self, process=None, timeout=5):
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                with self.opener.open(self.origin + "/", timeout=3) as response:
+                    return response.read().decode()
+            except URLError as error:
+                if isinstance(error, HTTPError) and error.code not in (502, 503, 504):
+                    raise
+                if (process is not None and process.poll() is not None) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
     def submit(self, path, action, expected=303, **fields):
         self.request(path, expected, {"csrf": self.token, "action": action, **fields})
 
@@ -78,18 +91,15 @@ def selected(html, task_id):
 def serve(binary, env, admin):
     with subprocess.Popen([binary, "serve"], env=env, stdout=subprocess.DEVNULL) as process:
         try:
-            for attempt in range(100):
-                try:
-                    admin.request("/")
-                    break
-                except URLError:
-                    if process.poll() is not None or attempt == 99:
-                        raise
-                    time.sleep(0.05)
+            admin.wait(process)
             yield
         finally:
             process.terminate()
-            process.wait(timeout=5)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
 
 
 def run(previous, current, env, port):

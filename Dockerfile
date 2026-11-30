@@ -1,12 +1,12 @@
 FROM debian:trixie-slim AS build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       build-essential clang lld wasi-libc meson ninja-build pkg-config valac \
+       build-essential clang lld wasi-libc meson ninja-build pkg-config python3 valac \
        libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
-RUN meson setup build --buildtype=release \
+RUN meson setup build --buildtype=release --wrap-mode=nodownload -Ddemo=enabled -Dtests=enabled \
     && meson compile -C build \
     && meson test -C build --print-errorlogs
 
