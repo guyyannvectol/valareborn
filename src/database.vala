@@ -260,6 +260,7 @@ namespace ValaReborn {
     /** Metadata and parameterized operations for records with an integer ID. */
     public class Model : Object {
         internal string table { get; private set; }
+        internal string table_name { get; private set; }
         private Field[] fields;
         private HashTable<string, Field> field_by_name = new HashTable<string, Field> (str_hash, str_equal);
         private string columns;
@@ -279,6 +280,7 @@ namespace ValaReborn {
         private void initialize (string table, string label, Field[] fields) throws DatabaseError {
             if (!is_identifier (table) || table == "vr_migrations" || fields.length == 0)
                 throw new DatabaseError.INVALID_MODEL ("Table ou champs invalides");
+            this.table_name = table;
             this.table = quote (table);
             this.label = label;
             this.fields = fields;

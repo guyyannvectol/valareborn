@@ -127,9 +127,47 @@ private void database () {
         }
         assert (items.update (db, second, { null, "8", "1" }));
         assert (model.remove (db, parent));
+
+        db.migrate ({ full[0], full[1], full[2], AuthStore.migration (4) });
+        assert (items.list (db).length == 2);
+        account_sessions (db);
     } catch (Error error) {
         Test.fail_printf ("%s", error.message);
     }
+}
+
+private void account_sessions (Database db) throws Error {
+    var auth = new AuthStore (db);
+    const string password = "Un été pour Vala !";
+    auth.bootstrap_admin ("admin", password);
+    try {
+        auth.bootstrap_admin ("autre-admin", password);
+        Test.fail ();
+    } catch (AuthError.CONFLICT expected) {
+    }
+    auth.create_account ("lecteur", password);
+    var hashes = db.query ("SELECT password_hash FROM vr_accounts ORDER BY username");
+    assert (hashes.length == 2);
+    assert (hashes[0].get (0) != password && hashes[0].get (0) != hashes[1].get (0));
+    assert (auth.sign_in ("lecteur", "mauvais mot de passe") == null);
+    assert (auth.sign_in ("inconnu", password) == null);
+
+    var admin_token = auth.sign_in ("admin", password);
+    assert (admin_token != null && auth.find_session (admin_token).allows ("items.delete"));
+    var token = auth.sign_in ("lecteur", password);
+    assert (token != null && !auth.find_session (token).allows ("items.view"));
+    var stored = db.query ("SELECT token_hash FROM vr_sessions WHERE username = 'lecteur'");
+    assert (stored[0].get (0) == Checksum.compute_for_string (ChecksumType.SHA256, token));
+    auth.set_permission ("lecteur", "items.view", true);
+    assert (auth.find_session (token).allows ("items.view"));
+    assert (!auth.find_session (token).allows ("items.delete"));
+    auth.set_permission ("lecteur", "items.view", false);
+    assert (!auth.find_session (token).allows ("items.view"));
+    auth.sign_out (token);
+    assert (auth.find_session (token) == null);
+    assert (auth.find_session (admin_token) != null);
+    db.query ("UPDATE vr_sessions SET expires_at = 0");
+    assert (auth.find_session (admin_token) == null);
 }
 
 private async void cache_round_trip (uint16 port) throws Error {

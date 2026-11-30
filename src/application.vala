@@ -259,6 +259,10 @@ namespace ValaReborn {
                 message.set_status (403, null);
         }
 
+        internal bool uses_https (Soup.ServerMessage message) {
+            return message.get_uri ().get_scheme () == "https" || (origin != null && origin.has_prefix ("https://"));
+        }
+
         internal bool same_origin (Soup.ServerMessage message) {
             string? request_origin = message.get_request_headers ().get_one ("Origin");
             var uri = message.get_uri ();

@@ -4,7 +4,9 @@ gio = dependency('gio-2.0', version: '>=2.70')
 soup = dependency('libsoup-3.0')
 sqlite = dependency('sqlite3')
 postgres = dependency('libpq')
-core_dependencies = [gio, soup, sqlite, postgres]
+crypto = dependency('libcrypto', version: '>=3.0')
+core_dependencies = [gio, soup, sqlite, postgres, crypto]
+add_project_arguments('--vapidir=' + meson.current_source_dir() / 'src', language: 'vala')
 
 valac = find_program('valac')
 clang = find_program('clang')
@@ -37,7 +39,8 @@ resources = gnome.compile_resources('valareborn-assets', 'web/assets.xml',
 )
 
 framework = static_library('valareborn',
-  'src/render.vala', 'src/application.vala', 'src/database.vala', 'src/admin.vala', 'src/channels.vala',
+  'src/render.vala', 'src/application.vala', 'src/database.vala', 'src/auth.vala',
+  'src/admin_auth.vala', 'src/admin.vala', 'src/channels.vala',
   runtime_resources,
   dependencies: core_dependencies,
   include_directories: include_directories('.'),

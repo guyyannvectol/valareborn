@@ -4,7 +4,6 @@ services:
     environment:
       VR_DATABASE_URL: "host=db dbname=valareborn user=valareborn connect_timeout=5"
       PGPASSWORD: "${POSTGRES_PASSWORD:?Renseigner POSTGRES_PASSWORD dans .env}"
-      VR_ADMIN_PASSWORD: "${VR_ADMIN_PASSWORD:-}"
       VR_ORIGIN: "${VR_ORIGIN:-}"
       VR_REDIS_HOST: "redis"
     depends_on:

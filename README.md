@@ -11,7 +11,7 @@ Sous Debian 13 :
 
 ```sh
 sudo apt install build-essential valac meson ninja-build pkg-config clang lld wasi-libc \
-  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev
+  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
 meson setup build
 meson compile -C build
 meson test -C build --print-errorlogs
@@ -143,23 +143,60 @@ compile pas encore des composants GObject arbitraires vers le navigateur.
 
 ## Administration, base de données et Channels
 
-```sh
-VR_ADMIN_PASSWORD='un-mot-de-passe-local' ./build/valareborn-demo serve
+Créer le premier administrateur depuis un shell Bash, puis démarrer la démo :
+
+```bash
+IFS= read -r -s -p 'Mot de passe admin (12 caractères minimum) : ' password; printf '\n'
+printf '%s\n' "$password" | ./build/valareborn-demo account bootstrap admin
+unset password
+./build/valareborn-demo serve
 ```
 
-Se connecter avec l’utilisateur `admin`. Créer un projet sur
-<http://localhost:8080/admin/projects/>, puis lui associer une tâche depuis
-<http://localhost:8080/admin/>. Les formulaires sont générés à partir des modèles :
+Ouvrir <http://localhost:8080/admin/> et se connecter avec le compte `admin`.
+Créer un projet sur <http://localhost:8080/admin/projects/>, puis lui associer
+une tâche. Les formulaires sont générés à partir des modèles :
 la tâche affiche un choix Oui/Non pour son statut et suggère des projets. Les
 listes se filtrent sur une valeur exacte (par exemple `Terminée` vaut `1` ou `0`).
 Un projet référencé par une tâche ne peut pas être supprimé.
 
+`account bootstrap` crée l’unique superutilisateur, avec toutes les permissions.
+Pour un autre compte, utiliser `account create IDENTIFIANT`, avec le même mode
+de saisie du mot de passe sur l’entrée standard. Le compte démarre sans
+permissions. Par exemple, pour donner à `lecteur` un accès en lecture aux tâches :
+
+```sh
+./build/valareborn-demo account grant lecteur tasks.view
+./build/valareborn-demo account revoke lecteur tasks.view
+```
+
+Les permissions sont `tasks.view`, `tasks.create`, `tasks.update`, `tasks.delete`
+et leurs équivalents `projects.*`. Pour utiliser les formulaires d’un modèle,
+octroyer `view` et les droits d’écriture voulus. Une modification de permission
+s’applique à la requête suivante, même si le compte est déjà connecté. Les
+suggestions de projets nécessitent `projects.view`. Le bouton « Se déconnecter »
+révoque la session en base.
+
+Les mots de passe sont salés et hachés par PBKDF2-HMAC-SHA-256 (600 000
+itérations via OpenSSL). Les sessions ont une durée de huit heures et utilisent un
+cookie `HttpOnly`, `SameSite=Lax` et `Secure` en HTTPS. Les formulaires de
+connexion, de déconnexion et de modification exigent un jeton CSRF et une
+requête de la même origine.
+
 Par défaut, les données sont stockées dans `valareborn.db` ; `VR_SQLITE` permet
 de changer le chemin. Pour PostgreSQL, fournir `VR_DATABASE_URL` (DSN libpq).
-Les migrations sont appliquées au démarrage de l’admin ou séparément avec
+Utiliser la même configuration pour les commandes `account`, `migrate` et `serve`.
+Les migrations sont appliquées au démarrage ou séparément avec
 `./build/valareborn-demo migrate`. Elles sont transactionnelles et enregistrées
-dans `vr_migrations`. À la mise à niveau, les anciennes tâches sont conservées
-avec le statut « non terminée » et sans projet.
+dans `vr_migrations`. La migration 4 ajoute les tables de comptes, permissions
+et sessions sans modifier les tâches, les projets ni leurs liens. Pour une base
+antérieure aux relations, les anciennes tâches reçoivent le statut « non
+terminée » et restent sans projet. Si l’admin utilisait `VR_ADMIN_PASSWORD`,
+créer le compte persistant avec `account bootstrap` après la mise à niveau.
+
+Dans une application, ajouter `AuthStore.migration(n)` après les migrations
+existantes, créer un `AuthStore` avec la base migrée, puis partager un `AdminAuth`
+entre les appels à `mount_admin` sous un même préfixe. Monter la page d’accueil
+de l’administration à ce préfixe : c’est la destination après connexion.
 
 L’ORM accepte `TextField`, `IntegerField` (entier signé 64 bits), `BooleanField`
 et `ForeignKey` (relation facultative si déclarée nullable). Exemple en Vala :
@@ -208,24 +245,31 @@ un réseau privé ; `RedisClient` expose aussi un cache UTF‑8 avec expiration.
 
 ## Docker Compose et Nginx
 
-Créer un fichier `.env` avec `POSTGRES_PASSWORD` et, pour activer l’administration,
-`VR_ADMIN_PASSWORD`. Puis :
+Créer un fichier `.env` avec `POSTGRES_PASSWORD`, puis démarrer les services :
 
 ```sh
 docker compose up --build
 ```
 
+Dans un second terminal, créer le compte sur la base PostgreSQL de Compose :
+
+```bash
+IFS= read -r -s -p 'Mot de passe admin : ' password; printf '\n'
+printf '%s\n' "$password" | docker compose run --rm -T app account bootstrap admin
+unset password
+```
+
 Nginx écoute sur <http://localhost:8080> et relaie HTTP et WebSocket.
 PostgreSQL et Redis restent sur le réseau Compose. Pour une terminaison TLS
 externe, transmettre le `Host` public et configurer `VR_ORIGIN` avec l’origine
-HTTPS exacte dans `.env`. L’administration utilise HTTP Basic et
-doit passer par HTTPS hors du poste local.
+HTTPS exacte dans `.env` afin que les formulaires valident cette origine et que
+les cookies portent l’attribut `Secure`. Utiliser HTTPS hors du poste local.
 
 ## Périmètre de cette version
 
 Le moteur serveur garde les circuits en mémoire ; Redis diffuse les messages
 des groupes, pas l’état de rendu des circuits. Les jointures, les relations
 plusieurs-à-plusieurs et les évolutions de schéma avancées passent encore par
-SQL. L’administration est mono-compte et les accès SQL sont synchrones. Il
-reste notamment à généraliser le runtime WebAssembly et à ajouter les comptes
-et permissions applicatifs.
+SQL. Les accès SQL et la vérification des mots de passe sont synchrones.
+Il reste notamment à généraliser le runtime WebAssembly et à étendre les
+requêtes relationnelles.

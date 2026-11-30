@@ -54,10 +54,8 @@ private ValaReborn.Application demo (bool development) throws Error {
     string nav = "<nav><a href=\"/\">Accueil</a><a href=\"/mix/\">Modes mixtes</a>"
         + "<a href=\"/offline/\" data-vr-full-load>Hors ligne</a>"
         + "<a href=\"/a-propos/\" data-vr-full-load>À propos</a>";
-    if ((Environment.get_variable ("VR_ADMIN_PASSWORD") ?? "") != "")
-        nav += "<a href=\"/admin/\" data-vr-full-load>Administration</a>"
-            + "<a href=\"/admin/projects/\" data-vr-full-load>Admin : projets</a>";
-    nav += "</nav>";
+    nav += "<a href=\"/admin/\" data-vr-full-load>Admin : tâches</a>"
+        + "<a href=\"/admin/projects/\" data-vr-full-load>Admin : projets</a></nav>";
     app.add_page ("/", "ValaReborn", () => new ValaReborn.Mount (
         new Html (nav + "<h1>ValaReborn</h1><p>Le compteur hérite du mode global : serveur interactif.</p>"),
         null, null, { new ValaReborn.Mount (new Counter ()) }));
@@ -146,24 +144,64 @@ private void migrate_database (Database database) throws DatabaseError {
             "ALTER TABLE tasks ADD COLUMN done SMALLINT NOT NULL DEFAULT 0 CHECK (done IN (0, 1))",
             "ALTER TABLE tasks ADD COLUMN project_id BIGINT REFERENCES projects (id) ON DELETE RESTRICT",
             "CREATE INDEX tasks_project_id_idx ON tasks (project_id)"
-        })
+        }),
+        AuthStore.migration (4)
     });
 }
 
 private void admin (ValaReborn.Application app) throws Error {
-    string? password = Environment.get_variable ("VR_ADMIN_PASSWORD");
-    if (password == null || password == "")
-        return;
     var database = open_database ();
     migrate_database (database);
+    var auth = new AdminAuth (app, new AuthStore (database), "/admin/");
     var projects = new Model ("projects", "Projets", { new TextField ("name", "Nom") });
     var tasks = new Model.with_fields ("tasks", "Tâches", {
         new TextField ("title", "Titre"),
         new BooleanField ("done", "Terminée"),
         new ForeignKey ("project_id", "Projet (identifiant facultatif)", projects, true)
     });
-    mount_admin (app, "/admin/", database, tasks, "admin", password);
-    mount_admin (app, "/admin/projects/", database, projects, "admin", password);
+    mount_admin (app, "/admin/", database, tasks, auth);
+    mount_admin (app, "/admin/projects/", database, projects, auth);
+}
+
+private string read_account_password () throws IOError {
+    if (Posix.isatty (stdin.fileno ()))
+        throw new IOError.INVALID_ARGUMENT ("Fournir le mot de passe sur l’entrée standard (voir le README).");
+    var password = new StringBuilder ();
+    int byte_read;
+    while ((byte_read = stdin.getc ()) != FileStream.EOF && byte_read != '\n') {
+        if (byte_read == 0 || password.len >= 1024)
+            throw new IOError.INVALID_ARGUMENT ("Mot de passe invalide");
+        password.append_c ((char) byte_read);
+    }
+    if (stdin.error () != 0)
+        throw new IOError.FAILED ("Impossible de lire le mot de passe");
+    return password.str;
+}
+
+private int account_command (string[] args) throws Error {
+    string command = args.length >= 3 ? args[2] : "";
+    bool create = args.length == 4 && (command == "bootstrap" || command == "create");
+    bool permission = args.length == 5 && (command == "grant" || command == "revoke");
+    if (!create && !permission) {
+        stderr.printf ("Usage : %s account [bootstrap | create] IDENTIFIANT < MOT_DE_PASSE\n"
+            + "        %s account [grant | revoke] IDENTIFIANT PERMISSION\n", args[0], args[0]);
+        return 2;
+    }
+    var database = open_database ();
+    migrate_database (database);
+    var store = new AuthStore (database);
+    if (create) {
+        string password = read_account_password ();
+        if (command == "bootstrap")
+            store.bootstrap_admin (args[3], password);
+        else
+            store.create_account (args[3], password);
+        stdout.printf ("Compte créé : %s\n", args[3]);
+    } else {
+        store.set_permission (args[3], args[4], command == "grant");
+        stdout.printf ("Permissions mises à jour pour %s.\n", args[3]);
+    }
+    return 0;
 }
 
 public int main (string[] args) {
@@ -181,6 +219,8 @@ public int main (string[] args) {
             stdout.printf ("Base de données à jour.\n");
             return 0;
         }
+        if (args.length >= 2 && args[1] == "account")
+            return account_command (args);
         bool development = args.length == 4 && args[1] == "dev-worker";
         var app = demo (development);
         if (args.length == 3 && args[1] == "export") {
@@ -188,7 +228,7 @@ public int main (string[] args) {
             return 0;
         }
         if (!development && (args.length > 2 || (args.length == 2 && args[1] != "serve"))) {
-            stderr.printf ("Usage : %s [serve | dev | migrate | export DOSSIER]\n", args[0]);
+            stderr.printf ("Usage : %s [serve | dev | migrate | export DOSSIER | account …]\n", args[0]);
             return 2;
         }
         if (development) {

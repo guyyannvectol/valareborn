@@ -1,0 +1,231 @@
+namespace ValaReborn {
+    /** Mounts the login and logout routes under the given admin prefix. */
+    public class AdminAuth : Object {
+        private const string SESSION_COOKIE = "vr_session";
+        private const string LOGIN_COOKIE = "vr_login_csrf";
+        private string home;
+        private string login;
+        private string logout;
+        private AuthStore store;
+
+        public AdminAuth (Application app, AuthStore store, string path) throws AuthError {
+            if (!Regex.match_simple ("^/(?:[a-zA-Z0-9_-]+/)+\\z", path))
+                throw new AuthError.INVALID_VALUE ("Chemin de l’administration invalide");
+            this.store = store;
+            home = path;
+            login = path + "login/";
+            logout = path + "logout/";
+            app.add_handler (login, (server, message, request_path, query) => {
+                if (request_path != login) {
+                    message.set_status (404, null);
+                    return;
+                }
+                admin_headers (message);
+                try {
+                    handle_login (app, message);
+                } catch (Error error) {
+                    admin_error (message, error);
+                }
+            });
+            app.add_handler (logout, (server, message, request_path, query) => {
+                if (request_path != logout) {
+                    message.set_status (404, null);
+                    return;
+                }
+                admin_headers (message);
+                try {
+                    handle_logout (app, message);
+                } catch (Error error) {
+                    admin_error (message, error);
+                }
+            });
+        }
+
+        internal bool covers (string path) {
+            return path.has_prefix (home) && !path.has_prefix (login) && !path.has_prefix (logout);
+        }
+
+        internal AccountSession? session (Soup.ServerMessage message) throws DatabaseError {
+            return store.find_session (read_cookie (message, SESSION_COOKIE));
+        }
+
+        internal void require_login (Soup.ServerMessage message) { admin_redirect (message, login); }
+
+        internal void permission_denied (Soup.ServerMessage message, AccountSession session) {
+            var html = new StringBuilder ();
+            append_navigation (html, session);
+            html.append ("<h1>Accès refusé</h1><p>Ce compte ne dispose pas de la permission nécessaire.</p>");
+            Application.respond (message, 403, "text/html; charset=utf-8", admin_document (html.str));
+        }
+
+        internal void append_navigation (StringBuilder html, AccountSession session) {
+            html.append_printf ("<nav><a href=\"/\">Accueil</a><a href=\"%s\">Administration</a></nav>"
+                + "<form method=\"post\" action=\"%s\">", home, logout);
+            append_csrf (html, session.csrf_token);
+            html.append_printf ("<button>Se déconnecter</button> <span>%s</span></form>",
+                Markup.escape_text (session.username));
+        }
+
+        private void handle_login (Application app, Soup.ServerMessage message) throws Error {
+            string method = message.get_method ();
+            if (method != "GET" && method != "HEAD" && method != "POST") {
+                admin_method_not_allowed (message, "GET, HEAD, POST");
+                return;
+            }
+            if (session (message) != null) {
+                admin_redirect (message, home);
+                return;
+            }
+            if (method == "GET" || method == "HEAD") {
+                string? csrf = read_cookie (message, LOGIN_COOKIE);
+                if (!valid_token (csrf)) {
+                    csrf = random_token ();
+                    set_cookie (app, message, LOGIN_COOKIE, csrf, login, 600);
+                }
+                login_page (message, csrf, false);
+                return;
+            }
+            var form = admin_form (app, message);
+            if (form == null)
+                return;
+            string? csrf = read_cookie (message, LOGIN_COOKIE);
+            if (!valid_token (csrf) || !secure_equal (form.lookup ("csrf"), csrf)) {
+                message.set_status (403, null);
+                return;
+            }
+            var token = store.sign_in (form.lookup ("username") ?? "", form.lookup ("password") ?? "");
+            if (token == null) {
+                login_page (message, csrf, true);
+                return;
+            }
+            set_cookie (app, message, LOGIN_COOKIE, "", login, 0);
+            set_cookie (app, message, SESSION_COOKIE, token, home, AuthStore.SESSION_SECONDS);
+            admin_redirect (message, home);
+        }
+
+        private void handle_logout (Application app, Soup.ServerMessage message) throws Error {
+            if (message.get_method () != "POST") {
+                admin_method_not_allowed (message, "POST");
+                return;
+            }
+            var form = admin_form (app, message);
+            if (form == null)
+                return;
+            string? token = read_cookie (message, SESSION_COOKIE);
+            var account = store.find_session (token);
+            if (account == null) {
+                require_login (message);
+                return;
+            }
+            if (!secure_equal (form.lookup ("csrf"), account.csrf_token)) {
+                message.set_status (403, null);
+                return;
+            }
+            store.sign_out (token);
+            set_cookie (app, message, SESSION_COOKIE, "", home, 0);
+            require_login (message);
+        }
+
+        private void login_page (Soup.ServerMessage message, string csrf, bool failed) {
+            var html = new StringBuilder ("<nav><a href=\"/\">Accueil</a></nav><h1>Connexion à l’administration</h1>");
+            if (failed)
+                html.append ("<p role=\"alert\">Identifiant ou mot de passe incorrect.</p>");
+            html.append_printf ("<form method=\"post\" action=\"%s\">", login);
+            append_csrf (html, csrf);
+            html.append ("<label>Identifiant <input name=\"username\" autocomplete=\"username\" required></label>"
+                + "<label>Mot de passe <input type=\"password\" name=\"password\" autocomplete=\"current-password\" required></label>"
+                + "<button>Se connecter</button></form>");
+            Application.respond (message, failed ? 401 : 200, "text/html; charset=utf-8", admin_document (html.str));
+        }
+
+        private static string? read_cookie (Soup.ServerMessage message, string name) {
+            var header = message.get_request_headers ().get_list ("Cookie");
+            if (header == null)
+                return null;
+            string? value = null;
+            string prefix = name + "=";
+            foreach (string entry in header.split (";")) {
+                string cookie = entry.strip ();
+                if (cookie.has_prefix (prefix)) {
+                    if (value != null)
+                        return null;
+                    value = cookie.substring (prefix.length);
+                }
+            }
+            return value;
+        }
+
+        private static void set_cookie (Application app, Soup.ServerMessage message, string name, string value,
+                                        string path, int max_age) {
+            message.get_response_headers ().append ("Set-Cookie",
+                "%s=%s; Path=%s; Max-Age=%d; HttpOnly; SameSite=Lax%s".printf (
+                    name, value, path, max_age, app.uses_https (message) ? "; Secure" : ""));
+        }
+    }
+
+    internal static string admin_document (string content) {
+        return "<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\">"
+            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+            + "<title>Administration ValaReborn</title><link rel=\"stylesheet\" href=\"/_vr/style.css\">"
+            + "</head><body><main>" + content + "</main></body></html>";
+    }
+
+    internal static void admin_headers (Soup.ServerMessage message) {
+        message.get_response_headers ().replace ("Cache-Control", "no-store");
+        message.get_response_headers ().replace ("X-Frame-Options", "DENY");
+    }
+
+    internal static void append_csrf (StringBuilder html, string token) {
+        html.append_printf ("<input type=\"hidden\" name=\"csrf\" value=\"%s\">", Markup.escape_text (token));
+    }
+
+    internal static void admin_redirect (Soup.ServerMessage message, string path) {
+        message.get_response_headers ().replace ("Location", path);
+        message.set_status (303, null);
+    }
+
+    internal static void admin_method_not_allowed (Soup.ServerMessage message, string allow) {
+        message.get_response_headers ().replace ("Allow", allow);
+        message.set_status (405, null);
+    }
+
+    internal static HashTable<weak string, weak string>? admin_form (Application app, Soup.ServerMessage message)
+                                                                     throws DatabaseError {
+        if (!app.same_origin (message)) {
+            message.set_status (403, null);
+            return null;
+        }
+        if (message.get_request_headers ().get_content_type (null) != "application/x-www-form-urlencoded") {
+            message.set_status (415, null);
+            return null;
+        }
+        var body = message.get_request_body ().flatten ();
+        if (body.get_size () > 65536) {
+            message.set_status (413, null);
+            return null;
+        }
+        var data = body.get_data ();
+        // Terminate raw bytes before passing them to libsoup's form parser.
+        var form = new uint8[data.length + 1];
+        for (int i = 0; i < data.length; i++) {
+            if (data[i] == 0)
+                throw new DatabaseError.INVALID_VALUE ("Formulaire invalide");
+            form[i] = data[i];
+        }
+        if (((string) form).contains ("%00"))
+            throw new DatabaseError.INVALID_VALUE ("Formulaire invalide");
+        return Soup.Form.decode ((string) form);
+    }
+
+    internal static void admin_error (Soup.ServerMessage message, Error error) {
+        if (error is DatabaseError.INVALID_VALUE) {
+            Application.respond (message, 400, "text/plain; charset=utf-8", error.message);
+        } else if (error is DatabaseError.CONSTRAINT) {
+            Application.respond (message, 409, "text/plain; charset=utf-8",
+                "Cette opération n’est pas compatible avec les contraintes ou les relations du modèle.");
+        } else {
+            warning ("Admin : %s", error.message);
+            Application.respond (message, 500, "text/plain; charset=utf-8", "Erreur d’administration");
+        }
+    }
+}
