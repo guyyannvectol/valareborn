@@ -1,5 +1,6 @@
 namespace ValaReborn {
     public delegate Mount PageFactory ();
+    public delegate string DocumentHead (string title);
 
     [CCode (cheader_filename = "valareborn-runtime.h", cname = "valareborn_runtime_get_resource")]
     private extern unowned Resource runtime_resource ();
@@ -33,11 +34,18 @@ namespace ValaReborn {
             new GenericSet<Soup.WebsocketConnection> (direct_hash, direct_equal);
         private Soup.Server server;
         private string? origin;
+        private DocumentHead? document_head;
 
         public RenderMode render_mode { get; set; default = RenderMode.STATIC; }
         public bool enhanced_navigation { get; set; default = true; }
         public bool pwa { get; set; }
         public string? development_revision { get; set; }
+        public bool document_main_landmark { get; set; default = true; }
+
+        /** Provide trusted additional head markup, for both served and exported pages. */
+        public void set_document_head (owned DocumentHead? head) {
+            document_head = (owned) head;
+        }
 
         public Application () {
             server = new Soup.Server ("server-header", "ValaReborn", null);
@@ -187,14 +195,17 @@ namespace ValaReborn {
                 html.append_printf ("<script type=\"module\" src=\"%s?dev=%s\"></script>", RUNTIME, revision);
             } else if (ticket != null || page.has_browser_components || navigate || pwa)
                 html.append_printf ("<script type=\"module\" src=\"%s\"></script>", RUNTIME);
-            html.append ("</head><body><main id=\"vr-page\"");
+            if (document_head != null)
+                html.append (document_head (title));
+            var container = document_main_landmark ? "main" : "div";
+            html.append_printf ("</head><body><%s id=\"vr-page\"", container);
             if (ticket != null)
                 html.append_printf (" data-vr-ticket=\"%s\"", ticket);
             if (navigate)
                 html.append (" data-vr-navigate");
             if (pwa)
                 html.append (" data-vr-pwa");
-            html.append_printf (">%s</main></body></html>", page.html);
+            html.append_printf (">%s</%s></body></html>", page.html, container);
             return html.str;
         }
 

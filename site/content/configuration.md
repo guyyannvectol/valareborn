@@ -1,0 +1,36 @@
+## Commandes de la démonstration
+
+Les commandes ci-dessous appartiennent à `./build/valareborn-demo`. Une application qui utilise la bibliothèque définit ses propres commandes.
+
+| Commande | Action |
+| --- | --- |
+| `serve` (ou aucun argument) | Migre la base de démo, puis lance le serveur. |
+| `dev` | Lance l’observateur Python et le serveur local de développement. |
+| `migrate` | Applique les migrations et quitte. |
+| `export DOSSIER` | Écrit les routes exportables et leurs assets, sans initialiser la base. |
+| `account bootstrap IDENTIFIANT` | Crée le superutilisateur. Mot de passe sur stdin. |
+| `account create IDENTIFIANT` | Crée un compte sans permission. Mot de passe sur stdin. |
+| `account grant IDENTIFIANT PERMISSION` | Attribue une permission. |
+| `account revoke IDENTIFIANT PERMISSION` | Retire une permission. |
+
+## Variables de l’application
+
+| Variable | Effet |
+| --- | --- |
+| `PORT` | Port de l’application, 8080 par défaut pour `serve`, 8082 pour `dev`. |
+| `VR_BIND_ALL` | `1` pour écouter sur toutes les interfaces en `serve`. |
+| `VR_ORIGIN` | Origine publique exacte quand un proxy relaie les requêtes. Ignorée en `dev`. |
+| `VR_SQLITE` | Chemin du fichier SQLite (par défaut `valareborn.db`). |
+| `VR_DATABASE_URL` | DSN libpq non vide : sélectionne PostgreSQL au lieu de SQLite. |
+| `VR_REDIS_HOST` | Hôte Redis ; absent ou vide, la démo diffuse les messages localement. |
+| `VR_REDIS_PORT` | Port Redis (6379 par défaut). |
+| `VR_DB_WORKERS` | Travaux SQL simultanés pour les lectures et la connexion admin (2 par défaut, de 1 à 64). |
+| `VR_DB_QUEUE` | Places dans la file des travaux SQL (16 par défaut, de 0 à 4 096). |
+
+## Variables Docker Compose et option Meson
+
+- `POSTGRES_PASSWORD` : mot de passe requis par la stack Compose. Celle-ci le transmet notamment à libpq via `PGPASSWORD`.
+- `VR_HTTP_PORT` : port HTTP publié en boucle locale par le conteneur Nginx (8080 par défaut).
+- `wasi_sysroot` : option Meson pour les en-têtes et bibliothèques `wasm32-wasi`, `/usr` par défaut. À définir avec `meson setup build -Dwasi_sysroot=/chemin` ou `meson configure build -Dwasi_sysroot=/chemin`.
+- `demo` et `tests` : options Meson `auto`, `enabled` ou `disabled`. Pour une bibliothèque serveur seule, configurez `-Ddemo=disabled -Dtests=disabled`.
+- `site` : option Meson booléenne qui compile l’exporteur du site de documentation. Désactivée par défaut.

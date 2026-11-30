@@ -1,0 +1,41 @@
+## Créer le premier compte
+
+À la racine du dépôt, avec le binaire déjà compilé, exécutez dans Bash :
+
+```bash
+IFS= read -r -s -p 'Mot de passe admin (12 caractères minimum) : ' password
+printf '\n'
+printf '%s\n' "$password" | ./build/valareborn-demo account bootstrap admin
+unset password
+./build/valareborn-demo serve
+```
+
+Connectez-vous à [http://localhost:8080/admin/](http://localhost:8080/admin/). Créez d’abord un projet sous `/admin/projects/` ; associez ensuite une tâche à ce projet. Le formulaire encode le statut par `"0"` ou `"1"` et propose les projets visibles par le compte. Les listes filtrent par valeur exacte et permettent de choisir une colonne et un sens de tri.
+
+## Créer un compte et accorder des droits
+
+`account bootstrap` ne crée qu’un superutilisateur. `account create IDENTIFIANT` lit lui aussi le mot de passe depuis l’entrée standard, mais crée un compte sans droits. Utilisez ensuite :
+
+```sh
+./build/valareborn-demo account grant lecteur tasks.view
+./build/valareborn-demo account revoke lecteur tasks.view
+```
+
+Les permissions sont `<table>.view`, `.create`, `.update` et `.delete`. Pour modifier une ligne, accordez aussi `.view`. La permission `.view` sur la table cible donne accès à ses suggestions, à ses libellés et au filtre et au tri par libellé. Les droits sont relus à la requête suivante ; une reconnexion n’est pas nécessaire.
+
+## Intégrer l’admin à son application
+
+1. Ajoutez `AuthStore.migration(version)` après vos migrations de schéma.
+2. Créez un `AuthStore` sur la base migrée puis un `AdminAuth (app, store, "/admin/")`.
+3. Montez un modèle à l’adresse d’accueil avec `mount_admin (app, "/admin/", db, tasks, auth)`. L’admin redirige vers cette adresse après connexion.
+4. Montez les autres modèles avec la même instance d’`AdminAuth`, par exemple sous `/admin/projects/`.
+
+Les sessions expirent après huit heures ; elles sont révoquées en base à la déconnexion. Les mots de passe sont hachés par PBKDF2-HMAC-SHA-256, avec sel et 600 000 itérations. L’admin utilise un cookie `HttpOnly`, `SameSite=Lax` et `Secure` en HTTPS. Les modifications, la connexion et la déconnexion vérifient l’origine et un jeton CSRF.
+
+## Exécuter les lectures hors de la boucle serveur
+
+`AdminAuth.with_executor` permet aux listes et à la connexion de s’exécuter dans des threads de travail avec leur propre connexion SQL. Dans la démo, cela est activé par défaut ; les écritures de formulaires et la déconnexion restent synchrones. Une file pleine renvoie `503` et `Retry-After: 1`. Consultez [la configuration](/docs/configuration/) pour ajuster les travailleurs et la taille de file.
+
+## Mettre une ancienne démo à niveau
+
+La migration 4 ajoute comptes, permissions et sessions sans remplacer les tâches ni les projets. Les migrations 5 et 6 ajoutent les étiquettes et la table de liaison des tâches. Si vous utilisiez `VR_ADMIN_PASSWORD`, initialisez le compte persistant avec `account bootstrap`. Pour une ancienne base sans relations, la migration ajoute le statut initial « non terminée » et laisse les tâches sans projet.

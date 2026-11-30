@@ -1,0 +1,67 @@
+Tous ces types appartiennent à l’espace de noms `ValaReborn`. Le build Meson génère les signatures complètes dans `build/valareborn.vapi`, avec les types de retour et les erreurs déclarées.
+
+## Application
+
+| Membre | Rôle |
+| --- | --- |
+| `Application()` | Initialise le serveur, le runtime et la feuille de style par défaut. |
+| `add_page(path, title, factory, mode = null, exportable = false)` | Enregistre une route exacte ; `PageFactory` est un délégué qui retourne un `Mount`. |
+| `add_asset(path, content_type, bytes)` | Enregistre des `GLib.Bytes` comme ressource servie et exportable. |
+| `add_handler(path, handler)` | Enregistre une réponse HTTP, via `Soup.ServerCallback`. |
+| `add_websocket(path, handler)` | Enregistre un `Soup.ServerWebsocketCallback` sur la même origine. |
+| `add_channel(path, group)` | Branche un `ChannelGroup` à un point d’entrée WebSocket. |
+| `listen(port, public_bind = false, public_origin = null)` | Écoute sur la boucle locale par défaut. `public_origin` permet de déclarer l’origine derrière le proxy. |
+| `export_static(directory)` | Produit les pages et assets exportables. |
+| `respond(message, status, type, body)` | Méthode statique de réponse textuelle HTTP. |
+| `render_mode`, `enhanced_navigation`, `pwa` | Mode global (statique), navigation assistée (`true`) et PWA (désactivée par défaut). |
+| `development_revision` | Active le comportement de révision et de cache propre au développement. |
+
+## Rendu et événements
+
+| Type | Membres |
+| --- | --- |
+| `Component` | `render() → string`, `dispatch(event_id) → bool`, `dispatch_payload(event_id, payload) → bool`, `get_render_mode() → RenderMode?`. Propriétés virtuelles : `prerender`, `wasm_module`, `browser_state` et `browser_state_text`. |
+| `Mount` | `Mount(component, mode = null, prerender = null, children = null)` ; `component`, `children`, `dev_state_key`. |
+| `RenderMode` | `STATIC`, `INTERACTIVE_SERVER`, `INTERACTIVE_WEBASSEMBLY`, `INTERACTIVE_AUTO`. |
+| `RenderError` | `INCOMPATIBLE_MODE`, `MISSING_MODULE`, `SERVER_REQUIRED`. |
+
+Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/docs/webassembly/) pour les règles d’héritage et les contrats du runtime.
+
+## Base de données
+
+| Type | Membres |
+| --- | --- |
+| `Database` | `Database.sqlite(path)`, `Database.postgres(connection_string)`, `query(sql, values = {}) → GenericArray<Row>`, `migrate(changes)`. |
+| `Migration` | `Migration(version, sqlite, postgres = null)` ; `version` et tableaux SQL `sqlite`, `postgres`. |
+| `Model` | `Model(table, label, TextField[] fields)` ou `Model.with_fields(table, label, Field[] fields)` ; `label`, `create_table(version)`, `get_fields()`, `get_columns()`. |
+| `Model` (CRUD) | `list(db, limit = 100, offset = 0, filters = {})`, `insert(db, values) → int64`, `update(db, id, values) → bool`, `remove(db, id) → bool`. |
+| `Model` (relations) | `list_related(db, projection = {}, limit = 100, offset = 0, filters = {}, order_by = "id", descending = true) → GenericArray<Row>`. |
+| `Field` | Base abstraite : `name`, `label`, `nullable`. Les sous-classes définissent `sql_type()` et `normalize_value(value)` et peuvent surcharger `constraints(sqlite)`. |
+| `TextField` | `TextField(name, label, max_length = 200)` ; `max_length`. |
+| `IntegerField`, `BooleanField` | Constructeurs `(name, label)`. |
+| `ForeignKey` | `ForeignKey(name, label, target, nullable = false)` ; `target`. |
+| `EqualFilter` | `EqualFilter(column, value)` ; `column`, `value` (nullable). |
+| `Row` | `get(index) → string?` empruntée, `get_integer(index) → int64?`, `get_boolean(index) → bool?`. |
+| `DatabaseError` | `CONNECTION`, `QUERY`, `MIGRATION`, `INVALID_MODEL`, `INVALID_VALUE`, `CONSTRAINT`. |
+
+`get_fields` retourne les champs texte ; utilisez `get_columns` pour tous les types. Voir [données et migrations](/docs/donnees/).
+
+## Administration et comptes
+
+| Type ou fonction | Membres |
+| --- | --- |
+| `AdminAuth` | `AdminAuth(app, store, path)`. |
+| `mount_admin` | `mount_admin(app, path, database, model, auth)` au niveau du namespace. |
+| `AuthStore` | `AuthStore(database)`, `migration(version)` (statique), `bootstrap_admin(username, password)`, `create_account(username, password)`, `set_permission(username, permission, granted)`. |
+| `AuthStore` (sessions) | `SESSION_SECONDS`, `sign_in(username, password) → string?` (jeton), `find_session(token) → AccountSession?`, `sign_out(token)`. |
+| `AccountSession` | `username`, `csrf_token`, `allows(permission)`. |
+| `AuthError` | `INVALID_VALUE`, `CONFLICT`, `CRYPTO`. |
+
+## Temps réel et cache
+
+| Type | Membres |
+| --- | --- |
+| `ChannelGroup` | `ChannelGroup(name, redis = null)`, `close()`. |
+| `RedisClient` | `RedisClient(host = "127.0.0.1", port = 6379)` ; méthodes async `cache_get(key, cancel = null)` et `cache_set(key, value, ttl_seconds, cancel = null)`. |
+
+Voir [Channels et Redis](/docs/channels/) pour les limites et le cycle de vie du groupe.

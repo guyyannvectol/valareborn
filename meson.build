@@ -82,6 +82,10 @@ if not meson.is_subproject()
   install_data('tools/valareborn', install_dir: get_option('bindir'), install_mode: 'rwxr-xr-x')
 endif
 
+if get_option('site')
+  subdir('site')
+endif
+
 if get_option('tests').disable_auto_if(meson.is_subproject()).allowed()
   core_test = executable('core-test', 'tests/core.vala', 'examples/local_list_logic.vala',
     dependencies: valareborn_dep, vala_args: ['--pkg=posix'])

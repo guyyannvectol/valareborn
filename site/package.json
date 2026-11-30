@@ -1,0 +1,14 @@
+{
+  "name": "valareborn-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bash build.sh",
+    "preview": "python3 -m http.server 4173 --bind 127.0.0.1 --directory dist"
+  },
+  "dependencies": {
+    "@fontsource-variable/manrope": "5.2.8",
+    "highlight.js": "11.11.1",
+    "markdown-it": "14.3.3"
+  }
+}
