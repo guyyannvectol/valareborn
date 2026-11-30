@@ -1,0 +1,283 @@
+namespace ValaReborn {
+    public delegate Mount PageFactory ();
+
+    [CCode (cheader_filename = "valareborn-runtime.h", cname = "valareborn_runtime_get_resource")]
+    private extern unowned Resource runtime_resource ();
+
+    internal class Route : Object {
+        public string title;
+        public RenderMode? mode;
+        public bool exportable;
+        public PageFactory factory;
+
+        public Route (string title, owned PageFactory factory, RenderMode? mode, bool exportable) {
+            this.title = title;
+            this.mode = mode;
+            this.exportable = exportable;
+            this.factory = (owned) factory;
+        }
+    }
+
+    public class Application : Object {
+        private const uint MAX_CIRCUITS = 256;
+        private const string RUNTIME = "/_vr/runtime.js";
+        private const string STYLE = "/_vr/style.css";
+        private const string SOCKET = "/_vr/socket";
+        private HashTable<string, Route> routes = new HashTable<string, Route> (str_hash, str_equal);
+        private HashTable<string, Asset> assets = new HashTable<string, Asset> (str_hash, str_equal);
+        private HashTable<string, RenderedPage> pending =
+            new HashTable<string, RenderedPage> (str_hash, str_equal);
+        private GenericSet<Soup.WebsocketConnection> active_circuits =
+            new GenericSet<Soup.WebsocketConnection> (direct_hash, direct_equal);
+        private Soup.Server server;
+        private string? origin;
+
+        public RenderMode render_mode { get; set; default = RenderMode.STATIC; }
+        public bool enhanced_navigation { get; set; default = true; }
+        public bool pwa { get; set; }
+
+        public Application () {
+            server = new Soup.Server ("server-header", "ValaReborn", null);
+            server.add_handler (null, handle_get);
+            server.add_early_handler (SOCKET, check_upgrade);
+            server.add_websocket_handler (SOCKET, null, null, open_circuit);
+            try {
+                var resource = runtime_resource ();
+                add_asset (RUNTIME, "text/javascript; charset=utf-8",
+                    resource.lookup_data ("/valareborn-runtime/runtime.js", 0));
+                add_asset (STYLE, "text/css; charset=utf-8",
+                    resource.lookup_data ("/valareborn-runtime/style.css", 0));
+            } catch (ResourceError error) {
+                GLib.error ("Ressources ValaReborn : %s", error.message);
+            }
+        }
+
+        public void add_page (string path, string title, owned PageFactory factory,
+                              RenderMode? mode = null, bool exportable = false) {
+            routes.insert (path, new Route (title, (owned) factory, mode, exportable));
+        }
+
+        public void add_handler (string path, owned Soup.ServerCallback handler) {
+            server.add_handler (path, (owned) handler);
+        }
+
+        public void add_channel (string path, ChannelGroup group) {
+            return_if_fail (path != SOCKET);
+            server.add_early_handler (path, (server, message, request_path, query) => {
+                if (request_path != path)
+                    message.set_status (404, null);
+                else if (!same_origin (message))
+                    message.set_status (403, null);
+            });
+            server.add_handler (path, (server, message, request_path, query) => {});
+            server.add_websocket_handler (path, null, null,
+                (server, message, request_path, connection) => group.attach (connection));
+            group.start ();
+        }
+
+        public void add_asset (string path, string content_type, Bytes bytes) {
+            // Asset paths are also relative filenames when exporting.
+            return_if_fail (Regex.match_simple ("^/[a-zA-Z0-9_/-]+(?:\\.[a-zA-Z0-9_.-]+)?\\z", path)
+                && !path.contains ("//") && !path.has_suffix ("/"));
+            assets.insert (path, new Asset (bytes, content_type));
+        }
+
+        public void listen (uint port, bool public_bind = false, string? public_origin = null) throws Error {
+            origin = public_origin == "" ? null : public_origin;
+            if (public_bind)
+                server.listen_all (port, 0);
+            else
+                server.listen_local (port, 0);
+        }
+
+        public void export_static (string directory) throws Error {
+            var files = new HashTable<string, Bytes> (str_hash, str_equal);
+            foreach (unowned string path in routes.get_keys ()) {
+                var route = routes.lookup (path);
+                if (!route.exportable)
+                    continue;
+                if (!Regex.match_simple ("^/(?:[a-zA-Z0-9_-]+/)*\\z", path))
+                    throw new IOError.INVALID_ARGUMENT ("Les routes exportées doivent finir par / : " + path);
+                var page = render_route (route, true);
+                string html = document (route, page, null, true);
+                files.insert (path + "index.html", new Bytes (html.data));
+            }
+            foreach (unowned string path in assets.get_keys ()) {
+                if (files.contains (path))
+                    throw new IOError.EXISTS ("Un asset et une page occupent le même chemin : " + path);
+                files.insert (path, assets.lookup (path).bytes);
+            }
+            foreach (unowned string path in files.get_keys ()) {
+                string target = Path.build_filename (directory, path.substring (1));
+                string parent = Path.get_dirname (target);
+                if (DirUtils.create_with_parents (parent, 0755) != 0)
+                    throw new IOError.FAILED ("Impossible de créer " + parent);
+                FileUtils.set_data (target, files.lookup (path).get_data ());
+            }
+        }
+
+        public static void respond (Soup.ServerMessage message, uint status, string type, string body) {
+            message.set_response (type, Soup.MemoryUse.COPY, body.data);
+            message.set_status (status, null);
+        }
+
+        private RenderedPage render_route (Route route, bool exporting) throws RenderError {
+            var root = route.factory ();
+            return new Renderer (assets, exporting).render (root, route.mode ?? render_mode);
+        }
+
+        private string document (Route route, RenderedPage page, string? ticket, bool exporting) {
+            bool navigate = enhanced_navigation && !exporting && route.mode != RenderMode.STATIC;
+            var html = new StringBuilder ("<!doctype html><html lang=\"fr\"><head>");
+            html.append ("<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
+            html.append_printf ("<title>%s</title>", Markup.escape_text (route.title));
+            if (assets.contains (STYLE))
+                html.append_printf ("<link rel=\"stylesheet\" href=\"%s\">", STYLE);
+            if (pwa)
+                html.append ("<link rel=\"manifest\" href=\"/manifest.webmanifest\">");
+            if (ticket != null || page.has_browser_components || navigate || pwa)
+                html.append_printf ("<script type=\"module\" src=\"%s\"></script>", RUNTIME);
+            html.append ("</head><body><main id=\"vr-page\"");
+            if (ticket != null)
+                html.append_printf (" data-vr-ticket=\"%s\"", ticket);
+            if (navigate)
+                html.append (" data-vr-navigate");
+            if (pwa)
+                html.append (" data-vr-pwa");
+            html.append_printf (">%s</main></body></html>", page.html);
+            return html.str;
+        }
+
+        private void handle_get (Soup.Server _, Soup.ServerMessage message, string path,
+                                 HashTable<string, string>? query) {
+            if (path == SOCKET)
+                return; // Leave the upgrade to libsoup.
+            if (message.get_method () != "GET" && message.get_method () != "HEAD") {
+                message.get_response_headers ().replace ("Allow", "GET, HEAD");
+                message.set_status (405, null);
+                return;
+            }
+            var asset = assets.lookup (path);
+            if (asset != null) {
+                message.get_response_headers ().replace ("X-Content-Type-Options", "nosniff");
+                message.set_response (asset.content_type, Soup.MemoryUse.COPY, asset.bytes.get_data ());
+                message.set_status (200, null);
+                return;
+            }
+            var route = routes.lookup (path);
+            if (route == null) {
+                respond (message, 404, "text/plain; charset=utf-8", "Page introuvable");
+                return;
+            }
+            message.get_response_headers ().replace ("Cache-Control", "no-store");
+            try {
+                var page = render_route (route, false);
+                string? ticket = null;
+                if (page.server_components.size () > 0 && message.get_method () == "GET") {
+                    prune_pending ();
+                    if (pending.size () + active_circuits.length >= MAX_CIRCUITS) {
+                        // Drop an unused ticket first, so abandoned page loads cannot fill the table.
+                        if (pending.size () == 0) {
+                            respond (message, 503, "text/plain; charset=utf-8", "Serveur occupé");
+                            return;
+                        }
+                        evict_oldest_ticket ();
+                    }
+                    ticket = make_ticket ();
+                    page.expires_at = get_monotonic_time () + 30 * TimeSpan.SECOND;
+                    pending.insert (ticket, page);
+                }
+                respond (message, 200, "text/html; charset=utf-8", document (route, page, ticket, false));
+            } catch (Error error) {
+                warning ("%s : %s", path, error.message);
+                respond (message, 500, "text/plain; charset=utf-8", "Impossible de rendre la page");
+            }
+        }
+
+        private static string make_ticket () throws Error {
+            var file = File.new_for_path ("/dev/urandom").read ();
+            uint8[] random = new uint8[32];
+            size_t read;
+            if (!file.read_all (random, out read) || read != random.length)
+                throw new IOError.FAILED ("Impossible de créer un identifiant de circuit");
+            return Checksum.compute_for_data (ChecksumType.SHA256, random);
+        }
+
+        private void prune_pending () {
+            int64 now = get_monotonic_time ();
+            pending.foreach_remove ((key, page) => page.expires_at <= now);
+        }
+
+        private void evict_oldest_ticket () {
+            unowned string? oldest = null;
+            int64 expiry = int64.MAX;
+            var iterator = HashTableIter<string, RenderedPage> (pending);
+            unowned string key;
+            unowned RenderedPage page;
+            while (iterator.next (out key, out page)) {
+                if (page.expires_at < expiry) {
+                    expiry = page.expires_at;
+                    oldest = key;
+                }
+            }
+            if (oldest != null)
+                pending.remove (oldest);
+        }
+
+        private void check_upgrade (Soup.Server _, Soup.ServerMessage message, string path,
+                                    HashTable<string, string>? query) {
+            if (!same_origin (message)) {
+                message.set_status (403, null);
+                return;
+            }
+            prune_pending ();
+            var ticket = message.get_uri ().get_query ();
+            if (ticket == null || !pending.contains (ticket))
+                message.set_status (403, null);
+        }
+
+        internal bool same_origin (Soup.ServerMessage message) {
+            string? request_origin = message.get_request_headers ().get_one ("Origin");
+            var uri = message.get_uri ();
+            var scheme = uri.get_scheme ();
+            int port = uri.get_port ();
+            if ((scheme == "http" && port == 80) || (scheme == "https" && port == 443))
+                port = -1;
+            string expected = origin ?? Uri.join (UriFlags.NONE, scheme, null, uri.get_host (), port, "", null, null);
+            return request_origin == expected;
+        }
+
+        private void open_circuit (Soup.Server _, Soup.ServerMessage message, string path,
+                                   Soup.WebsocketConnection connection) {
+            var ticket = message.get_uri ().get_query () ?? "";
+            var page = pending.lookup (ticket);
+            if (page == null) {
+                connection.close (1008, "Circuit indisponible");
+                return;
+            }
+            pending.remove (ticket);
+            active_circuits.add (connection);
+            connection.set_max_incoming_payload_size (64);
+            connection.set_keepalive_interval (20);
+            connection.closed.connect (socket => { active_circuits.remove (socket); });
+            connection.message.connect ((socket, type, data) => handle_event (socket, page, type, data));
+        }
+
+        private static void handle_event (Soup.WebsocketConnection socket, RenderedPage page,
+                                          Soup.WebsocketDataType type, Bytes data) {
+            if (type != Soup.WebsocketDataType.TEXT)
+                return;
+            string event = ((string) data.get_data ()).substring (0, (long) data.get_size ());
+            if (event.length != data.get_size ())
+                return;
+            var parts = event.split (":", 2);
+            int id = 0, event_id = 0;
+            if (parts.length != 2 || !int.try_parse (parts[0], out id)
+                || !int.try_parse (parts[1], out event_id))
+                return;
+            var component = page.server_components.lookup (id);
+            if (component != null && (event_id == 0 || component.dispatch (event_id)))
+                socket.send_text ("%d\n%s".printf (id, component.render ()));
+        }
+    }
+}

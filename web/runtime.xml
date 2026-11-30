@@ -1,0 +1,6 @@
+<gresources>
+  <gresource prefix="/valareborn-runtime">
+    <file>runtime.js</file>
+    <file>style.css</file>
+  </gresource>
+</gresources>

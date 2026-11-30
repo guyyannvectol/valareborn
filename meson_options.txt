@@ -1,0 +1,1 @@
+option('wasi_sysroot', type: 'string', value: '/usr', description: 'WASI libc sysroot')

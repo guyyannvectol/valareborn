@@ -1,0 +1,45 @@
+services:
+  app:
+    build: .
+    environment:
+      VR_DATABASE_URL: "host=db dbname=valareborn user=valareborn connect_timeout=5"
+      PGPASSWORD: "${POSTGRES_PASSWORD:?Renseigner POSTGRES_PASSWORD dans .env}"
+      VR_ADMIN_PASSWORD: "${VR_ADMIN_PASSWORD:-}"
+      VR_ORIGIN: "${VR_ORIGIN:-}"
+      VR_REDIS_HOST: "redis"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: valareborn
+      POSTGRES_USER: valareborn
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Renseigner POSTGRES_PASSWORD dans .env}"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "valareborn", "-d", "valareborn"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "127.0.0.1:${VR_HTTP_PORT:-8080}:80"
+    volumes:
+      - "./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro"
+    depends_on:
+      - app
+
+volumes:
+  pgdata:

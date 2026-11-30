@@ -1,0 +1,20 @@
+:root {
+    color-scheme: light dark;
+    font: 1rem/1.55 system-ui, sans-serif;
+}
+body { max-width: 58rem; margin: 3rem auto; padding: 0 1rem; }
+main > [data-vr-component] > [data-vr-component] {
+    border-block-start: 1px solid #8885;
+    margin-block-start: 1rem;
+    padding-block-start: 1rem;
+}
+button { font: inherit; padding: .3rem .65rem; cursor: pointer; }
+output { font-variant-numeric: tabular-nums; }
+label { display: block; }
+td, th { padding: .3rem .65rem; text-align: start; }
+nav a { margin-inline-end: 1rem; }
+[data-vr-disconnected]::before {
+    content: "Connexion interrompue. Rechargez la page pour reprendre.";
+    display: block;
+    padding-block-end: .5rem;
+}

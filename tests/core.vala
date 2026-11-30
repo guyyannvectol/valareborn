@@ -1,0 +1,132 @@
+using ValaReborn;
+
+private class TestComponent : Component {
+    public override string render () { return "<p>rendu</p>"; }
+}
+
+private void render_modes () {
+    var app = new ValaReborn.Application ();
+    app.render_mode = RenderMode.INTERACTIVE_SERVER;
+    app.add_page ("/", "Test", () => new ValaReborn.Mount (new TestComponent ()),
+        RenderMode.STATIC, true);
+    try {
+        string directory = DirUtils.make_tmp ("valareborn-test-XXXXXX");
+        app.export_static (directory);
+        string path = Path.build_filename (directory, "index.html");
+        string html;
+        FileUtils.get_contents (path, out html);
+        assert ("<p>rendu</p>" in html);
+        assert (!("data-vr-mode" in html));
+        FileUtils.unlink (path);
+        FileUtils.unlink (Path.build_filename (directory, "_vr", "runtime.js"));
+        FileUtils.unlink (Path.build_filename (directory, "_vr", "style.css"));
+        DirUtils.remove (Path.build_filename (directory, "_vr"));
+        DirUtils.remove (directory);
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+
+    app.add_page ("/", "Test", () => new ValaReborn.Mount (new TestComponent (), RenderMode.INTERACTIVE_AUTO),
+        RenderMode.STATIC, true);
+    try {
+        app.export_static (".");
+        Test.fail ();
+    } catch (RenderError.SERVER_REQUIRED expected) {
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+
+    app.add_page ("/", "Test", () => new ValaReborn.Mount (new TestComponent (),
+        RenderMode.STATIC, null, {
+            new ValaReborn.Mount (new TestComponent (), RenderMode.INTERACTIVE_WEBASSEMBLY)
+        }),
+        RenderMode.STATIC, true);
+    try {
+        app.export_static (".");
+        Test.fail ();
+    } catch (RenderError.MISSING_MODULE expected) {
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+
+    app.add_asset ("/counter.wasm", "application/wasm", new Bytes ({}));
+    app.add_page ("/", "Test", () => new ValaReborn.Mount (new BrowserComponent (),
+        RenderMode.INTERACTIVE_WEBASSEMBLY, null, {
+            new ValaReborn.Mount (new TestComponent (), RenderMode.INTERACTIVE_SERVER)
+        }), RenderMode.STATIC, true);
+    try {
+        app.export_static (".");
+        Test.fail ();
+    } catch (RenderError.INCOMPATIBLE_MODE expected) {
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+}
+
+private class BrowserComponent : Component {
+    public override string? wasm_module { owned get { return "/counter.wasm"; } }
+    public override string render () { return "<p>rendu</p>"; }
+}
+
+private void database () {
+    try {
+        string? uri = Environment.get_variable ("VR_TEST_POSTGRES");
+        var db = uri == null ? new Database.sqlite (":memory:") : new Database.postgres (uri);
+        var model = new Model ("records", "Records", { new TextField ("title", "Title") });
+        Migration[] changes = { model.create_table (1) };
+        db.migrate (changes);
+        db.migrate (changes);
+        int64 id = model.insert (db, { "L’été <&>" });
+        assert (model.list (db)[0].get (1) == "L’été <&>");
+        assert (model.update (db, id, { "changé" }));
+        assert (model.list (db)[0].get (1) == "changé");
+        assert (model.remove (db, id));
+        assert (!model.remove (db, id));
+        assert (model.list (db).length == 0);
+        try {
+            db.migrate ({ changes[0], new Migration (2, { "ALTER TABLE records ADD COLUMN added TEXT", "INVALID" }) });
+            Test.fail ();
+        } catch (DatabaseError.QUERY expected) {
+        }
+        db.migrate ({ changes[0], new Migration (2, { "ALTER TABLE records ADD COLUMN added TEXT" }) });
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+}
+
+private async void cache_round_trip (uint16 port) throws Error {
+    var redis = new RedisClient ("127.0.0.1", port);
+    string key = Uuid.string_random ();
+    string value = "été\r\nVala";
+    assert ((yield redis.cache_get (key)) == null);
+    yield redis.cache_set (key, value, 2);
+    assert ((yield redis.cache_get (key)) == value);
+}
+
+private void redis_cache () {
+    string? configured_port = Environment.get_variable ("VR_TEST_REDIS_PORT");
+    int port;
+    if (configured_port == null) {
+        Test.skip ("VR_TEST_REDIS_PORT absent");
+        return;
+    }
+    if (!int.try_parse (configured_port, out port) || port < 1 || port > 65535) {
+        Test.fail_printf ("VR_TEST_REDIS_PORT invalide");
+        return;
+    }
+    var loop = new MainLoop ();
+    cache_round_trip.begin ((uint16) port, (source, result) => {
+        try { cache_round_trip.end (result); }
+        catch (Error error) { Test.fail_printf ("%s", error.message); }
+        loop.quit ();
+    });
+    loop.run ();
+}
+
+public int main (string[] args) {
+    Test.init (ref args);
+    Test.add_func ("/render/modes", render_modes);
+    Test.add_func ("/database/crud-and-migrations", database);
+    Test.add_func ("/redis/cache-round-trip", redis_cache);
+    return Test.run ();
+}
