@@ -50,7 +50,7 @@ valareborn_dep = declare_dependency(
   dependencies: core_dependencies,
 )
 
-executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala',
+executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala', 'examples/dev_updates.vala',
   resources,
   dependencies: valareborn_dep,
   vala_args: ['--pkg=posix'],

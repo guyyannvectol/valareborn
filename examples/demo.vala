@@ -164,7 +164,7 @@ public int main (string[] args) {
         if (development) {
             app.development_revision = args[3];
             dev_file (app, "/_vr/style.css", Path.build_filename (args[2], "style.css"), "text/css; charset=utf-8");
-            dev_file (app, "/_vr/dev-status", Path.build_filename (args[2], "status.json"), "application/json");
+            new DevUpdates (app, args[2]);
         }
         int port;
         if (!int.try_parse (Environment.get_variable ("PORT") ?? "8080", out port) || port < 1 || port > 65535)

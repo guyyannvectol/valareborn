@@ -57,6 +57,10 @@ change le port. Le serveur de développement écoute uniquement en boucle locale
 une seule session dev par dossier de build et laisser cette session piloter
 Meson pendant les modifications.
 
+Chaque onglet dev reçoit les changements sur un WebSocket dédié. Au repos,
+le navigateur n’interroge pas le serveur. Si la connexion est coupée pendant
+un redémarrage, elle se rétablit automatiquement.
+
 - **CSS (`web/style.css`) :** la feuille est remplacée dans l’onglet après
   son chargement, sans compilation ni navigation. L’état des composants et
   les connexions restent en place.

@@ -274,56 +274,96 @@ function replaceStylesheet(css) {
     });
 }
 
-async function watchDevelopment() {
+function watchDevelopment() {
+    const url = new URL("/_vr/dev-updates", location.href);
+    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const initialRetry = 200;
+    let retry = initialRetry;
+    let timer;
+    let socket;
+    let watching = true;
     let css;
+    let wantedCSS;
+    let loadingCSS = false;
     let diagnostic;
-    async function poll() {
-        let reloading = false;
+
+    async function refreshCSS() {
+        if (!watching || loadingCSS || !wantedCSS || wantedCSS === css) return;
+        loadingCSS = true;
+        const next = wantedCSS;
         try {
-            const response = await fetch("/_vr/dev-status", {
-                cache: "no-store", signal: AbortSignal.timeout(2500),
-            });
-            if (!response.ok) return;
-            const status = await response.json();
-            if (status.revision !== development) {
-                try {
-                    sessionStorage.setItem(devStateStorage, JSON.stringify({
-                        revision: status.revision, url: location.href, components: mounted.snapshot(),
-                    }));
-                } catch {
-                    // Reload even if the browser cannot save WebAssembly state.
-                }
-                reloading = true;
-                location.reload();
-                return;
-            }
-            if (status.error) {
-                if (!diagnostic) {
-                    diagnostic = document.createElement("pre");
-                    diagnostic.setAttribute("role", "alert");
-                    diagnostic.tabIndex = 0;
-                    diagnostic.id = "vr-dev-error";
-                    diagnostic.style.cssText = "max-height:30vh;overflow:auto;padding:1rem;background:#380d18;" +
-                        "color:white;white-space:pre-wrap;overflow-wrap:anywhere";
-                    page.before(diagnostic);
-                }
-                const message = `ValaReborn dev — dernière version compilée toujours disponible\n\n${status.error}`;
-                if (diagnostic.textContent !== message) diagnostic.textContent = message;
-            } else if (diagnostic) {
-                diagnostic.remove();
-                diagnostic = undefined;
-            }
-            if (status.css && css !== status.css) {
-                await replaceStylesheet(status.css);
-                css = status.css;
-            }
-        } catch {
-            // The native process may be switching; retry on this same page.
+            await replaceStylesheet(next);
+            css = next;
+        } catch (error) {
+            console.warn(error);
         } finally {
-            if (!reloading) setTimeout(poll, 350);
+            loadingCSS = false;
+            if (wantedCSS !== next) void refreshCSS();
         }
     }
-    void poll();
+
+    function apply(status) {
+        if (status.revision !== development) {
+            try {
+                sessionStorage.setItem(devStateStorage, JSON.stringify({
+                    revision: status.revision, url: location.href, components: mounted.snapshot(),
+                }));
+            } catch {
+                // Reload even if the browser cannot save WebAssembly state.
+            }
+            watching = false;
+            location.reload();
+            return;
+        }
+        if (status.error) {
+            if (!diagnostic) {
+                diagnostic = document.createElement("pre");
+                diagnostic.setAttribute("role", "alert");
+                diagnostic.tabIndex = 0;
+                diagnostic.id = "vr-dev-error";
+                diagnostic.style.cssText = "max-height:30vh;overflow:auto;padding:1rem;background:#380d18;" +
+                    "color:white;white-space:pre-wrap;overflow-wrap:anywhere";
+                page.before(diagnostic);
+            }
+            const message = `ValaReborn dev — dernière version compilée toujours disponible\n\n${status.error}`;
+            if (diagnostic.textContent !== message) diagnostic.textContent = message;
+        } else if (diagnostic) {
+            diagnostic.remove();
+            diagnostic = undefined;
+        }
+        wantedCSS = status.css;
+        void refreshCSS();
+    }
+
+    function connect() {
+        const current = new WebSocket(url);
+        socket = current;
+        current.addEventListener("message", event => {
+            if (watching && current === socket) {
+                retry = initialRetry;
+                apply(JSON.parse(event.data));
+            }
+        });
+        current.addEventListener("close", () => {
+            if (watching && current === socket) {
+                timer = setTimeout(connect, retry);
+                retry = Math.min(retry * 2, 3000);
+            }
+        });
+    }
+
+    window.addEventListener("pagehide", () => {
+        watching = false;
+        clearTimeout(timer);
+        socket?.close();
+    });
+    window.addEventListener("pageshow", event => {
+        if (event.persisted && !page.hasAttribute("data-vr-ticket")) {
+            watching = true;
+            connect();
+        }
+    });
+    connect();
 }
 
 if (development) {
@@ -334,5 +374,5 @@ if (development) {
                 return registration.unregister();
         }).catch(error => console.warn(error));
     }
-    void watchDevelopment();
+    watchDevelopment();
 }

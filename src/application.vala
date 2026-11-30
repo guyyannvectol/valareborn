@@ -64,6 +64,13 @@ namespace ValaReborn {
 
         public void add_channel (string path, ChannelGroup group) {
             return_if_fail (path != SOCKET);
+            add_websocket (path, (server, message, request_path, connection) => group.attach (connection));
+            group.start ();
+        }
+
+        /** Register a WebSocket endpoint restricted to the application's origin. */
+        public void add_websocket (string path, owned Soup.ServerWebsocketCallback handler) {
+            return_if_fail (path != SOCKET);
             server.add_early_handler (path, (server, message, request_path, query) => {
                 if (request_path != path)
                     message.set_status (404, null);
@@ -71,9 +78,7 @@ namespace ValaReborn {
                     message.set_status (403, null);
             });
             server.add_handler (path, (server, message, request_path, query) => {});
-            server.add_websocket_handler (path, null, null,
-                (server, message, request_path, connection) => group.attach (connection));
-            group.start ();
+            server.add_websocket_handler (path, null, null, (owned) handler);
         }
 
         public void add_asset (string path, string content_type, Bytes bytes) {
