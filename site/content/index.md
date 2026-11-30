@@ -6,7 +6,7 @@ Vala est compilé en C par `valac`. Le serveur utilise GLib et libsoup. Le navig
 
 ## Par où commencer ?
 
-1. [Créer votre premier projet](/docs/application/) à partir de la candidate publique sur GitHub.
+1. [Créer votre premier projet](/docs/application/) sur Debian 13.
 2. [Adapter l’installation à votre système](/docs/installation/), [configurer votre éditeur](/docs/editeurs/) et [écrire un premier composant](/docs/premier-composant/).
 3. [Comparer les modes de rendu](/docs/rendu/), [tester l’application](/docs/validation/) et [préparer le déploiement](/docs/deploiement/).
 

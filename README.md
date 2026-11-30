@@ -5,20 +5,62 @@ navigation côté navigateur, routeur HTTP, formulaires serveur, export statique
 et groupes WebSocket. La démonstration n’a pas de JavaScript applicatif ; le
 framework embarque le pont JavaScript pour le DOM, WebAssembly et les WebSockets.
 
-Pour démarrer depuis GitHub, suivez le [guide du premier projet](https://valareborn.com/docs/application/) avec le tag [`v0.1.0-rc.1`](https://github.com/guyyannvectol/valareborn/tree/v0.1.0-rc.1). Le code de la documentation et de sa publication se trouve dans [`site/`](site/).
+## Premier projet sur Debian 13
+
+Si vous disposez d’un paquet `.deb` ValaReborn, installez-le en remplaçant
+`<paquet>.deb` par le nom du fichier :
+
+```sh
+sudo apt install ./<paquet>.deb
+```
+
+Dans votre dossier de travail :
+
+```sh
+valareborn new mon-app
+cd mon-app
+valareborn run
+```
+
+Ouvrez l’adresse affichée (par défaut <http://127.0.0.1:8080/>), puis essayez
+le formulaire. L’application utilise la bibliothèque installée et ne requiert
+ni Clang, ni `wasm-ld`, ni sysroot WASI.
+
+Pour modifier l’accueil, arrêtez le serveur avec `Ctrl+C`, éditez
+`Home.render()` dans `mon-app/main.vala`, puis relancez `valareborn run`.
+Le build est réutilisé. Si le port est occupé : `PORT=9000 valareborn run`.
+
+Voir le [guide du premier projet](site/content/application.md) ou, si vous
+n’avez pas de paquet local, [les instructions pour le construire](#construire-le-paquet-debian)
+et [les parcours depuis les sources](#installer-depuis-larchive-source).
+
+## Construire le paquet Debian
+
+Depuis un checkout de cette révision sur Debian 13 :
+
+```sh
+sudo apt install build-essential valac meson ninja-build pkg-config \
+  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
+bash tools/package-deb.sh dist
+```
+
+Le `.deb` est écrit dans `dist/`. La validation CI le construit sur Debian 13
+et l’installe dans un second conteneur Debian 13 sans accès au dépôt avant de
+le conserver comme artefact du job.
 
 ## Installer depuis l’archive source
 
-ValaReborn fournit une CLI Python qui génère un projet serveur. Le projet
-compile le framework comme sous-projet Meson. Sur Debian 13, installer :
+Vous pouvez installer la CLI et la bibliothèque dans un préfixe local.
+Utilisez une archive créée depuis une révision qui contient `valareborn run`
+et installez les dépendances suivantes sur Debian 13 :
 
 ```sh
 sudo apt install build-essential valac meson ninja-build pkg-config python3 curl \
   libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
 ```
 
-Avec `valareborn-0.1.0-rc.1.tar.gz` et son fichier `.sha256` dans le dossier
-courant (voir les [notes de version](RELEASE-NOTES.md)) :
+Avec l’archive et son fichier `.sha256` dans le dossier courant (ajustez le
+nom du fichier au besoin) :
 
 ```sh
 archive=valareborn-0.1.0-rc.1.tar.gz
@@ -29,17 +71,14 @@ cd "$work"
 VR_SOURCE="$PWD/${archive%.tar.gz}"
 prefix="$PWD/prefix"
 meson setup build-server "$VR_SOURCE" --wrap-mode=nodownload \
-  --prefix "$prefix" --bindir bin -Ddemo=disabled -Dtests=disabled
+  --prefix "$prefix" --bindir bin --libdir lib -Ddemo=disabled -Dtests=disabled
 meson compile -C build-server
 meson install -C build-server
-"$prefix/bin/valareborn" --version  # valareborn 0.1.0-rc.1
-"$prefix/bin/valareborn" new mon-app
+export PATH="$prefix/bin:$PATH"
+export PKG_CONFIG_PATH="$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+valareborn new mon-app
 cd mon-app
-mkdir -p subprojects
-cp -R "$VR_SOURCE" subprojects/valareborn
-meson setup build --wrap-mode=nodownload
-meson compile -C build
-./build/vr-app
+valareborn run
 ```
 
 Dans un second terminal, vérifier l’accueil SSR et le formulaire :
@@ -51,8 +90,7 @@ curl -fsS --data-urlencode 'nom=Camille' http://127.0.0.1:8080/formulaire/
 ```
 
 Ce parcours n’utilise ni Git, ni Clang, ni `wasm-ld`, ni sysroot WASI.
-Meson installe la CLI dans le préfixe choisi ; la bibliothèque est compilée
-à partir des sources fournies à l’application. Le [checkout de développement](#créer-une-application-serveur-depuis-un-checkout)
+Meson installe la CLI et la bibliothèque dans le préfixe choisi. Le [checkout de développement](#créer-une-application-serveur-depuis-un-checkout)
 et le [déploiement Compose de la démo](#docker-compose-et-nginx) sont des
 parcours distincts.
 
@@ -146,9 +184,7 @@ valareborn new ../mon-app
 cd ../mon-app
 mkdir -p subprojects
 ln -s "$VR_SOURCE" subprojects/valareborn
-meson setup build --wrap-mode=nodownload
-meson compile -C build
-./build/vr-app
+valareborn run
 ```
 
 Ouvrir <http://127.0.0.1:8080/> puis suivre le lien vers le formulaire. On
@@ -160,9 +196,10 @@ curl --data-urlencode 'nom=Camille' http://127.0.0.1:8080/formulaire/
 ```
 
 `valareborn new` accepte un nouveau dossier ou un dossier vide et ne récupère
-aucune dépendance. Le lien vers le checkout est pratique pour travailler en
-local ; le `README.md` généré explique comment le remplacer par un sous-module
-Git épinglé à un commit pour partager le projet.
+aucune dépendance. Lorsqu’il existe, le sous-projet local est prioritaire sur
+la bibliothèque installée. Pour partager cette dépendance, vous pouvez
+utiliser un sous-module Git épinglé à un commit au même emplacement et le
+récupérer explicitement avec `git submodule update --init`.
 
 Pour intégrer le framework dans un projet existant, fournir ses sources
 dans `subprojects/valareborn`, puis utiliser la dépendance Meson exportée :
@@ -178,7 +215,7 @@ WASI. Depuis le dépôt du framework, `meson setup build-server -Ddemo=disabled`
 permet de lancer `meson test -C build-server --print-errorlogs` pour vérifier
 le noyau et le projet généré sans la démo. Ajouter `-Dtests=disabled` pour
 compiler seulement la bibliothèque. `meson install -C build-server` installe
-la commande `valareborn` dans le `bindir` du préfixe choisi.
+la CLI et la bibliothèque avec ses fichiers de développement dans le préfixe choisi.
 
 ## Démarrer la démonstration
 

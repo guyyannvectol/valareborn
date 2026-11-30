@@ -35,6 +35,13 @@ python3 tools/validate-release.py --archive dist/valareborn-0.1.0-rc.1.tar.gz
 
 Cette vérification utilise les dépendances serveur et ne requiert ni WebAssembly ni services externes.
 
+Le job Debian de la CI construit également le `.deb`, puis exécute
+`python3 tools/validate-release.py --deb /chemin/vers/paquet.deb` en root
+dans un conteneur Debian 13 vierge avec Python 3. Seuls le paquet et les
+scripts de test sont accessibles. Ce parcours vérifie l’installation,
+le premier démarrage, l’accueil SSR, le formulaire, le conflit de port et
+la recompilation après une modification.
+
 ## Vérifier un comportement dans le navigateur
 
 Pour isoler un problème sans lancer toute la validation, ouvrez la démo et vérifiez le parcours concerné :

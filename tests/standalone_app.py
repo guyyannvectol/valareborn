@@ -5,6 +5,7 @@ from http.client import HTTPConnection
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -23,15 +24,19 @@ def request(port, method, path, expected=200, data=None):
         return body
 
 
-def check_http(app, env=os.environ):
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
+def check_http(app, env=os.environ, *, cli=None, port=None, title="Bienvenue dans ValaReborn"):
+    if port is None:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        env = {**env, "PORT": str(port)}
 
-    with subprocess.Popen([app / "build" / "vr-app"], cwd=app,
-                          env={**env, "PORT": str(port)}) as server:
+    command = [cli, "run"] if cli else [app / "build" / "vr-app"]
+    with (tempfile.TemporaryFile(mode="w+", encoding="utf-8") as log,
+          subprocess.Popen(command, cwd=app, env=env, stdout=log, stderr=subprocess.STDOUT,
+                           start_new_session=True) as server):
         try:
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + (60 if cli else 5)
             while True:
                 assert server.poll() is None, "Le serveur généré a quitté prématurément"
                 try:
@@ -42,7 +47,7 @@ def check_http(app, env=os.environ):
                         raise
                     time.sleep(0.05)
 
-            assert "<h1>Bienvenue dans ValaReborn</h1>" in home
+            assert f"<h1>{title}</h1>" in home
             assert 'href="/formulaire/"' in home
             assert "body" in request(port, "GET", "/_vr/style.css")
             form = request(port, "GET", "/formulaire/")
@@ -54,13 +59,22 @@ def check_http(app, env=os.environ):
             assert "<p>Bonjour, Élodie &lt;3 !</p>" in preview and "Élodie <3" not in preview
             request(port, "POST", "/formulaire/", 400, "nom=%GG")
             assert "Bonjour," not in request(port, "GET", "/formulaire/")
+            if cli:
+                # The address is visible while the server is running, even on a pipe.
+                log.seek(0)
+                assert f"http://127.0.0.1:{port}/" in log.read().splitlines()
+        except Exception:
+            log.seek(0)
+            print(log.read(), end="", flush=True)
+            raise
         finally:
-            server.terminate()
-            try:
-                server.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                server.kill()
-                server.wait()
+            if server.poll() is None:
+                os.killpg(server.pid, signal.SIGTERM)
+                try:
+                    server.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(server.pid, signal.SIGKILL)
+                    server.wait()
 
 
 def run(source, meson, directory):
