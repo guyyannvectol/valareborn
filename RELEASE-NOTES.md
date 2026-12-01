@@ -1,4 +1,10 @@
-# ValaReborn 0.1.0-rc.5
+# ValaReborn 0.1.0-rc.6
+
+Sur Linux, un serveur de développement s’arrête si son superviseur
+disparaît. Au lancement suivant, `valareborn run` arrête les anciens
+workers du même projet et nettoie leurs sessions, même si le projet a été
+supprimé puis recréé au même chemin. Une seconde commande `run`, avec ou
+sans `--no-reload`, est refusée avant Meson tant que le build est utilisé.
 
 Dans un projet généré, remplacez `@rendermode InteractiveServer` par
 `@rendermode InteractiveWebAssembly` dans `pages/counter.vr`. ValaReborn
@@ -12,7 +18,7 @@ continuent de fonctionner sans ces outils.
 
 | Fichier | Usage |
 | --- | --- |
-| `valareborn_0.1.0-rc.5_amd64.deb` | Installation sur Debian 13 amd64 (version APT `0.1.0~rc.5`) |
-| `valareborn-0.1.0-rc.5.tar.gz` | Compilation depuis les sources |
+| `valareborn_0.1.0-rc.6_amd64.deb` | Installation sur Debian 13 amd64 (version APT `0.1.0~rc.6`) |
+| `valareborn-0.1.0-rc.6.tar.gz` | Compilation depuis les sources |
 
 Chaque fichier est accompagné de sa somme SHA-256 (`.sha256`).
