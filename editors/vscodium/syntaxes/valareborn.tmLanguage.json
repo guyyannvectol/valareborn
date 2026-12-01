@@ -1,0 +1,100 @@
+{
+  "name": "ValaReborn",
+  "scopeName": "source.valareborn",
+  "patterns": [
+    { "include": "#header" },
+    { "include": "#code-block" },
+    { "include": "#markup" }
+  ],
+  "injections": {
+    "L:meta.markup.valareborn - meta.interpolation.valareborn": {
+      "patterns": [{ "include": "#interpolation" }]
+    }
+  },
+  "repository": {
+    "header": {
+      "name": "meta.header.valareborn",
+      "begin": "\\A(?=@)",
+      "end": "^(?!@)",
+      "patterns": [
+        { "match": "^@(?:component|page|title|rendermode|prerender)\\b", "name": "keyword.control.directive.valareborn" },
+        { "match": "\\b(?:true|false)\\b", "name": "constant.language.boolean.valareborn" },
+        { "match": "\\b(?:Static|InteractiveServer|InteractiveWebAssembly|InteractiveAuto)\\b", "name": "constant.language.rendermode.valareborn" },
+        { "include": "#string" }
+      ]
+    },
+    "markup": {
+      "name": "meta.markup.valareborn",
+      "contentName": "text.html.basic",
+      "begin": "^(?!@)",
+      "end": "(?=^@code[ \\t]*\\{[ \\t]*$)",
+      "patterns": [{ "include": "text.html.basic" }]
+    },
+    "interpolation": {
+      "name": "meta.interpolation.valareborn",
+      "contentName": "source.vala",
+      "begin": "\\{\\{",
+      "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.valareborn" } },
+      "end": "\\}\\}",
+      "endCaptures": { "0": { "name": "punctuation.section.embedded.end.valareborn" } },
+      "patterns": [{ "include": "#vala" }]
+    },
+    "code-block": {
+      "name": "meta.code.valareborn",
+      "contentName": "source.vala",
+      "begin": "^(@code)[ \\t]*(\\{)[ \\t]*$",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.directive.valareborn" },
+        "2": { "name": "punctuation.section.embedded.begin.valareborn" }
+      },
+      "end": "^(\\})[ \\t]*$",
+      "endCaptures": { "1": { "name": "punctuation.section.embedded.end.valareborn" } },
+      "patterns": [{ "include": "#vala" }]
+    },
+    "vala": {
+      "patterns": [
+        { "name": "comment.line.double-slash.vala", "match": "//.*$" },
+        { "name": "comment.block.vala", "begin": "/\\*", "end": "\\*/" },
+        { "name": "string.quoted.triple.vala", "begin": "\"\"\"", "end": "\"\"\"" },
+        { "include": "#string" },
+        {
+          "name": "string.quoted.single.vala",
+          "begin": "'",
+          "end": "'|$",
+          "patterns": [{ "include": "#escape" }]
+        },
+        {
+          "begin": "\\{",
+          "end": "\\}",
+          "patterns": [{ "include": "#vala" }]
+        },
+        {
+          "match": "\\b(?:if|else|switch|case|default|while|do|for|foreach|in|break|continue|return|yield|throw|try|catch|finally|new|delete|as|is)\\b",
+          "name": "keyword.control.vala"
+        },
+        {
+          "match": "\\b(?:public|private|internal|protected|static|abstract|virtual|override|sealed|const|ref|out|owned|unowned|weak|async|class|struct|interface|enum|delegate|signal|throws|get|set|construct)\\b",
+          "name": "storage.modifier.vala"
+        },
+        {
+          "match": "\\b(?:var|void|bool|char|unichar|string|u?int(?:8|16|32|64)?|u?long|u?short|s?size_t|float|double)\\b",
+          "name": "storage.type.vala"
+        },
+        { "match": "\\b(?:true|false|null)\\b", "name": "constant.language.vala" },
+        { "match": "\\b(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\\.[0-9]+)?)(?:[uUlLfFdD]+)?\\b", "name": "constant.numeric.vala" },
+        { "match": "\\b(?:this|base)\\b", "name": "variable.language.vala" },
+        { "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()", "name": "entity.name.function.vala" }
+      ]
+    },
+    "string": {
+      "name": "string.quoted.double",
+      "begin": "@?\"",
+      "end": "\"|$",
+      "patterns": [{ "include": "#escape" }]
+    },
+    "escape": {
+      "match": "\\\\.",
+      "name": "constant.character.escape"
+    }
+  }
+}

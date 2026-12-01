@@ -1,63 +1,39 @@
-## Écrire l’application
+## Écrire le compteur
 
-Vous pouvez faire cet exercice dans [une application autonome](/docs/application/) ou directement dans le dépôt du framework. Dans l’application autonome, remplacez le contenu de `main.vala`. Dans le dépôt du framework, créez `examples/first_app.vala` :
+Créez un projet avec la version de développement de `valareborn new`
+([guide du premier projet](/docs/application/)). Ouvrez `pages/counter.vr` :
 
-```vala examples/first_app.vala
-using ValaReborn;
+```html pages/counter.vr
+@component CounterPage
+@page "/compteur/"
+@title "Mon compteur"
+@rendermode InteractiveServer
 
-private class Counter : Component {
-    private int value;
+<h1>Mon compteur</h1>
+<button type="button" @onclick="incrementer">Incrémenter</button>
+<output>{{ count.to_string () }}</output>
 
-    public override string render () {
-        return ("<h1>Mon compteur</h1><p>Valeur : %d</p>"
-            + "<button type=\"button\" data-vr-event=\"1\" "
-            + "data-vr-focus=\"increment\">Incrémenter</button>").printf (value);
-    }
+@code {
+    private int count;
 
-    public override bool dispatch (int event_id) {
-        if (event_id != 1)
-            return false;
-        value++;
-        return true;
-    }
-}
-
-int main () {
-    var app = new ValaReborn.Application ();
-    app.add_page ("/", "Mon compteur", () => new ValaReborn.Mount (new Counter ()),
-        RenderMode.INTERACTIVE_SERVER);
-    try {
-        app.listen (8080);
-        new MainLoop ().run ();
-        return 0;
-    } catch (Error error) {
-        stderr.printf ("%s\n", error.message);
-        return 1;
+    private void incrementer () {
+        count++;
     }
 }
 ```
 
-`Counter` possède son propre état. La fonction passée à `add_page` fabrique une instance pour chaque rendu de la page. Lorsque le bouton envoie l’événement `1`, `dispatch` incrémente la valeur et retourne `true` pour que la vue soit rendue de nouveau.
+Le bloc `@code` contient l’état et la logique du composant. `@onclick` lie
+le bouton à `incrementer ()` ; après le clic, le serveur rend de nouveau
+la vue avec la valeur mise à jour. `{{ … }}` insère le texte de la valeur
+dans le HTML.
 
-## Ajouter la cible Meson
+## Essayer le composant
 
-Si vous êtes dans une application autonome, la cible `vr-app` est déjà déclarée : exécutez `meson compile -C build` puis `./build/vr-app`. Cette méthode utilise le serveur et ne nécessite pas l’outillage WASI.
+Lancez `valareborn run`, puis ouvrez `/compteur/` à l’adresse affichée.
+Cliquez sur **Incrémenter** et ouvrez un deuxième onglet : le compteur y
+repart à zéro, et la valeur du premier reste indépendante.
 
-Si vous travaillez dans le dépôt du framework, ajoutez la cible suivante dans le `meson.build` à la racine, sous la déclaration de `valareborn_dep` :
-
-```meson meson.build
-executable('first-app', 'examples/first_app.vala', dependencies: valareborn_dep)
-```
-
-Utilisez le build Meson déjà configuré (dans cet exemple il se nomme `build`). Arrêtez d’abord la démo si elle utilise déjà le port 8080, puis exécutez :
-
-```sh
-meson compile -C build first-app
-./build/first-app
-```
-
-Ouvrez [http://localhost:8080/](http://localhost:8080/) et vérifiez que le bouton incrémente la valeur. Ouvrez un deuxième onglet : son compteur repart à zéro. La valeur du premier reste indépendante.
-
-## Aller plus loin
-
-Essayez `RenderMode.STATIC` : la page conserve son HTML mais son bouton n’a plus d’hôte interactif. Parcourez [les modes de rendu](/docs/rendu/) avant d’ajouter un second composant ou de déplacer votre logique vers [WebAssembly](/docs/webassembly/).
+Essayez `@rendermode Static` : la page conserve son HTML, mais le bouton
+n’a plus d’hôte interactif. Consultez [les événements de composants](/docs/composants/)
+pour les formulaires interactifs ou [les modes de rendu](/docs/rendu/) pour
+comparer les hôtes.

@@ -12,82 +12,243 @@ MODES = {
     "InteractiveWebAssembly": "INTERACTIVE_WEBASSEMBLY",
     "InteractiveAuto": "INTERACTIVE_AUTO",
 }
+DIRECTIVES = ("component", "page", "title", "rendermode", "prerender")
+PRERENDER_VALUES = ("true", "false")
+DIRECTIVE = re.compile(r"@(" + "|".join(DIRECTIVES) + r") +(.+)")
+INTERPOLATION = (
+    r'\{\{(?:(?:"""(?:(?!""")[\s\S])*"""|"(?!\"\")(?:\\.|[^"\\\n])*"|'
+    r"'(?:\\.|[^'\\\n])*'|/\*[\s\S]*?\*/|//[^\n]*\n|"
+    r'''(?!\{\{|\}\}|</[a-zA-Z]|["']|/[/*])[\s\S])*?(\}\})|(?:(?!\{\{|</[a-zA-Z])[^\n])*)'''
+)
+EVENT_TAGS = {"@onclick": "button", "@onsubmit": "form"}
+ATTRIBUTE_NAME = r"""[^\s"'<>/=]+"""
+ATTRIBUTE_VALUE = r'''"([^"]*)"|'([^']*)'|[^\s"'=<>`]+'''
+ATTRIBUTE = re.compile(rf"({ATTRIBUTE_NAME})(?:\s*=\s*(?:{ATTRIBUTE_VALUE}))?")
+HTML_TOKEN = re.compile(
+    r"<!--[\s\S]*?(?:-->|$)|<![^>]*>|<\?[^>]*>|"
+    rf"<([a-zA-Z][^\s<>/]*)(?P<attrs>(?:\s+{ATTRIBUTE.pattern})*)\s*/?>"
+)
+RAW_TEXT = {"script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"}
 
 
-def split_page(path):
+class PageError(ValueError):
+    def __init__(self, message, start, end):
+        super().__init__(message)
+        self.start = start
+        self.end = end
+
+
+def split_page(source):
     directives = {}
-    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-    for index, line in enumerate(lines):
+    values = {}
+    offset = 0
+    for line in source.splitlines(keepends=True):
         if not line.startswith("@"):
             break
-        match = re.fullmatch(r"@(component|page|title|rendermode|prerender) +(.+)", line.rstrip("\r\n"))
+        directive = line.rstrip("\r\n")
+        match = DIRECTIVE.fullmatch(directive)
         if not match or match[1] in directives:
-            raise ValueError(f"{path}:{index + 1} : directive de page inconnue ou dupliquée")
-        directives[match[1]] = match[2].strip()
-    else:
-        index = len(lines)
-    markup = "".join(lines[index:])
+            raise PageError("directive de page inconnue ou dupliquée", offset, offset + len(directive))
+        value = match[2].strip()
+        start = offset + match.start(2) + len(match[2]) - len(match[2].lstrip())
+        directives[match[1]] = value
+        values[match[1]] = (start, start + len(value))
+        offset += len(line)
+    markup = source[offset:]
+    code_start = None
     code = ""
     marker = re.search(r"^@code[ \t]*\{[ \t]*\n", markup, re.M)
     if marker:
+        code_start = offset + marker.end()
         markup, code = markup[:marker.start()], markup[marker.end():].rstrip()
         if not code.endswith("\n}") and code != "}":
-            raise ValueError(f"{path} : le bloc @code doit se terminer par }} sur sa propre ligne")
+            start = offset + marker.start()
+            raise PageError("le bloc @code doit se terminer par } sur sa propre ligne", start, start + 5)
         code = code[:-1]
-    return directives, markup.strip(), code
+    markup_start = offset + len(markup) - len(markup.lstrip())
+    return directives, values, markup.strip(), markup_start, code, code_start
 
 
 def vala_string(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def compile_page(path, output):
-    directives, markup, code = split_page(path)
+def event_bindings(markup, markup_start, interpolations):
+    lower_markup = markup.lower()
+    if not any(event in lower_markup for event in EVENT_TAGS):
+        return []
+    # Treat interpolated Vala as opaque when looking for HTML attributes.
+    masked = []
+    offset = 0
+    for match in interpolations:
+        masked.extend((markup[offset:match.start()], "x" * len(match[0])))
+        offset = match.end()
+    masked.append(markup[offset:])
+    html = "".join(masked)
+    bindings = []
+    manual = None
+    offset = 0
+    while token := HTML_TOKEN.search(html, offset):
+        offset = token.end()
+        if token[1] is None:
+            continue
+        tag = token[1].lower()
+        attrs = list(ATTRIBUTE.finditer(html, *token.span("attrs")))
+        events = [attr for attr in attrs if attr[1].lower() in EVENT_TAGS]
+        if tag in EVENT_TAGS.values() and manual is None:
+            manual = next((attr for attr in attrs if attr[1].lower() == "data-vr-event"), None)
+        for attr in events:
+            event = attr[1].lower()
+            quoted = 2 if attr[2] is not None else 3
+            start, end = attr.span(quoted)
+            handler = markup[start:end]
+            message = None
+            if tag != EVENT_TAGS[event]:
+                message = f"{event} s’utilise sur <{EVENT_TAGS[event]}>"
+            elif len(events) > 1:
+                message = f"{event} est dupliqué"
+            elif not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", handler):
+                message = f'{event} attend un nom de méthode entre guillemets'
+            elif event == "@onclick" and any(a[1].lower() == "data-vr-payload" for a in attrs):
+                message = "@onclick appelle une méthode sans argument"
+            if message:
+                raise PageError(message, markup_start + attr.start(), markup_start + attr.end())
+            bindings.append((attr.start(), attr.end(), event, handler, markup_start + start))
+        if tag == "plaintext":
+            break
+        if tag in RAW_TEXT:
+            closing = re.compile(rf"</{tag}(?=[\s/>])[^>]*>", re.I)
+            match = closing.search(html, offset)
+            offset = match.end() if match else len(html)
+    if bindings and manual is not None:
+        raise PageError("utilisez les liaisons déclaratives ou data-vr-event dans cette page",
+                        markup_start + manual.start(), markup_start + manual.end())
+    return bindings
+
+
+def generate_page(source, filename):
+    directives, values, markup, markup_start, code, code_start = split_page(source)
     name = directives.get("component", "")
     if not re.fullmatch(r"[A-Z][A-Za-z0-9_]*", name):
-        raise ValueError(f"{path} : @component doit déclarer un nom de classe Vala")
-    try:
-        route = json.loads(directives["page"]) if "page" in directives else None
-        title = json.loads(directives.get("title", vala_string(name)))
-        if ("page" in directives and (not isinstance(route, str) or not route.startswith("/")) or
-                not isinstance(title, str)):
-            raise ValueError()
-    except ValueError:
-        raise ValueError(f'{path} : utilisez @page "/chemin/" et, facultativement, @title "Titre"') from None
+        raise PageError("@component doit déclarer un nom de classe Vala", *values.get("component", (0, 0)))
+    route = None
+    title = name
+    for key in ("page", "title"):
+        if key not in directives:
+            continue
+        try:
+            value = json.loads(directives[key])
+            if not isinstance(value, str) or (key == "page" and not value.startswith("/")):
+                raise ValueError()
+        except ValueError:
+            raise PageError('utilisez @page "/chemin/" et, facultativement, @title "Titre"', *values[key]) from None
+        if key == "page":
+            route = value
+        else:
+            title = value
     requested_mode = directives.get("rendermode")
     if requested_mode is not None and requested_mode not in MODES:
-        raise ValueError(f"{path} : mode de rendu inconnu : {requested_mode}")
+        raise PageError(f"mode de rendu inconnu : {requested_mode}", *values["rendermode"])
     mode = "null" if requested_mode is None else "ValaReborn.RenderMode." + MODES[requested_mode]
     prerender = directives.get("prerender", "null")
-    if "prerender" in directives and prerender not in {"true", "false"}:
-        raise ValueError(f"{path} : @prerender accepte true ou false")
-    if route is None and directives.keys() - {"component"}:
-        raise ValueError(f"{path} : @title, @rendermode et @prerender configurent une route @page")
+    if "prerender" in directives and prerender not in PRERENDER_VALUES:
+        raise PageError("@prerender accepte true ou false", *values["prerender"])
+    if route is None:
+        route_setting = next((key for key in directives if key != "component"), None)
+        if route_setting:
+            raise PageError("@title, @rendermode et @prerender configurent une route @page", *values[route_setting])
 
-    fragments = []
-    for index, part in enumerate(re.split(r"\{\{(.*?)\}\}", markup, flags=re.S)):
-        if index % 2:
-            if not part.strip():
-                raise ValueError(f"{path} : expression {{{{ … }}}} vide")
-            fragments.append(f"GLib.Markup.escape_text (({part.strip()}))")
+    prefix = f"""// Generated from {filename}.
+internal class {name} : ValaReborn.Component {{
+    public override string render () {{
+        return """
+    fragments = [prefix]
+    length = len(prefix)
+    mappings = []
+    separator = ""
+    parts = []
+    offset = 0
+    interpolations = list(re.finditer(INTERPOLATION, markup))
+    for match in interpolations:
+        if not match[1]:
+            start = markup_start + match.start()
+            raise PageError("expression {{ … }} non fermée", start, start + 2)
+    bindings = event_bindings(markup, markup_start, interpolations)
+    replacements = [
+        (match.start(), match.end(), markup[match.start() + 2:match.end() - 2],
+         markup_start + match.start() + 2)
+        for match in interpolations
+    ]
+    replacements.extend((start, end, f'data-vr-event="{event_id}"', None)
+                        for event_id, (start, end, _, _, _) in enumerate(bindings, 1))
+    literals = []
+    for start, end, text, expression_start in sorted(replacements):
+        literals.append(markup[offset:start])
+        if expression_start is None:
+            literals.append(text)
+        else:
+            parts.extend((("".join(literals), None), (text, expression_start)))
+            literals.clear()
+        offset = end
+    literals.append(markup[offset:])
+    parts.append(("".join(literals), None))
+    for part, expression_start in parts:
+        if expression_start is not None:
+            expression = part.strip()
+            if not expression:
+                raise PageError("expression {{ … }} vide", expression_start - 2, expression_start + len(part) + 2)
+            expression_start += len(part) - len(part.lstrip())
+            wrapper = "GLib.Markup.escape_text (("
+            mappings.append((expression_start, length + len(separator) + len(wrapper), len(expression)))
+            fragment = wrapper + expression + "))"
         elif part:
-            if "{{" in part:
-                raise ValueError(f"{path} : expression {{{{ … }}}} non fermée")
-            fragments.append(vala_string(part))
-    html = " +\n            ".join(fragments) or '""'
+            fragment = vala_string(part)
+        else:
+            continue
+        fragments.append(separator + fragment)
+        length += len(separator) + len(fragment)
+        separator = " +\n            "
+    if not separator:
+        fragments.append('""')
+        length += 2
     register = "" if route is None else f"""
     public static void register (ValaReborn.Application app) throws ValaReborn.RouteError {{
         app.add_page_route ({vala_string(route)}, {vala_string(title)},
             request => new ValaReborn.Mount (new {name} (), null, {prerender}), {mode});
     }}
 """
-    output.write_text(f"""// Generated from {path.name}.
-internal class {name} : ValaReborn.Component {{
-    public override string render () {{
-        return {html};
-    }}
-{register}{code}}}
-""", encoding="utf-8")
+    suffix = ";\n    }\n" + register
+    if bindings:
+        suffix += """
+    public override bool dispatch_payload (int event_id, string payload) {
+        switch (event_id) {
+"""
+        for event_id, (_, _, event, handler, start) in enumerate(bindings, 1):
+            suffix += f"        case {event_id}:\n"
+            if event == "@onclick":
+                suffix += '            if (payload != "")\n                return false;\n'
+            suffix += "            this."
+            mappings.append((start, length + len(suffix), len(handler)))
+            argument = "payload" if event == "@onsubmit" else ""
+            suffix += f"{handler} ({argument});\n            return true;\n"
+        suffix += """        default:
+            return base.dispatch_payload (event_id, payload);
+        }
+    }
+"""
+    if code_start is not None:
+        mappings.append((code_start, length + len(suffix), len(code)))
+    return "".join(fragments) + suffix + code + "}\n", mappings
+
+
+def compile_page(path, output):
+    source = path.read_text(encoding="utf-8")
+    try:
+        generated, _ = generate_page(source, path.name)
+    except PageError as error:
+        line = source.count("\n", 0, error.start) + 1
+        raise ValueError(f"{path}:{line} : {error}") from None
+    output.write_text(generated, encoding="utf-8")
 
 
 if __name__ == "__main__":

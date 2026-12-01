@@ -36,6 +36,8 @@ si vous utilisez le paquet `0.1.0-rc.2`. Si le port est occupé :
 Avec une CLI construite depuis cette révision, `valareborn new` place les
 pages dans `pages/`. Par exemple, `pages/counter.vr` associe des directives
 `@page`, `@title` et `@rendermode`, du HTML et un bloc `@code` en Vala.
+Le bouton `@onclick="incrementer"` appelle directement la méthode Vala
+`incrementer ()` du composant.
 `main.vala` raccorde les pages et les traitements HTTP. Meson transforme
 les pages `.vr` en composants Vala pendant la compilation.
 

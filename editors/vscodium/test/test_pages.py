@@ -1,0 +1,121 @@
+from importlib.machinery import SourceFileLoader
+import importlib.util
+from pathlib import Path
+import sys
+import unittest
+
+EDITOR = Path(__file__).resolve().parents[1]
+TOOLS = EDITOR.parents[1] / "tools"
+sys.path[:0] = [str(TOOLS), str(EDITOR)]
+
+from page_bridge import analyze, utf16, vala_options
+from pages import generate_page
+
+loader = importlib.util.spec_from_file_location(
+    "starter", TOOLS / "valareborn",
+    loader=SourceFileLoader("starter", str(TOOLS / "valareborn")),
+)
+starter = importlib.util.module_from_spec(loader)
+loader.loader.exec_module(starter)
+
+
+class PageTests(unittest.TestCase):
+    def assert_diagnostic(self, source, needle, message, options=()):
+        (diagnostic,) = analyze(source, options)["diagnostics"]
+        start = source.index(needle)
+        self.assertEqual(diagnostic["start"], utf16(source[:start]))
+        self.assertEqual(diagnostic["end"], utf16(source[:start + len(needle)]))
+        self.assertIn(message, diagnostic["message"])
+
+    def test_directives(self):
+        prefix = '@component Exemple\n@page "/"\n@title "É😀"\n'
+        for directive, needle, message in (
+            ("@rendermode  invalide  ", "invalide", "mode de rendu inconnu"),
+            ("@prerender peut-être", "peut-être", "true ou false"),
+            ("@inconnue oui", "@inconnue oui", "inconnue ou dupliquée"),
+            ('@title "Double"', '@title "Double"', "inconnue ou dupliquée"),
+        ):
+            with self.subTest(directive=directive):
+                self.assert_diagnostic(prefix + directive + "\n", needle, message)
+        self.assert_diagnostic('@component Exemple\n@page "sans barre"\n',
+                               '"sans barre"', 'utilisez @page')
+        self.assert_diagnostic('@component Exemple\n@title "Sans route"\n',
+                               '"Sans route"', "configurent une route")
+        self.assert_diagnostic("@component invalide\n", "invalide", "nom de classe Vala")
+
+    def test_interpolation_and_code_delimiters(self):
+        prefix = "@component Exemple\n\n<p>É😀 {{ ok }}</p>\n<p>😀 "
+        self.assert_diagnostic(prefix + "{{ \n }}", "{{ \n }}", "vide")
+        self.assert_diagnostic("@component Exemple\n\n<p>😀 {{ autre", "{{", "non fermée")
+        self.assert_diagnostic("@component Exemple\n\n@code {\n  int x;\n",
+                               "@code", "sa propre ligne")
+
+    def test_projection_preserves_interpolations_and_code(self):
+        source = '@component Exemple\n\n<p>😀{{ "é😀" +\n autre }}{{ nom }}</p>\n@code {\n    int x;\n}\n'
+        result = analyze(source, [])
+        self.assertEqual(result["diagnostics"], [])
+        self.assertEqual(len(result["mappings"]), 3)
+        original = source.encode("utf-16-le")
+        generated = result["generated"].encode("utf-16-le")
+        for start, projection, size in result["mappings"]:
+            self.assertEqual(original[start * 2:(start + size) * 2],
+                             generated[projection * 2:(projection + size) * 2])
+
+    def test_generated_starter(self):
+        for name, source in starter.STARTER.items():
+            if name.endswith(".vr"):
+                with self.subTest(page=name):
+                    self.assertEqual(analyze(source, vala_options())["diagnostics"], [])
+
+    def test_event_attributes(self):
+        source = """@component Exemple
+
+<!-- <button @onclick="commentaire"> -->
+<script>const text = '<button @onclick="texte">';</script>
+<button title="{{ title ("<button @onclick='ignore'>") }}" @onclick='incrementer'>+</button>
+<form
+    @onsubmit="enregistrer"><input name="vr-payload"></form>
+@code {
+    private string title (string text) { return text; }
+    private void incrementer () {}
+    private void enregistrer (string value) {}
+}
+"""
+        generated, mappings = generate_page(source, "page.vr")
+        for event_id, handler, argument in ((1, "incrementer", ""), (2, "enregistrer", "payload")):
+            self.assertIn(f'data-vr-event=\\"{event_id}\\"', generated)
+            self.assertIn(f"this.{handler} ({argument});", generated)
+            self.assertIn(handler, [source[start:start + size] for start, _, size in mappings])
+        self.assertIn('@onclick=\\"commentaire\\"', generated)
+        self.assertIn('@onclick=\\"texte\\"', generated)
+        self.assertEqual(analyze(source, vala_options())["diagnostics"], [])
+
+    def test_invalid_event_attributes(self):
+        prefix = "@component Exemple\n\n"
+        for markup, needle, message in (
+            ('<button @onclick="incrementer ()">+</button>', '@onclick="incrementer ()"', "nom de méthode"),
+            ('<button @onclick=incrementer>+</button>', '@onclick=incrementer', "guillemets"),
+            ('<div @onclick="incrementer"></div>', '@onclick="incrementer"', "sur <button>"),
+            ('<button @onclick="incrementer" @onclick="autre">+</button>', '@onclick="incrementer"', "dupliqué"),
+            ('<button @onclick="incrementer" data-vr-event="1">+</button>', 'data-vr-event="1"', "ou data-vr-event"),
+        ):
+            with self.subTest(markup=markup):
+                self.assert_diagnostic(prefix + markup, needle, message)
+
+    @unittest.skipUnless(vala_options(), "requires installed ValaReborn VAPI")
+    def test_valac_on_original_ranges(self):
+        options = vala_options()
+        self.assert_diagnostic('@component Exemple\n\n<p>😀{{ "é😀" +\n inconnu }}</p>\n',
+                               "inconnu", "does not exist", options)
+        self.assert_diagnostic(
+            '@component Exemple\n\n@code {\n    string f () { return "é😀" + absent; }\n}\n',
+            "absent", "does not exist", options,
+        )
+        self.assert_diagnostic(
+            '@component Exemple\n\n<button title="é😀" @onclick="absent">+</button>\n',
+            "absent", "does not exist", options,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

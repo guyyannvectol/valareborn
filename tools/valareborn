@@ -69,18 +69,15 @@ executable('vr-app', 'main.vala', pages, dependencies: vr, vala_args: vala_args)
 @rendermode InteractiveServer
 
 <h1>Compteur</h1>
-<button type="button" data-vr-event="1">Incrémenter</button>
+<button type="button" @onclick="incrementer">Incrémenter</button>
 <output>{{ count.to_string () }}</output>
 <p><a href="/">Accueil</a></p>
 
 @code {
     private int count;
 
-    public override bool dispatch (int event_id) {
-        if (event_id != 1)
-            return false;
+    private void incrementer () {
         count++;
-        return true;
     }
 }
 """,

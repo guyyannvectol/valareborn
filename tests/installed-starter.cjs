@@ -68,6 +68,32 @@ async function validate() {
             await diagnostic.waitFor({ state: "detached" });
             assert.equal(server.exitCode, null);
             console.log("Chromium : rechargement, dernière version servie pendant l’erreur et reprise validés");
+
+            const counterFile = "pages/counter.vr";
+            const counter = await readFile(counterFile, "utf8");
+            const reloaded = page.waitForEvent("framenavigated", frame => frame === page.mainFrame());
+            await writeFile(counterFile, counter.replace("@code {", `
+<form @onsubmit="enregistrer">
+    <label>Pseudo <input name="vr-payload"></label>
+    <button type="submit">Valider</button>
+</form>
+<p id="submitted">{{ submitted }}</p>
+
+@code {
+    private string submitted = "En attente";
+
+    private void enregistrer (string value) {
+        submitted = "Reçu : [%s]".printf (value);
+    }
+`));
+            await reloaded;
+            await page.getByRole("link", { name: "Ouvrir le compteur" }).click();
+            await page.getByRole("textbox", { name: "Pseudo" }).fill("Élodie : <3");
+            await page.getByRole("button", { name: "Valider" }).click();
+            await page.locator("#submitted").getByText("Reçu : [Élodie : <3]", { exact: true }).waitFor();
+            await page.getByRole("button", { name: "Valider" }).click();
+            await page.locator("#submitted").getByText("Reçu : []", { exact: true }).waitFor();
+            console.log("Chromium : @onsubmit transmet le texte, y compris une valeur vide");
         } finally {
             await browser.close();
         }
