@@ -3,12 +3,13 @@
   "displayName": "ValaReborn Pages",
   "description": "Completions and diagnostics for ValaReborn .vr pages.",
   "publisher": "valareborn",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "repository": "https://github.com/guyyannvectol/valareborn.git",
   "engines": { "vscode": "^1.85.0" },
   "categories": ["Programming Languages"],
   "main": "./dist/extension.cjs",
-  "files": ["dist", "syntaxes", "THIRD_PARTY_NOTICES.md"],
+  "files": ["dist", "syntaxes", "language-configuration.json", "THIRD_PARTY_NOTICES.md"],
+  "activationEvents": ["onLanguage:valareborn"],
   "scripts": {
     "build": "node build.cjs",
     "test": "python3 -B test/test_pages.py",
@@ -18,17 +19,30 @@
   },
   "contributes": {
     "languages": [
-      { "id": "valareborn", "aliases": ["ValaReborn"], "extensions": [".vr"] }
+      {
+        "id": "valareborn",
+        "aliases": ["ValaReborn"],
+        "extensions": [".vr"],
+        "configuration": "./language-configuration.json"
+      }
     ],
     "grammars": [
       {
         "language": "valareborn",
         "scopeName": "source.valareborn",
         "path": "./syntaxes/valareborn.tmLanguage.json",
-        "embeddedLanguages": { "text.html.basic": "html" },
-        "tokenTypes": { "meta.interpolation.valareborn": "other" }
+        "embeddedLanguages": {
+          "text.html.basic": "html",
+          "meta.interpolation.valareborn": "valareborn"
+        },
+        "tokenTypes": { "meta.tag string.quoted - meta.interpolation.valareborn": "other" }
       }
     ],
+    "configurationDefaults": {
+      "[valareborn]": {
+        "editor.quickSuggestions": { "strings": "on" }
+      }
+    },
     "configuration": {
       "title": "ValaReborn Pages",
       "properties": {
@@ -42,6 +56,7 @@
     }
   },
   "dependencies": {
+    "@vscode/emmet-helper": "2.11.0",
     "vscode-html-languageservice": "5.6.2",
     "vscode-jsonrpc": "8.2.1",
     "vscode-languageserver-textdocument": "1.0.12"

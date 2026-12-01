@@ -28,3 +28,16 @@
   modifications du paquet, avec le `.deb` dans une Debian 13 vierge sans
   sources disponibles. Ne documenter comme publié que ce qui est
   effectivement téléchargeable ; ne pas déplacer les tags existants.
+- Pour toute modification de la complétion `.vr`, couvrir le cas régressif dans
+  les tests de l’extension. Les diagnostics de compilation restent stricts ;
+  la complétion HTML et Vala doit fonctionner pendant la saisie, notamment
+  avec une directive, une interpolation ou un bloc `@code` encore incomplet.
+  Garder les tests et les sources corrigées dans la révision à publier.
+- Avant de publier un VSIX, exécuter `npm test` dans `editors/vscodium` et
+  tester le fichier construit dans VSCodium avec et sans `VR_TEST_VLS=1`
+  (`npm run test:codium -- /chemin/vers/le.vsix`). Tester avec `valac`, la
+  VAPI du paquet Debian et `vala-language-server` installés pour le parcours
+  VLS. La CI vérifie aussi le contenu du VSIX avant publication. Une mise à
+  jour sur GitHub ne déploie pas le site : si le guide ou son téléchargement
+  change, publier la branche `feat/release-candidate` et vérifier la page et
+  le fichier depuis `https://valareborn.com`.
