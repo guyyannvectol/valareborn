@@ -25,13 +25,13 @@ Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --v
 
 ### Pages ValaReborn (`.vr`)
 
-Téléchargez [ValaReborn Pages 0.1.0 (`.vsix`)](/downloads/valareborn-pages-0.1.0.vsix).
+Téléchargez [ValaReborn Pages 0.1.5 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.6/valareborn-pages-0.1.5.vsix).
 Dans VSCodium, ouvrez la vue **Extensions** → **…** → **Installer à partir
 de VSIX…**, puis sélectionnez le fichier téléchargé. Vous pouvez aussi
 l’installer depuis un terminal :
 
 ```sh
-codium --install-extension /chemin/vers/valareborn-pages-0.1.0.vsix
+codium --install-extension /chemin/vers/valareborn-pages-0.1.5.vsix
 valareborn new mon-app
 codium mon-app
 ```
@@ -39,7 +39,9 @@ codium mon-app
 Ouvrez `pages/counter.vr`. L’extension **ValaReborn Pages** colore les
 directives, le HTML et le Vala. Elle propose les directives dans l’en-tête
 et le HTML dans le balisage. Par exemple, utilisez
-`Ctrl+Espace` après `@rendermode ` ou après `<sec`. Les diagnostics du
+`Ctrl+Espace` après `@rendermode `, `<sec` ou `<button @on`.
+Dans le HTML, tapez `div` et acceptez la suggestion Emmet pour insérer
+`<div></div>`. Les diagnostics du
 compilateur de pages apparaissent dans le fichier et dans **Problèmes** au fil
 de la saisie. Le `.vsix` embarque ce compilateur et requiert Python 3 ; ni le
 Marketplace Microsoft, ni un clone du framework, ni `valareborn run` ne
@@ -51,8 +53,8 @@ expressions `{{ … }}`. Pour y activer la complétion, installez aussi
 ou utilise le chemin défini par le réglage utilisateur
 `valaReborn.valaLanguageServerPath`. Aucun build Meson préalable n’est requis :
 le serveur travaille sur le Vala généré pour la page et utilise les bindings
-ValaReborn du paquet installé. La projection nécessite une page `.vr`
-structurellement valide (par exemple, une interpolation non vide et fermée).
+ValaReborn du paquet installé. Les suggestions restent disponibles pendant
+la saisie d’une interpolation ou d’un bloc `@code` incomplet.
 Les diagnostics Vala proviennent directement de `valac`, sur l’instantané
 du tampon en cours d’édition, même en l’absence du serveur de langage.
 Les symboles de `main.vala`, des autres pages et des dépendances ajoutées
@@ -65,7 +67,7 @@ Pour fabriquer le `.vsix` depuis les sources, avec Node.js 22+ et Python 3 :
 cd editors/vscodium
 npm ci
 mkdir -p ../../dist
-npm run package -- --out ../../dist/valareborn-pages-0.1.0.vsix
+npm run package -- --out ../../dist/valareborn-pages-0.1.5.vsix
 ```
 
 ### Fichiers Vala (`.vala`)
