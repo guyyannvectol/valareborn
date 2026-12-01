@@ -1,13 +1,25 @@
 const vscode = require('vscode');
 const { execFile } = require('node:child_process');
 const { join } = require('node:path');
-const { getLanguageService } = require('vscode-html-languageservice');
+const { getLanguageService, newHTMLDataProvider } = require('vscode-html-languageservice');
 const { TextDocument } = require('vscode-languageserver-textdocument');
 const { ValaCompletion } = require('./vala.cjs');
 
 const language = 'valareborn';
 const metadata = require('./dist/metadata.json');
-const html = getLanguageService();
+const html = getLanguageService({
+    customDataProviders: [newHTMLDataProvider('valareborn', {
+        version: 1.1,
+        tags: [
+            { name: 'button', attributes: [
+                { name: '@onclick', description: 'Méthode Vala appelée au clic, sans argument.' },
+            ] },
+            { name: 'form', attributes: [
+                { name: '@onsubmit', description: 'Méthode Vala recevant la valeur du champ vr-payload.' },
+            ] },
+        ],
+    })],
+});
 
 function snapshotFor(document) {
     const source = document.getText().replace(/\r\n?/g, '\n');

@@ -75,9 +75,9 @@ def vala_diagnostics(source, generated, mappings, options):
         # valac reports Unicode character columns and an inclusive end.
         end = line_offsets[int(end_row or row) - 1] + int(end_col or col)
         for original, projected, length in mappings:
-            if projected <= start <= projected + length:
+            if start <= projected + length and end > projected:
                 diagnostics.append(diagnostic(
-                    source, original + start - projected,
+                    source, original + max(start - projected, 0),
                     original + min(end - projected, length), message, "valac", severity,
                 ))
                 break

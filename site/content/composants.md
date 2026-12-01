@@ -6,7 +6,33 @@ Créez un nouvel arbre par appel de la fabrique de route. Stockez dans un compos
 
 Le HTML retourné est inséré comme du balisage. Échappez le texte dynamique avec `Markup.escape_text` et contrôlez les URL avant de les placer dans des attributs. N’utilisez pas du HTML fourni par un utilisateur comme rendu.
 
-## Clics et formulaires
+## Clics et formulaires dans les pages `.vr`
+
+Sur un bouton, `@onclick` appelle une méthode Vala sans argument. Sur un
+formulaire interactif, `@onsubmit` appelle une méthode qui reçoit la valeur
+du champ `input` ou `textarea` nommé `vr-payload`, même si elle est vide.
+Le composant est rendu de nouveau après l’appel.
+
+```html
+<button type="button" @onclick="incrementer">Incrémenter</button>
+<form @onsubmit="enregistrer">
+  <label>Pseudo <input name="vr-payload" maxlength="40"></label>
+  <button type="submit">Valider</button>
+</form>
+```
+
+Déclarez les méthodes `void incrementer ()` et `void enregistrer (string
+pseudo)` dans le bloc `@code`. Le formulaire interactif transmet son champ au
+composant ; un formulaire HTML `method="post" action="…"` soumet toujours une
+requête HTTP classique lorsqu’il n’a pas de liaison `@onsubmit`.
+
+Ces liaisons compilent vers le répartiteur serveur. Elles n’ont pas d’effet en
+mode statique. Un composant WebAssembly s’appuie sur [son propre module](/docs/webassembly/).
+Dans une même page, choisissez les liaisons déclaratives ou les événements
+manuels ci-dessous. Avec les liaisons déclaratives, le compilateur génère
+l’implémentation de `dispatch_payload`.
+
+## API bas niveau des événements
 
 Un bouton utilise un entier dans `data-vr-event`. Un bouton peut aussi envoyer la valeur de `data-vr-payload`. Un formulaire muni de `data-vr-event` transmet la valeur du champ nommé `vr-payload`. Le runtime limite les charges utiles à 4 096 octets en UTF-8 ; vérifiez leur contenu dans le composant.
 

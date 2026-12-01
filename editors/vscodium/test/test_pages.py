@@ -9,6 +9,7 @@ TOOLS = EDITOR.parents[1] / "tools"
 sys.path[:0] = [str(TOOLS), str(EDITOR)]
 
 from page_bridge import analyze, utf16, vala_options
+from pages import generate_page
 
 loader = importlib.util.spec_from_file_location(
     "starter", TOOLS / "valareborn",
@@ -66,6 +67,41 @@ class PageTests(unittest.TestCase):
                 with self.subTest(page=name):
                     self.assertEqual(analyze(source, vala_options())["diagnostics"], [])
 
+    def test_event_attributes(self):
+        source = """@component Exemple
+
+<!-- <button @onclick="commentaire"> -->
+<script>const text = '<button @onclick="texte">';</script>
+<button title="{{ title ("<button @onclick='ignore'>") }}" @onclick='incrementer'>+</button>
+<form
+    @onsubmit="enregistrer"><input name="vr-payload"></form>
+@code {
+    private string title (string text) { return text; }
+    private void incrementer () {}
+    private void enregistrer (string value) {}
+}
+"""
+        generated, mappings = generate_page(source, "page.vr")
+        for event_id, handler, argument in ((1, "incrementer", ""), (2, "enregistrer", "payload")):
+            self.assertIn(f'data-vr-event=\\"{event_id}\\"', generated)
+            self.assertIn(f"this.{handler} ({argument});", generated)
+            self.assertIn(handler, [source[start:start + size] for start, _, size in mappings])
+        self.assertIn('@onclick=\\"commentaire\\"', generated)
+        self.assertIn('@onclick=\\"texte\\"', generated)
+        self.assertEqual(analyze(source, vala_options())["diagnostics"], [])
+
+    def test_invalid_event_attributes(self):
+        prefix = "@component Exemple\n\n"
+        for markup, needle, message in (
+            ('<button @onclick="incrementer ()">+</button>', '@onclick="incrementer ()"', "nom de méthode"),
+            ('<button @onclick=incrementer>+</button>', '@onclick=incrementer', "guillemets"),
+            ('<div @onclick="incrementer"></div>', '@onclick="incrementer"', "sur <button>"),
+            ('<button @onclick="incrementer" @onclick="autre">+</button>', '@onclick="incrementer"', "dupliqué"),
+            ('<button @onclick="incrementer" data-vr-event="1">+</button>', 'data-vr-event="1"', "ou data-vr-event"),
+        ):
+            with self.subTest(markup=markup):
+                self.assert_diagnostic(prefix + markup, needle, message)
+
     @unittest.skipUnless(vala_options(), "requires installed ValaReborn VAPI")
     def test_valac_on_original_ranges(self):
         options = vala_options()
@@ -73,6 +109,10 @@ class PageTests(unittest.TestCase):
                                "inconnu", "does not exist", options)
         self.assert_diagnostic(
             '@component Exemple\n\n@code {\n    string f () { return "é😀" + absent; }\n}\n',
+            "absent", "does not exist", options,
+        )
+        self.assert_diagnostic(
+            '@component Exemple\n\n<button title="é😀" @onclick="absent">+</button>\n',
             "absent", "does not exist", options,
         )
 
