@@ -2,13 +2,13 @@
 
 ### Installer ValaReborn sur Debian 13 (amd64)
 
-[Télécharger ValaReborn 0.1.0-rc.5 pour Debian 13 amd64 (.deb)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.5/valareborn_0.1.0-rc.5_amd64.deb).
+[Télécharger ValaReborn 0.1.0-rc.6 pour Debian 13 amd64 (.deb)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.6/valareborn_0.1.0-rc.6_amd64.deb).
 
 Dans le dossier qui contient le paquet téléchargé :
 
 ```sh
 sudo apt update
-sudo apt install ./valareborn_0.1.0-rc.5_amd64.deb
+sudo apt install ./valareborn_0.1.0-rc.6_amd64.deb
 ```
 
 APT installe les outils Vala et les bibliothèques nécessaires. Vous pouvez
@@ -32,8 +32,9 @@ Ouvrez l’adresse affichée dans le terminal, normalement
 Revenez à l’accueil, ouvrez le compteur et cliquez sur **Incrémenter** :
 le compteur passe de 0 à 1.
 
-Le serveur écoute uniquement sur votre machine. Si le port est occupé,
-essayez `PORT=9000 valareborn run`.
+Le serveur écoute uniquement sur votre machine. Sur Linux, `valareborn run`
+nettoie les anciens serveurs de développement orphelins du même projet.
+Si un autre service occupe le port, essayez `PORT=9000 valareborn run`.
 
 ### Modifier l’accueil sans arrêter `run`
 
@@ -67,9 +68,9 @@ ou un attribut entre guillemets. Pour ajouter une page routée, déclarez
 `@prerender`. Ajoutez le fichier à la liste `pages` de `meson.build` et
 appelez `NomDePage.register (app)` dans `main.vala`.
 
-Les pages `.vr` compilent des composants serveurs. Les modes WebAssembly
-et Auto demandent encore un module WebAssembly compatible, enregistré
-séparément.
+Pour passer le compteur au mode WebAssembly, suivez
+[l’exemple du premier composant](/docs/premier-composant/#executer-le-compteur-dans-le-navigateur).
+Le build génère le module automatiquement pour les pages compatibles.
 
 ### Continuer avec un projet créé avec rc.2
 
