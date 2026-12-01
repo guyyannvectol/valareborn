@@ -2,13 +2,13 @@
 
 ### Installer ValaReborn sur Debian 13 (amd64)
 
-[Télécharger ValaReborn 0.1.0-rc.6 pour Debian 13 amd64 (.deb)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.6/valareborn_0.1.0-rc.6_amd64.deb).
+[Télécharger ValaReborn 0.1.0-rc.7 pour Debian 13 amd64 (.deb)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.7/valareborn_0.1.0-rc.7_amd64.deb).
 
 Dans le dossier qui contient le paquet téléchargé :
 
 ```sh
 sudo apt update
-sudo apt install ./valareborn_0.1.0-rc.6_amd64.deb
+sudo apt install ./valareborn_0.1.0-rc.7_amd64.deb
 ```
 
 APT installe les outils Vala et les bibliothèques nécessaires. Vous pouvez
@@ -35,6 +35,11 @@ le compteur passe de 0 à 1.
 Le serveur écoute uniquement sur votre machine. Sur Linux, `valareborn run`
 nettoie les anciens serveurs de développement orphelins du même projet.
 Si un autre service occupe le port, essayez `PORT=9000 valareborn run`.
+
+Pour éditer `pages/counter.vr` dans VSCodium, installez
+[l’extension ValaReborn Pages](/docs/editeurs/#pages-valareborn-vr) et ouvrez
+le dossier du projet. Dans la page, essayez `Ctrl+Espace` après
+`@rendermode Inte` pour voir les suggestions de mode de rendu.
 
 ### Modifier l’accueil sans arrêter `run`
 
