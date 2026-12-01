@@ -1,7 +1,8 @@
 """Build the generated starter as an external Meson consumer and exercise it over HTTP."""
 
+from base64 import b64decode
 from contextlib import closing
-from http.client import HTTPConnection
+from http.client import HTTPConnection, RemoteDisconnected
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,31 @@ import time
 from urllib.parse import urlencode
 
 
+FACTORY_PAGE = """\
+@component FactoryPage
+@page "/fabrique/{number}/"
+@factory
+@title "Fabrique"
+@rendermode InteractiveServer
+@prerender true
+
+<output>{{ count.to_string () }}</output>
+<button @onclick="incrementer">Incrémenter</button>
+
+@code {
+    private int count;
+
+    public FactoryPage (int number, VisitCounter visits) {
+        count = number + visits.next ();
+    }
+
+    private void incrementer () {
+        count++;
+    }
+}
+"""
+
+
 def request(port, method, path, expected=200, data=None):
     headers = {} if data is None else {"Content-Type": "application/x-www-form-urlencoded"}
     with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as client:
@@ -26,7 +52,7 @@ def request(port, method, path, expected=200, data=None):
 
 
 def check_http(app, env=os.environ, *, cli=None, port=None, title="Bienvenue dans ValaReborn",
-               reload=False, counter=True, node=None):
+               reload=False, counter=True, node=None, factory=False):
     if port is None:
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -88,6 +114,8 @@ def check_http(app, env=os.environ, *, cli=None, port=None, title="Bienvenue dan
                                 encoding="utf-8")
                 wait_for(lambda: "Champ obligatoire : Votre nom" in request(port, "POST", "/formulaire/", 422, "nom="))
                 assert server.poll() is None
+                if factory:
+                    check_factory(app, port, log, node)
                 if node:
                     check_wasm(page, port, log, node)
         except Exception:
@@ -114,11 +142,77 @@ def wait_for(predicate):
         try:
             if predicate():
                 return
-        except ConnectionRefusedError:
+        except (ConnectionRefusedError, ConnectionResetError, RemoteDisconnected):
+            # A request already in flight can be interrupted when run restarts the server.
             pass
         if time.monotonic() >= deadline:
             raise AssertionError("Le changement n’a pas été pris en compte")
         time.sleep(0.1)
+
+
+def add_factory_page(app):
+    meson = app / "meson.build"
+    meson.write_text(meson.read_text(encoding="utf-8").replace("'counter', 'form'", "'counter', 'form', 'factory'"),
+                     encoding="utf-8")
+    (app / "pages" / "factory.vr").write_text(FACTORY_PAGE, encoding="utf-8")
+    main = app / "main.vala"
+    source = main.read_text(encoding="utf-8").replace("        CounterPage.register (app);\n", """\
+        CounterPage.register (app);
+        var visits = new VisitCounter ();
+        FactoryPage.register (app, request => {
+            int number;
+            if (!int.try_parse (request.param ("number") ?? "", out number))
+                return null;
+            return new FactoryPage (number, visits);
+        });
+""")
+    main.write_text(source + """
+class VisitCounter : GLib.Object {
+    private int visits;
+
+    public int next () {
+        return ++visits;
+    }
+}
+""", encoding="utf-8")
+
+
+def check_factory(app, port, log, node):
+    path = "/fabrique/41/"
+    first = request(port, "GET", path)
+    assert "<title>Fabrique</title>" in first and "<output>42</output>" in first
+    assert 'data-vr-mode="server"' in first and re.search(r'data-vr-ticket="[^"]+"', first)
+    request(port, "GET", "/fabrique/introuvable/", 404)
+    request(port, "POST", path, 405)
+    assert "<output>43</output>" in request(port, "GET", path)
+    assert request(port, "HEAD", path) == ""
+
+    page = app / "pages" / "factory.vr"
+    page.write_text(FACTORY_PAGE.replace("@factory", "@factory true"), encoding="utf-8")
+    wait_for(lambda: "pages/factory.vr:3" in log_text(log))
+    assert "<output>45</output>" in request(port, "GET", path)
+
+    source = FACTORY_PAGE.replace('"Fabrique"', '"Fabrique rechargée"').replace("@prerender true", "@prerender false")
+    if node:
+        source = source.replace("InteractiveServer", "InteractiveAuto")
+    page.write_text(source, encoding="utf-8")
+    wait_for(lambda: "<title>Fabrique rechargée</title>" in request(port, "GET", path))
+    updated = request(port, "GET", path)
+    assert "<output>" not in updated
+    if node:
+        assert 'data-vr-mode="auto"' in updated
+        module = re.search(r'data-vr-module="([^"]+)"', updated)[1]
+        with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as client:
+            client.request("GET", module)
+            response = client.getresponse()
+            assert response.status == 200 and response.getheader("Content-Type") == "application/wasm"
+            assert response.read().startswith(b"\x00asm")
+        other = request(port, "GET", "/fabrique/50/")
+        first_state = b64decode(re.search(r'data-vr-initial-text="([^"]+)"', updated)[1])
+        other_state = b64decode(re.search(r'data-vr-initial-text="([^"]+)"', other)[1])
+        assert int(other_state) - int(first_state) == 10
+    else:
+        assert 'data-vr-mode="server"' in updated
 
 
 def check_wasm(page, port, log, node):
@@ -246,10 +340,11 @@ def run(source, meson, directory, node=None):
         shutil.copyfile(source / name, framework / name)
     shutil.copytree(source / "src", framework / "src")
 
+    add_factory_page(app)
     subprocess.run([meson, "setup", "build", "--wrap-mode=nodownload",
-                    "-Dvalareborn:wasi_sysroot=/nonexistent"], cwd=app, check=True)
+                     "-Dvalareborn:wasi_sysroot=/nonexistent"], cwd=app, check=True)
     subprocess.run([meson, "compile", "-C", "build"], cwd=app, check=True)
-    check_http(app, cli=source / "tools" / "valareborn", reload=True, node=node)
+    check_http(app, cli=source / "tools" / "valareborn", reload=True, node=node, factory=True)
     if sys.platform.startswith("linux"):
         check_recreated_project(app, source / "tools" / "valareborn")
 

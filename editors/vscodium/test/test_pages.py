@@ -34,6 +34,7 @@ class PageTests(unittest.TestCase):
             ("@prerender peut-être", "peut-être", "true ou false"),
             ("@inconnue oui", "@inconnue oui", "inconnue ou dupliquée"),
             ('@title "Double"', '@title "Double"', "inconnue ou dupliquée"),
+            ("@factory true", "@factory true", "inconnue ou dupliquée"),
         ):
             with self.subTest(directive=directive):
                 self.assert_diagnostic(prefix + directive + "\n", needle, message)
@@ -41,6 +42,7 @@ class PageTests(unittest.TestCase):
                                '"sans barre"', 'utilisez @page')
         self.assert_diagnostic('@component Exemple\n@title "Sans route"\n',
                                '"Sans route"', "configurent une route")
+        self.assert_diagnostic("@component Exemple\n@factory\n", "@factory", "avec une route @page")
         self.assert_diagnostic("@component invalide\n", "invalide", "nom de classe Vala")
 
     def test_interpolation_and_code_delimiters(self):

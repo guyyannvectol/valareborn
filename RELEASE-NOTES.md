@@ -1,31 +1,28 @@
-# ValaReborn 0.1.0-rc.7
+# ValaReborn 0.1.0-rc.8
 
-Le guide « Premier projet » suit le parcours Debian sans clone : création
-d’une application, formulaire, compteur, édition des pages `.vr` dans
-VSCodium et rechargement automatique.
+Les pages déclaratives `.vr` acceptent `@factory` avec `@page`. Le chemin,
+le titre, le mode de rendu et le prérendu restent dans le fichier `.vr` ;
+`NomDePage.register (app, factory)` reçoit une fabrique typée qui peut lire
+le `HttpRequest`, transmettre des dépendances au constructeur et retourner
+`null` pour répondre `404`. `NomDePage.register (app)` reste utilisable
+pour les pages sans `@factory` qui ont un constructeur sans argument.
 
-La documentation précise les relations prises en charge par l’ORM sur
-SQLite et PostgreSQL, et décrit l’intégration vérifiée par le pilote :
-initialisation des comptes, travail SQL hors de la boucle serveur,
-origine publique derrière Nginx et fabrique `add_page_route` pour une
-page `.vr` dont le constructeur prend une dépendance.
+Avec la génération WebAssembly automatique, le constructeur s’exécute
+côté serveur et peut initialiser l’état entier repris par le navigateur.
+Les services injectés restent sur le serveur.
 
-Le framework et le code propre de ValaReborn Pages sont sous licence MIT.
-Le VSIX conserve les notices des dépendances embarquées.
+Le guide de routage montre comment fournir un service à un composant
+`InteractiveServer`.
 
-L’admin réutilise par défaut quatre workers et leurs connexions SQL au
-lieu de créer un thread et une connexion par travail. La file FIFO
-accepte jusqu’à 64 travaux en attente et renvoie `503` lorsqu’elle est
-pleine. Les requêtes d’un superutilisateur évitent une lecture de
-permissions redondante. Cette révision ne garantit pas de débit ni
-de latence pour l’admin.
+ValaReborn Pages 0.1.7 reconnaît `@factory` pour la coloration, la
+complétion et les diagnostics.
+
+Fichiers de la préversion GitHub :
 
 | Fichier | Usage |
 | --- | --- |
-| `valareborn_0.1.0-rc.7_amd64.deb` | Installation sur Debian 13 amd64 (version APT `0.1.0~rc.7`) |
-| `valareborn-0.1.0-rc.7.tar.gz` | Compilation depuis les sources |
-| `valareborn-pages-0.1.6.vsix` | Extension ValaReborn Pages pour VSCodium |
+| `valareborn_0.1.0-rc.8_amd64.deb` | Installation sur Debian 13 amd64 (version APT `0.1.0~rc.8`) |
+| `valareborn-0.1.0-rc.8.tar.gz` | Compilation depuis les sources |
+| `valareborn-pages-0.1.7.vsix` | Extension ValaReborn Pages pour VSCodium |
 
 Chaque fichier est accompagné de sa somme SHA-256 (`.sha256`).
-Le VSIX `0.1.6` de cette préversion GitHub est le téléchargement de référence
-pour la rc.7 ; il n’est pas distribué séparément sur le site.

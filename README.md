@@ -7,12 +7,13 @@ framework embarque le pont JavaScript pour le DOM, WebAssembly et les WebSockets
 
 ## Premier projet sur Debian 13
 
-Téléchargez le [paquet ValaReborn 0.1.0-rc.6 pour Debian 13 amd64](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.6/valareborn_0.1.0-rc.6_amd64.deb),
-puis installez-le dans votre dossier de téléchargement :
+Dans les [préversions GitHub](https://github.com/guyyannvectol/valareborn/releases),
+téléchargez le paquet `.deb` pour Debian 13 amd64. Dans un dossier qui ne
+contient que ce paquet ValaReborn, installez-le ainsi :
 
 ```sh
 sudo apt update
-sudo apt install ./valareborn_0.1.0-rc.6_amd64.deb
+sudo apt install ./valareborn_*_amd64.deb
 ```
 
 Dans votre dossier de travail :
@@ -31,7 +32,7 @@ Si le port est occupé, utilisez `PORT=9000 valareborn run`.
 
 ### Pages `.vr` et rechargement automatique
 
-Avec le paquet `0.1.0-rc.6`, `valareborn new` place les pages dans `pages/`.
+Avec ce paquet, `valareborn new` place les pages dans `pages/`.
 Par exemple, `pages/counter.vr` associe des directives
 `@page`, `@title` et `@rendermode`, du HTML et un bloc `@code` en Vala.
 Le bouton `@onclick="incrementer"` appelle directement la méthode Vala
@@ -60,8 +61,10 @@ avec `--no-reload`, est refusée avant Meson si le build est déjà utilisé.
 Les projets générés par l’ancien modèle continuent à démarrer sans cette
 surveillance et leurs sources ne sont jamais réécrites par la CLI.
 
-Voir le [guide du premier projet](site/content/application.md) ou, si vous
-n’avez pas de paquet local, [les instructions pour le construire](#construire-le-paquet-debian)
+Voir le [guide du premier projet](site/content/application.md) et
+[l’exemple de page avec une dépendance](#fournir-une-dépendance-à-une-page-vr).
+Si vous n’avez pas de paquet local, consultez
+[les instructions pour le construire](#construire-le-paquet-debian)
 et [les parcours depuis les sources](#installer-depuis-larchive-source).
 
 ## Construire le paquet Debian
@@ -332,6 +335,83 @@ route.use (request => {
 Dans [`examples/demo.vala`](examples/demo.vala), les deux routes de projets
 partagent un jeu de données public (`atlas`, `boreal`), indépendant de
 l’administration, et ajoutent l’en-tête `X-Request-ID`.
+
+## Fournir une dépendance à une page `.vr`
+
+Cet exemple utilise `@factory`, introduite dans la rc.8. Pour l’essayer
+depuis cette révision, [construisez le paquet Debian](#construire-le-paquet-debian)
+ou [créez le projet depuis un checkout](#créer-une-application-serveur-depuis-un-checkout).
+Dans un projet créé avec `valareborn new`, ajoutez `pages/board.vr` :
+
+```html
+@component BoardPage
+@page "/tableau/"
+@factory
+@title "Suivi des projets"
+@rendermode InteractiveServer
+@prerender true
+
+<h1>{{ store.titre () }}</h1>
+<button type="button" @onclick="incrementer">Compter</button>
+<output>{{ clics.to_string () }}</output>
+
+@code {
+    private ProjectStore store;
+    private int clics;
+
+    public BoardPage (ProjectStore store) {
+        this.store = store;
+    }
+
+    private void incrementer () {
+        clics++;
+    }
+}
+```
+
+Ajoutez `'board'` à la liste `pages` de `meson.build`. Dans `main.vala`,
+déclarez le service en dehors de `main` :
+
+```vala
+class ProjectStore : GLib.Object {
+    public string titre () {
+        return "Suivi des projets";
+    }
+}
+```
+
+Dans le bloc de démarrage, après la création d’`app` et avant `app.listen`,
+créez le service et enregistrez la fabrique :
+
+```vala
+var store = new ProjectStore ();
+BoardPage.register (app, request => new BoardPage (store));
+```
+
+Lancez `valareborn run`, ouvrez <http://127.0.0.1:8080/tableau/>,
+puis cliquez sur « Compter ». Avec `@factory`, `register` exige une fabrique
+typée qui reçoit le `HttpRequest` et renvoie une `BoardPage` ou `null`
+pour une réponse `404`. Créez une page neuve à chaque appel : la fabrique
+est appelée pour chaque `GET` ou `HEAD` qui atteint la route. Le service
+capturé peut être partagé, tandis que le compteur appartient à la page du
+visiteur. Le chemin, le titre, le mode et le prérendu restent dans le fichier
+`.vr`. `@factory` ne prend pas de valeur et requiert `@page`. Avec `@page`
+seule, l’appel `NomDePage.register (app)` utilise le constructeur sans
+argument. Ces routes ne participent pas à l’export statique. Le
+[guide de routage](site/content/routage.md#enregistrement-manuel)
+décrit aussi le parcours `add_page_route` pour la rc.7.
+
+La fabrique et le constructeur Vala s’exécutent sur le serveur. En
+`InteractiveServer`, les gestionnaires d’événements y utilisent aussi le
+service injecté. En `InteractiveWebAssembly` ou lorsque `InteractiveAuto`
+choisit le navigateur, le module WebAssembly a son propre code et son
+propre état : il ne reçoit ni la requête HTTP, ni les objets Vala du serveur
+(services, connexions SQL, etc.). Seules les données prévues par le contrat
+d’état du module ou exposées explicitement par l’application peuvent être
+utilisées côté navigateur. Avec la génération automatique, le constructeur
+natif peut initialiser le champ entier qui sera transmis comme état initial.
+Son corps reste côté serveur, et le rendu et les événements WebAssembly
+doivent se limiter au sous-ensemble de Vala pris en charge.
 
 ## Valider un formulaire HTML côté serveur
 

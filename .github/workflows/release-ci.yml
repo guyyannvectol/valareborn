@@ -110,6 +110,8 @@ jobs:
               cd "$(mktemp -d)"
               valareborn new mon-app
               cd mon-app
+              PYTHONPATH=/validation/tests python3 -c \
+                "from pathlib import Path; from standalone_app import add_factory_page; add_factory_page(Path.cwd())"
               NODE_PATH=/tmp/browser/node_modules node /validation/tests/installed-starter.cjs
 
               cd "$(mktemp -d)"
