@@ -130,4 +130,8 @@ if get_option('tests').disable_auto_if(meson.is_subproject()).allowed()
     endif
   endif
   test('standalone-app', python, args: standalone_args, env: standalone_env, timeout: 120)
+  test('dev-sessions', python,
+    args: [files('tests/dev_sessions.py'), meson.current_source_dir()],
+    env: test_env, timeout: 60,
+  )
 endif
