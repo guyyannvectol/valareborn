@@ -4,7 +4,7 @@ Le compilateur et les tests s’exécutent dans le terminal : aucun IDE n’est 
 
 | Éditeur | Pour quel usage |
 | --- | --- |
-| [Visual Studio Code ou VSCodium](#visual-studio-code-et-vscodium) | Interface graphique et extension Vala ; VS Code propose aussi WSL ou Remote SSH. |
+| [Visual Studio Code ou VSCodium](#visual-studio-code-et-vscodium) | Extensions pour les pages `.vr` et les fichiers Vala ; VS Code propose aussi WSL ou Remote SSH. |
 | [GNOME Builder](#gnome-builder) | IDE Linux orienté GNOME qui détecte les projets Meson. |
 | [Kate](#kate) | Éditeur graphique avec client LSP ; utile notamment sur KDE. |
 | [Neovim](#neovim) | Interface terminal, y compris à travers SSH. |
@@ -22,6 +22,53 @@ Installez d’abord [le compilateur et Meson](/docs/installation/). VLS doit tou
 Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --version` aboutissent dans l’environnement de l’éditeur. Ouvrez le **dossier qui contient le `meson.build` principal**, plutôt qu’un `.vala` seul ou le sous-dossier `src/`. Configurez et compilez le projet une première fois : cela crée les fichiers d’introspection Meson et les `.vapi` générés.
 
 ## Visual Studio Code et VSCodium
+
+### Pages ValaReborn (`.vr`)
+
+Téléchargez [ValaReborn Pages 0.1.0 (`.vsix`)](/downloads/valareborn-pages-0.1.0.vsix).
+Dans VSCodium, ouvrez la vue **Extensions** → **…** → **Installer à partir
+de VSIX…**, puis sélectionnez le fichier téléchargé. Vous pouvez aussi
+l’installer depuis un terminal :
+
+```sh
+codium --install-extension /chemin/vers/valareborn-pages-0.1.0.vsix
+valareborn new mon-app
+codium mon-app
+```
+
+Ouvrez `pages/counter.vr`. L’extension **ValaReborn Pages** colore les
+directives, le HTML et le Vala. Elle propose les directives dans l’en-tête
+et le HTML dans le balisage. Par exemple, utilisez
+`Ctrl+Espace` après `@rendermode ` ou après `<sec`. Les diagnostics du
+compilateur de pages apparaissent dans le fichier et dans **Problèmes** au fil
+de la saisie. Le `.vsix` embarque ce compilateur et requiert Python 3 ; ni le
+Marketplace Microsoft, ni un clone du framework, ni `valareborn run` ne
+sont nécessaires.
+
+Avec le `.deb` ValaReborn installé, `valac` vérifie également `@code` et les
+expressions `{{ … }}`. Pour y activer la complétion, installez aussi
+`vala-language-server` (voir ci-dessus). L’extension le cherche dans le `PATH`
+ou utilise le chemin défini par le réglage utilisateur
+`valaReborn.valaLanguageServerPath`. Aucun build Meson préalable n’est requis :
+le serveur travaille sur le Vala généré pour la page et utilise les bindings
+ValaReborn du paquet installé. La projection nécessite une page `.vr`
+structurellement valide (par exemple, une interpolation non vide et fermée).
+Les diagnostics Vala proviennent directement de `valac`, sur l’instantané
+du tampon en cours d’édition, même en l’absence du serveur de langage.
+Les symboles de `main.vala`, des autres pages et des dépendances ajoutées
+au projet ne sont pas inclus dans cette analyse. Les messages qui portent
+uniquement sur le code généré ne figurent pas dans **Problèmes**.
+
+Pour fabriquer le `.vsix` depuis les sources, avec Node.js 22+ et Python 3 :
+
+```sh
+cd editors/vscodium
+npm ci
+mkdir -p ../../dist
+npm run package -- --out ../../dist/valareborn-pages-0.1.0.vsix
+```
+
+### Fichiers Vala (`.vala`)
 
 1. Installez [VS Code](https://code.visualstudio.com/download) ou [VSCodium](https://vscodium.com/#install).
 2. Dans les extensions, recherchez **Vala** (`prince781.vala`). L’extension est publiée sur le [Marketplace de VS Code](https://marketplace.visualstudio.com/items?itemName=prince781.vala) et sur [Open VSX](https://open-vsx.org/extension/prince781/vala) pour VSCodium.

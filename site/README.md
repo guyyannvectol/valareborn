@@ -34,6 +34,11 @@ Le build de publication lance les tests Meson, régénère les signatures de l�
 
 Relire les guides et les exemples Markdown lors d’un changement de comportement : la vérification automatique ne détermine pas si une explication écrite reste exacte.
 
+Le build copie `downloads/` dans l’export. Pour mettre à jour le téléchargement
+de l’extension VSCodium, construisez et testez le VSIX comme décrit dans
+`editors/vscodium/`, puis ajoutez le fichier versionné à `site/downloads/`
+et mettez à jour le lien dans le guide des éditeurs.
+
 ## Installer le virtual host et HTTPS
 
 Sur le VPS actuel, le virtual host et le certificat sont déjà installés. Pour recréer l’hébergement, faites d’abord pointer le `A` de `@` vers `78.46.175.233` et le `CNAME` de `www` vers `valareborn.com.` dans la zone Amen du `.com`, sans modifier les autres entrées.

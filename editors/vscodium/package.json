@@ -1,0 +1,54 @@
+{
+  "name": "valareborn-pages",
+  "displayName": "ValaReborn Pages",
+  "description": "Completions and diagnostics for ValaReborn .vr pages.",
+  "publisher": "valareborn",
+  "version": "0.1.0",
+  "repository": "https://github.com/guyyannvectol/valareborn.git",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages"],
+  "main": "./dist/extension.cjs",
+  "files": ["dist", "syntaxes", "THIRD_PARTY_NOTICES.md"],
+  "scripts": {
+    "build": "node build.cjs",
+    "test": "python3 -B test/test_pages.py",
+    "test:codium": "node test/run-codium.cjs",
+    "vscode:prepublish": "npm run build",
+    "package": "vsce package --no-dependencies"
+  },
+  "contributes": {
+    "languages": [
+      { "id": "valareborn", "aliases": ["ValaReborn"], "extensions": [".vr"] }
+    ],
+    "grammars": [
+      {
+        "language": "valareborn",
+        "scopeName": "source.valareborn",
+        "path": "./syntaxes/valareborn.tmLanguage.json",
+        "embeddedLanguages": { "text.html.basic": "html" },
+        "tokenTypes": { "meta.interpolation.valareborn": "other" }
+      }
+    ],
+    "configuration": {
+      "title": "ValaReborn Pages",
+      "properties": {
+        "valaReborn.valaLanguageServerPath": {
+          "type": "string",
+          "default": "vala-language-server",
+          "scope": "machine",
+          "description": "Executable for optional Vala completion in .vr pages."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-html-languageservice": "5.6.2",
+    "vscode-jsonrpc": "8.2.1",
+    "vscode-languageserver-textdocument": "1.0.12"
+  },
+  "devDependencies": {
+    "@vscode/test-electron": "2.5.2",
+    "@vscode/vsce": "3.6.1",
+    "esbuild": "0.25.12"
+  }
+}

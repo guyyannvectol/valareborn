@@ -25,6 +25,7 @@ fi
 node prepare.mjs "$stage/data" .build/meson/valareborn.vapi
 version=$(meson introspect .build/meson --projectinfo | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')
 .build/meson/site/valareborn-site "$stage/data" "$stage/dist" "$version"
+cp -R downloads "$stage/dist/downloads"
 python3 check.py "$stage/dist"
 
 if [[ -d dist ]]; then
