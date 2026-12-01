@@ -39,6 +39,18 @@ Un paramètre occupe un segment entier et accepte les lettres ASCII, les chiffre
 
 `add_page_route` applique la même mécanique à une fabrique de composants. Elle accepte `GET` et `HEAD`, peut lire les paramètres dans `HttpRequest` et peut retourner `null` pour une réponse `404`. Utilisez `add_page` pour les pages destinées à l’export statique.
 
+Pour une page `.vr` serveur qui prend un magasin ou un service en argument,
+définissez son constructeur dans `@code`, gardez le fichier dans la liste
+`pages` de Meson et omettez `@page` : le `register` généré instancie le
+composant sans argument. Indiquez le chemin, le titre et le mode de rendu
+dans votre fabrique, comme dans cet exemple où `BoardPage` reçoit `store` :
+
+```vala
+app.add_page_route ("/", "Suivi des projets",
+    request => new ValaReborn.Mount (new BoardPage (store)),
+    ValaReborn.RenderMode.INTERACTIVE_SERVER);
+```
+
 ## Assets
 
 Enregistrez un fichier avec `add_asset ("/assets/site.css", "text/css; charset=utf-8", bytes)`. Les chemins commencent par `/` et désignent un fichier : pas de `//` ni de `/` final. Utilisez le type MIME du fichier. Le runtime et la feuille de style par défaut sont fournis sous `/_vr/`. `add_asset` sur `/_vr/style.css` remplace cette feuille.

@@ -4,10 +4,30 @@ Si l’application ne contient que des routes exportables (SSR et WebAssembly), 
 
 Si vous utilisez le rendu serveur interactif, Auto, une API, une base, des Channels ou l’administration, déployez le binaire et son environnement d’exécution. Gardez la base sur un volume persistant.
 
+## Compiler et lancer sa propre application
+
+Avec le paquet Debian installé, placez-vous dans le projet créé avec
+[`valareborn new`](/docs/application/) et compilez-le :
+
+```sh
+meson setup build-release --buildtype=release --wrap-mode=nodownload
+meson compile -C build-release
+PORT=8080 ./build-release/vr-app
+```
+
+Le binaire démarre sans le superviseur de développement. Pour utiliser
+PostgreSQL, ouvrez la base avec `Database.postgres (dsn)` dans votre
+application et utilisez la même configuration pour les migrations,
+l’administration et le serveur. Dans une application derrière Nginx,
+transmettez l’origine publique exacte à `Application.listen` via
+`public_origin`, son troisième argument. Quand Nginx tourne sur le même hôte,
+gardez le deuxième argument (`public_bind`) à `false` pour n’écouter que sur
+la boucle locale.
+
 ## Lancer la démonstration avec Docker Compose
 
 Ce parcours déploie la démo fournie par ValaReborn. Pour installer la CLI et
-créer votre propre application, suivez le [parcours archive](/docs/installation/#installer-depuis-l-archive-source).
+créer votre propre application, suivez le [guide du premier projet](/docs/application/).
 Depuis le dossier source contenant `compose.yaml` et `Dockerfile`, créez un fichier `.env` privé contenant une valeur forte pour `POSTGRES_PASSWORD`, puis :
 
 ```sh

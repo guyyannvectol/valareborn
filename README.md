@@ -7,11 +7,12 @@ framework embarque le pont JavaScript pour le DOM, WebAssembly et les WebSockets
 
 ## Premier projet sur Debian 13
 
-Si vous disposez d’un paquet `.deb` ValaReborn, installez-le en remplaçant
-`<paquet>.deb` par le nom du fichier :
+Téléchargez le [paquet ValaReborn 0.1.0-rc.6 pour Debian 13 amd64](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.6/valareborn_0.1.0-rc.6_amd64.deb),
+puis installez-le dans votre dossier de téléchargement :
 
 ```sh
-sudo apt install ./<paquet>.deb
+sudo apt update
+sudo apt install ./valareborn_0.1.0-rc.6_amd64.deb
 ```
 
 Dans votre dossier de travail :
@@ -26,15 +27,12 @@ Ouvrez l’adresse affichée (par défaut <http://127.0.0.1:8080/>), puis essaye
 le formulaire. L’application utilise la bibliothèque installée et ne requiert
 ni Clang, ni `wasm-ld`, ni sysroot WASI.
 
-Pour modifier l’accueil, arrêtez le serveur avec `Ctrl+C`, éditez
-`Home.render()` dans `mon-app/main.vala`, puis relancez `valareborn run`
-si vous utilisez le paquet `0.1.0-rc.2`. Si le port est occupé :
-`PORT=9000 valareborn run`.
+Si le port est occupé, utilisez `PORT=9000 valareborn run`.
 
-### Pages `.vr` et rechargement dans la version de développement
+### Pages `.vr` et rechargement automatique
 
-Avec une CLI construite depuis cette révision, `valareborn new` place les
-pages dans `pages/`. Par exemple, `pages/counter.vr` associe des directives
+Avec le paquet `0.1.0-rc.6`, `valareborn new` place les pages dans `pages/`.
+Par exemple, `pages/counter.vr` associe des directives
 `@page`, `@title` et `@rendermode`, du HTML et un bloc `@code` en Vala.
 Le bouton `@onclick="incrementer"` appelle directement la méthode Vala
 `incrementer ()` du composant.
@@ -855,7 +853,10 @@ les cookies portent l’attribut `Secure`. Utiliser HTTPS hors du poste local.
 ## Périmètre de cette version
 
 Le moteur serveur garde les circuits en mémoire ; Redis diffuse les messages
-des groupes, pas l’état de rendu des circuits. Les jointures, les relations
-plusieurs-à-plusieurs et les évolutions de schéma avancées passent encore par
-SQL. Les accès SQL et la vérification des mots de passe sont synchrones.
-Les requêtes relationnelles avancées restent à étendre.
+des groupes, pas l’état de rendu des circuits. Sur SQLite et PostgreSQL,
+`Model.list_related` permet les jointures par clé étrangère directe et
+`ManyToMany` gère les relations plusieurs-à-plusieurs. Les jointures à
+plusieurs niveaux et les évolutions de schéma avancées passent par SQL.
+Les accès SQL et la vérification des mots de passe sont synchrones ; utilisez
+`Application.run_database` pour exécuter un travail de base de données hors
+de la boucle serveur.

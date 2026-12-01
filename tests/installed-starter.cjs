@@ -4,7 +4,7 @@ const { readFile, writeFile } = require("node:fs/promises");
 const { setTimeout: delay } = require("node:timers/promises");
 const { chromium } = require("playwright-core");
 
-const port = "8080";
+const port = process.env.PORT || "8080";
 const url = `http://127.0.0.1:${port}/`;
 const file = "pages/home.vr";
 const originalTitle = "Bienvenue dans ValaReborn";
