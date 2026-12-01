@@ -17,7 +17,7 @@
       "begin": "\\A(?=@(?!code\\b))",
       "end": "^(?!@(?!code\\b))",
       "patterns": [
-        { "match": "^@(?:component|page|title|rendermode|prerender)\\b", "name": "keyword.control.directive.valareborn" },
+        { "match": "^@(?:component|page|title|rendermode|prerender|factory)\\b", "name": "keyword.control.directive.valareborn" },
         { "match": "\\b(?:true|false)\\b", "name": "constant.language.boolean.valareborn" },
         { "match": "\\b(?:Static|InteractiveServer|InteractiveWebAssembly|InteractiveAuto)\\b", "name": "constant.language.rendermode.valareborn" },
         { "include": "#string" }

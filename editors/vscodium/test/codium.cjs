@@ -93,6 +93,12 @@ async function run() {
     await suggest(at('@ti', true), '@title');
     await suggest(at('@prerender ', true), 'true');
     await suggest(at('@prerender ', true), 'false');
+    await setSource(original.replace('@title "Compteur"', '@title'));
+    await suggest(at('@title', true), '@title');
+    await setSource(original.replace('@title "Compteur"', '@fa'));
+    await apply(await suggest(at('@fa', true), '@factory'));
+    assert.equal(document.getText(), original.replace('@title "Compteur"', '@factory'));
+    await diagnostics();
     await setSource(original.replace('InteractiveServer', 'InteractiveAut'));
     await apply(await suggest(at('@rendermode Inter', true), 'InteractiveAuto'));
     assert(document.getText().includes('@rendermode InteractiveAuto\n'));

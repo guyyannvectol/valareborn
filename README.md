@@ -60,8 +60,10 @@ avec `--no-reload`, est refusée avant Meson si le build est déjà utilisé.
 Les projets générés par l’ancien modèle continuent à démarrer sans cette
 surveillance et leurs sources ne sont jamais réécrites par la CLI.
 
-Voir le [guide du premier projet](site/content/application.md) ou, si vous
-n’avez pas de paquet local, [les instructions pour le construire](#construire-le-paquet-debian)
+Voir le [guide du premier projet](site/content/application.md) et
+[l’exemple de page avec une dépendance](#fournir-une-dépendance-à-une-page-vr).
+Si vous n’avez pas de paquet local, consultez
+[les instructions pour le construire](#construire-le-paquet-debian)
 et [les parcours depuis les sources](#installer-depuis-larchive-source).
 
 ## Construire le paquet Debian
@@ -332,6 +334,80 @@ route.use (request => {
 Dans [`examples/demo.vala`](examples/demo.vala), les deux routes de projets
 partagent un jeu de données public (`atlas`, `boreal`), indépendant de
 l’administration, et ajoutent l’en-tête `X-Request-ID`.
+
+## Fournir une dépendance à une page `.vr`
+
+Dans un projet créé avec `valareborn new`, ajoutez `pages/bonjour.vr` :
+
+```html
+@component BonjourPage
+@page "/bonjour/{nom}/"
+@factory
+@title "Salutations"
+@rendermode InteractiveServer
+@prerender true
+
+<h1>{{ service.saluer (nom) }}</h1>
+<button type="button" @onclick="incrementer">Compter</button>
+<output>{{ clics.to_string () }}</output>
+
+@code {
+    private Salutations service;
+    private string nom;
+    private int clics;
+
+    public BonjourPage (Salutations service, string nom) {
+        this.service = service;
+        this.nom = nom;
+    }
+
+    private void incrementer () {
+        clics++;
+    }
+}
+```
+
+Ajoutez `'bonjour'` à la liste `pages` de `meson.build`. Dans `main.vala`,
+déclarez le service en dehors de `main` :
+
+```vala
+class Salutations : GLib.Object {
+    public string saluer (string nom) {
+        return "Bonjour, %s !".printf (nom);
+    }
+}
+```
+
+Dans le bloc de démarrage, après la création d’`app` et avant `app.listen`,
+créez le service et enregistrez la fabrique :
+
+```vala
+var salutations = new Salutations ();
+BonjourPage.register (app, request =>
+    new BonjourPage (salutations, request.param ("nom") ?? ""));
+```
+
+Lancez `valareborn run`, ouvrez <http://127.0.0.1:8080/bonjour/Camille/>,
+puis cliquez sur « Compter ». Avec `@factory`, `register` exige une fabrique
+typée qui reçoit le `HttpRequest` et renvoie une `BonjourPage` ou `null`
+pour une réponse `404`. Créez une page neuve à chaque appel : la fabrique
+est appelée pour chaque `GET` ou `HEAD` qui atteint la route. Le service
+capturé peut être partagé, tandis que le compteur appartient à la page du
+visiteur. Le chemin, le titre, le mode et le prérendu restent dans le fichier
+`.vr`. Sans `@factory`, l’appel `NomDePage.register (app)` reste utilisable
+avec un constructeur sans argument.
+
+La fabrique et le constructeur Vala s’exécutent sur le serveur. En
+`InteractiveServer`, les gestionnaires d’événements y utilisent aussi le
+service injecté. En `InteractiveWebAssembly` ou lorsque `InteractiveAuto`
+choisit le navigateur, le module WebAssembly a son propre code et son
+propre état : il ne reçoit ni la requête HTTP, ni les objets Vala du serveur
+(services, connexions SQL, etc.). Seules les données prévues par le contrat
+d’état du module ou exposées explicitement par l’application peuvent être
+utilisées côté navigateur. Avec la génération automatique, le constructeur
+natif peut initialiser le champ entier qui sera transmis comme état initial.
+Son corps reste côté serveur, et le rendu et les événements WebAssembly
+doivent se limiter au sous-ensemble de Vala pris en charge.
 
 ## Valider un formulaire HTML côté serveur
 
