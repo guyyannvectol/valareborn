@@ -7,11 +7,13 @@ framework embarque le pont JavaScript pour le DOM, WebAssembly et les WebSockets
 
 ## Premier projet sur Debian 13
 
-Si vous disposez d’un paquet `.deb` ValaReborn, installez-le en remplaçant
-`<paquet>.deb` par le nom du fichier :
+Dans les [préversions GitHub](https://github.com/guyyannvectol/valareborn/releases),
+téléchargez le paquet `.deb` pour Debian 13 amd64. Dans un dossier qui ne
+contient que ce paquet ValaReborn, installez-le ainsi :
 
 ```sh
-sudo apt install ./<paquet>.deb
+sudo apt update
+sudo apt install ./valareborn_*_amd64.deb
 ```
 
 Dans votre dossier de travail :
@@ -26,15 +28,12 @@ Ouvrez l’adresse affichée (par défaut <http://127.0.0.1:8080/>), puis essaye
 le formulaire. L’application utilise la bibliothèque installée et ne requiert
 ni Clang, ni `wasm-ld`, ni sysroot WASI.
 
-Pour modifier l’accueil, arrêtez le serveur avec `Ctrl+C`, éditez
-`Home.render()` dans `mon-app/main.vala`, puis relancez `valareborn run`
-si vous utilisez le paquet `0.1.0-rc.2`. Si le port est occupé :
-`PORT=9000 valareborn run`.
+Si le port est occupé, utilisez `PORT=9000 valareborn run`.
 
-### Pages `.vr` et rechargement dans la version de développement
+### Pages `.vr` et rechargement automatique
 
-Avec une CLI construite depuis cette révision, `valareborn new` place les
-pages dans `pages/`. Par exemple, `pages/counter.vr` associe des directives
+Avec ce paquet, `valareborn new` place les pages dans `pages/`.
+Par exemple, `pages/counter.vr` associe des directives
 `@page`, `@title` et `@rendermode`, du HTML et un bloc `@code` en Vala.
 Le bouton `@onclick="incrementer"` appelle directement la méthode Vala
 `incrementer ()` du composant.
@@ -62,8 +61,10 @@ avec `--no-reload`, est refusée avant Meson si le build est déjà utilisé.
 Les projets générés par l’ancien modèle continuent à démarrer sans cette
 surveillance et leurs sources ne sont jamais réécrites par la CLI.
 
-Voir le [guide du premier projet](site/content/application.md) ou, si vous
-n’avez pas de paquet local, [les instructions pour le construire](#construire-le-paquet-debian)
+Voir le [guide du premier projet](site/content/application.md) et
+[l’exemple de page avec une dépendance](#fournir-une-dépendance-à-une-page-vr).
+Si vous n’avez pas de paquet local, consultez
+[les instructions pour le construire](#construire-le-paquet-debian)
 et [les parcours depuis les sources](#installer-depuis-larchive-source).
 
 ## Construire le paquet Debian
@@ -334,6 +335,83 @@ route.use (request => {
 Dans [`examples/demo.vala`](examples/demo.vala), les deux routes de projets
 partagent un jeu de données public (`atlas`, `boreal`), indépendant de
 l’administration, et ajoutent l’en-tête `X-Request-ID`.
+
+## Fournir une dépendance à une page `.vr`
+
+Cet exemple utilise `@factory`, introduite dans la rc.8. Pour l’essayer
+depuis cette révision, [construisez le paquet Debian](#construire-le-paquet-debian)
+ou [créez le projet depuis un checkout](#créer-une-application-serveur-depuis-un-checkout).
+Dans un projet créé avec `valareborn new`, ajoutez `pages/board.vr` :
+
+```html
+@component BoardPage
+@page "/tableau/"
+@factory
+@title "Suivi des projets"
+@rendermode InteractiveServer
+@prerender true
+
+<h1>{{ store.titre () }}</h1>
+<button type="button" @onclick="incrementer">Compter</button>
+<output>{{ clics.to_string () }}</output>
+
+@code {
+    private ProjectStore store;
+    private int clics;
+
+    public BoardPage (ProjectStore store) {
+        this.store = store;
+    }
+
+    private void incrementer () {
+        clics++;
+    }
+}
+```
+
+Ajoutez `'board'` à la liste `pages` de `meson.build`. Dans `main.vala`,
+déclarez le service en dehors de `main` :
+
+```vala
+class ProjectStore : GLib.Object {
+    public string titre () {
+        return "Suivi des projets";
+    }
+}
+```
+
+Dans le bloc de démarrage, après la création d’`app` et avant `app.listen`,
+créez le service et enregistrez la fabrique :
+
+```vala
+var store = new ProjectStore ();
+BoardPage.register (app, request => new BoardPage (store));
+```
+
+Lancez `valareborn run`, ouvrez <http://127.0.0.1:8080/tableau/>,
+puis cliquez sur « Compter ». Avec `@factory`, `register` exige une fabrique
+typée qui reçoit le `HttpRequest` et renvoie une `BoardPage` ou `null`
+pour une réponse `404`. Créez une page neuve à chaque appel : la fabrique
+est appelée pour chaque `GET` ou `HEAD` qui atteint la route. Le service
+capturé peut être partagé, tandis que le compteur appartient à la page du
+visiteur. Le chemin, le titre, le mode et le prérendu restent dans le fichier
+`.vr`. `@factory` ne prend pas de valeur et requiert `@page`. Avec `@page`
+seule, l’appel `NomDePage.register (app)` utilise le constructeur sans
+argument. Ces routes ne participent pas à l’export statique. Le
+[guide de routage](site/content/routage.md#enregistrement-manuel)
+décrit aussi le parcours `add_page_route` pour la rc.7.
+
+La fabrique et le constructeur Vala s’exécutent sur le serveur. En
+`InteractiveServer`, les gestionnaires d’événements y utilisent aussi le
+service injecté. En `InteractiveWebAssembly` ou lorsque `InteractiveAuto`
+choisit le navigateur, le module WebAssembly a son propre code et son
+propre état : il ne reçoit ni la requête HTTP, ni les objets Vala du serveur
+(services, connexions SQL, etc.). Seules les données prévues par le contrat
+d’état du module ou exposées explicitement par l’application peuvent être
+utilisées côté navigateur. Avec la génération automatique, le constructeur
+natif peut initialiser le champ entier qui sera transmis comme état initial.
+Son corps reste côté serveur, et le rendu et les événements WebAssembly
+doivent se limiter au sous-ensemble de Vala pris en charge.
 
 ## Valider un formulaire HTML côté serveur
 
@@ -647,15 +725,15 @@ de l’administration à ce préfixe : c’est la destination après connexion.
 
 La connexion admin (y compris PBKDF2) et les listes admin `GET`/`HEAD`, dont
 les tâches avec leurs projets et étiquettes, utilisent un `DatabaseExecutor`
-commun dans la démo. Chaque travail ouvre et ferme sa propre connexion sur un
-thread de travail. Les objets libsoup, cookies et réponses restent sur le
+commun dans la démo. Chaque thread du pool ouvre une connexion à la demande
+et la réutilise pour la même base. Les objets libsoup, cookies et réponses restent sur le
 contexte serveur. Les écritures des formulaires, la déconnexion admin, les
 migrations et la CLI utilisent les API synchrones.
 
 | Configuration de `serve` / `dev` | Défaut | Plage |
 | --- | --- | --- |
-| `VR_DB_WORKERS` : travaux simultanés | 2 | 1–64 |
-| `VR_DB_QUEUE` : places en attente (FIFO) | 16 | 0–4096 |
+| `VR_DB_WORKERS` : threads du pool et travaux simultanés | 4 | 1–64 |
+| `VR_DB_QUEUE` : places en attente (FIFO) | 64 | 0–4096 |
 
 Une file pleine renvoie `503 Service Unavailable` avec `Retry-After: 1`.
 Quand une fermeture est détectée, un travail encore en file est retiré et
@@ -667,21 +745,56 @@ HTTP/1 mises en pause, le serveur surveille aussi le socket : un EOF TCP
 visible (y compris une demi-fermeture d’écriture) vaut abandon. Derrière un
 proxy, la détection dépend de la fermeture de sa connexion au serveur.
 
-La file borne le nombre de travaux et de connexions de l’exécuteur, sans
-fixer de délai d’exécution. SQLite conserve son attente de verrou de trois
-secondes ; pour PostgreSQL, configurer au besoin `connect_timeout` dans le
-DSN et `statement_timeout` ou `lock_timeout` côté serveur. Utiliser un fichier
-SQLite ordinaire ; une base en mémoire, temporaire ou ouverte via URI ne
-convient pas à ce mécanisme.
+La file borne le nombre de travaux, sans fixer de délai d’exécution. Une file
+plus grande absorbe un pic court, mais augmente l’attente si la surcharge
+dure. Surveiller les `503`, l’attente et la durée des travaux avant de
+modifier la concurrence ; limiter le débit en amont et espacer les
+nouvelles tentatives sûres selon `Retry-After`.
+
+Compter au plus une connexion persistante par thread (quatre par défaut),
+plus les connexions synchrones de l’application, les migrations et la CLI.
+Un thread ferme son ancienne connexion quand on lui attribue un autre
+objet `Database`. Multiplier le budget par processus et par exécuteur ;
+dimensionner `max_connections` PostgreSQL en laissant de la marge pour les
+autres clients. Configurer au besoin `connect_timeout` dans le DSN et
+`statement_timeout` ou `lock_timeout` côté serveur.
+
+SQLite conserve le mode journal du fichier, l’attente de verrou de trois
+secondes et `BEGIN IMMEDIATE` pour les écritures transactionnelles de l’ORM.
+Le pool ne sérialise pas les écritures au-delà des verrous natifs.
+Utiliser un fichier SQLite ordinaire ; une base en mémoire, temporaire ou
+ouverte via URI reste utilisable avec les API synchrones, mais n’est pas
+partageable avec le pool. Pour plusieurs processus qui écrivent dans la
+même base, privilégier PostgreSQL.
 
 Pour réutiliser le mécanisme, créer un `DatabaseExecutor` sur le contexte
 principal du serveur et appeler `Application.run_database` depuis un
 handler. Copier d’abord les données de la requête ; le travail ne doit
-capturer ni le message libsoup ni une connexion existante, et doit utiliser
-la connexion reçue en argument. Le callback de réponse est appelé sur le
+capturer ni le message libsoup ni une connexion existante, et ne doit utiliser
+la connexion reçue que pendant le callback. Une transaction laissée ouverte est
+annulée. PostgreSQL exécute aussi `DISCARD ALL` entre les travaux ; SQLite
+remplace une connexion dont l’état local a pu changer (`PRAGMA`, tables
+temporaires, `ATTACH`, par exemple). Après une erreur de connexion, le
+travail échoue et le suivant ouvre une nouvelle connexion ; aucune écriture
+n’est rejouée automatiquement. Le callback de réponse est appelé sur le
 contexte serveur si la requête est toujours active. `AdminAuth.with_executor`
 active la connexion asynchrone et les lectures des modèles montés avec le
 même objet `Database` que l’`AuthStore`.
+
+`DatabaseExecutor.close()` refuse les nouveaux travaux, termine ceux déjà
+lancés et renvoie `IOError.CLOSED` aux callbacks des travaux encore en file.
+Garder le contexte serveur actif pour remettre ces réponses ; les connexions
+sont libérées par les threads à leur sortie.
+
+`DatabaseExecutor.format_metrics()` donne un instantané au format Prometheus
+sur le contexte serveur : profondeur actuelle et maximale de la file,
+travailleurs occupés, compteur de rejets et histogrammes en microsecondes.
+L’attente va de l’admission au démarrage sur le travailleur ; la durée inclut
+l’ouverture éventuelle de la connexion, le callback et le nettoyage, sans
+compter le callback de réponse ni l’envoi HTTP. La démo expose ces compteurs sur
+`/_demo/db-metrics` avec `VR_DB_METRICS=1` ; garder ce point de collecte sur
+un réseau de supervision. Les mesures ne contiennent ni SQL, ni DSN, ni
+données applicatives.
 
 ### ORM relationnel
 
@@ -851,11 +964,20 @@ PostgreSQL et Redis restent sur le réseau Compose. Pour une terminaison TLS
 externe, transmettre le `Host` public et configurer `VR_ORIGIN` avec l’origine
 HTTPS exacte dans `.env` afin que les formulaires valident cette origine et que
 les cookies portent l’attribut `Secure`. Utiliser HTTPS hors du poste local.
+HTTP/2 peut être négocié entre le client et le Nginx public ; conserver
+`proxy_http_version 1.1` et les en-têtes d’upgrade vers ValaReborn. Les
+limites d’en-têtes du proxy se règlent avec `client_header_buffer_size` et
+`large_client_header_buffers` ; `client_max_body_size` vise le corps. Le
+serveur libsoup n’expose pas de réglage public équivalent pour les
+en-têtes. Voir le [guide de déploiement](site/content/deploiement.md).
 
 ## Périmètre de cette version
 
 Le moteur serveur garde les circuits en mémoire ; Redis diffuse les messages
-des groupes, pas l’état de rendu des circuits. Les jointures, les relations
-plusieurs-à-plusieurs et les évolutions de schéma avancées passent encore par
-SQL. Les accès SQL et la vérification des mots de passe sont synchrones.
-Les requêtes relationnelles avancées restent à étendre.
+des groupes, pas l’état de rendu des circuits. Sur SQLite et PostgreSQL,
+`Model.list_related` permet les jointures par clé étrangère directe et
+`ManyToMany` gère les relations plusieurs-à-plusieurs. Les jointures à
+plusieurs niveaux et les évolutions de schéma avancées passent par SQL.
+Les accès SQL et la vérification des mots de passe sont synchrones ; utilisez
+`Application.run_database` pour exécuter un travail de base de données hors
+de la boucle serveur.

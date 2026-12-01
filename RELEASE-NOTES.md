@@ -1,24 +1,28 @@
-# ValaReborn 0.1.0-rc.6
+# ValaReborn 0.1.0-rc.8
 
-Sur Linux, un serveur de développement s’arrête si son superviseur
-disparaît. Au lancement suivant, `valareborn run` arrête les anciens
-workers du même projet et nettoie leurs sessions, même si le projet a été
-supprimé puis recréé au même chemin. Une seconde commande `run`, avec ou
-sans `--no-reload`, est refusée avant Meson tant que le build est utilisé.
+Les pages déclaratives `.vr` acceptent `@factory` avec `@page`. Le chemin,
+le titre, le mode de rendu et le prérendu restent dans le fichier `.vr` ;
+`NomDePage.register (app, factory)` reçoit une fabrique typée qui peut lire
+le `HttpRequest`, transmettre des dépendances au constructeur et retourner
+`null` pour répondre `404`. `NomDePage.register (app)` reste utilisable
+pour les pages sans `@factory` qui ont un constructeur sans argument.
 
-Dans un projet généré, remplacez `@rendermode InteractiveServer` par
-`@rendermode InteractiveWebAssembly` dans `pages/counter.vr`. ValaReborn
-compile et sert automatiquement le module ; le clic s’exécute dans le
-navigateur. La compilation automatique prend en charge les clics et un
-champ `int`. Un composant peut toujours fournir son propre module.
+Avec la génération WebAssembly automatique, le constructeur s’exécute
+côté serveur et peut initialiser l’état entier repris par le navigateur.
+Les services injectés restent sur le serveur.
 
-Sur Debian, installez `clang`, `lld` et `wasi-libc` pour compiler les pages
-WebAssembly. La compilation et le rechargement des projets serveur
-continuent de fonctionner sans ces outils.
+Le guide de routage montre comment fournir un service à un composant
+`InteractiveServer`.
+
+ValaReborn Pages 0.1.7 reconnaît `@factory` pour la coloration, la
+complétion et les diagnostics.
+
+Fichiers de la préversion GitHub :
 
 | Fichier | Usage |
 | --- | --- |
-| `valareborn_0.1.0-rc.6_amd64.deb` | Installation sur Debian 13 amd64 (version APT `0.1.0~rc.6`) |
-| `valareborn-0.1.0-rc.6.tar.gz` | Compilation depuis les sources |
+| `valareborn_0.1.0-rc.8_amd64.deb` | Installation sur Debian 13 amd64 (version APT `0.1.0~rc.8`) |
+| `valareborn-0.1.0-rc.8.tar.gz` | Compilation depuis les sources |
+| `valareborn-pages-0.1.7.vsix` | Extension ValaReborn Pages pour VSCodium |
 
 Chaque fichier est accompagné de sa somme SHA-256 (`.sha256`).

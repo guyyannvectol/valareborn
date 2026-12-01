@@ -25,8 +25,8 @@ Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --v
 
 ### Pages ValaReborn (`.vr`)
 
-Pour ValaReborn 0.1.0-rc.7, téléchargez
-[ValaReborn Pages 0.1.6 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.7/valareborn-pages-0.1.6.vsix).
+Pour ValaReborn 0.1.0-rc.8, téléchargez
+[ValaReborn Pages 0.1.7 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.8/valareborn-pages-0.1.7.vsix).
 Pour une ancienne préversion, utilisez le VSIX indiqué dans les
 [fichiers de cette préversion](https://github.com/guyyannvectol/valareborn/releases).
 Dans VSCodium, ouvrez la vue **Extensions** → **…** → **Installer à partir
@@ -34,7 +34,7 @@ de VSIX…**, puis sélectionnez le fichier téléchargé. Vous pouvez aussi
 l’installer depuis un terminal :
 
 ```sh
-codium --install-extension /chemin/vers/valareborn-pages-0.1.6.vsix
+codium --install-extension /chemin/vers/valareborn-pages-0.1.7.vsix
 valareborn new mon-app
 codium mon-app
 ```
@@ -42,7 +42,8 @@ codium mon-app
 Ouvrez `pages/counter.vr`. L’extension **ValaReborn Pages** colore les
 directives, le HTML et le Vala. Elle propose les directives dans l’en-tête
 et le HTML dans le balisage. Par exemple, utilisez
-`Ctrl+Espace` après `@rendermode `, `<sec` ou `<button @on`. Dans le HTML,
+`Ctrl+Espace` après `@fa` pour `@factory`, après `@rendermode `,
+après `<sec` ou après `<button @on`. Dans le HTML,
 tapez `div` et choisissez la suggestion Emmet pour insérer `<div></div>`.
 Les diagnostics du
 compilateur de pages apparaissent dans le fichier et dans **Problèmes** au fil
@@ -70,7 +71,7 @@ Pour fabriquer le `.vsix` depuis les sources, avec Node.js 22+ et Python 3 :
 cd editors/vscodium
 npm ci
 mkdir -p ../../dist
-npm run package -- --out ../../dist/valareborn-pages-0.1.6.vsix
+npm run package -- --out ../../dist/valareborn-pages-0.1.7.vsix
 ```
 
 ### Fichiers Vala (`.vala`)

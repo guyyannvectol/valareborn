@@ -39,6 +39,93 @@ Un paramètre occupe un segment entier et accepte les lettres ASCII, les chiffre
 
 `add_page_route` applique la même mécanique à une fabrique de composants. Elle accepte `GET` et `HEAD`, peut lire les paramètres dans `HttpRequest` et peut retourner `null` pour une réponse `404`. Utilisez `add_page` pour les pages destinées à l’export statique.
 
+## Page `.vr` avec une fabrique typée
+
+Avec `@page` seule, `NomDePage.register (app)` utilise le constructeur sans
+argument. À partir de la rc.8, ajoutez `@factory` dans l’en-tête pour fournir
+des arguments au constructeur. Cette directive ne prend pas de valeur et
+requiert `@page`. Le [guide du premier projet](/docs/application/) indique
+comment installer la rc.8. Avec une version antérieure, suivez
+[l’exemple d’enregistrement manuel](#enregistrement-manuel).
+
+Dans un projet créé avec `valareborn new`, créez `pages/board.vr` :
+
+```html
+@component BoardPage
+@page "/tableau/"
+@factory
+@title "Suivi des projets"
+@rendermode InteractiveServer
+@prerender true
+
+<h1>{{ store.titre () }}</h1>
+<button type="button" @onclick="incrementer">Compter</button>
+<output>{{ clics.to_string () }}</output>
+
+@code {
+    private ProjectStore store;
+    private int clics;
+
+    public BoardPage (ProjectStore store) {
+        this.store = store;
+    }
+
+    private void incrementer () {
+        clics++;
+    }
+}
+```
+
+Ajoutez `'board'` à la liste `pages` de `meson.build`. Dans `main.vala`,
+déclarez le service en dehors de `main` :
+
+```vala
+class ProjectStore : GLib.Object {
+    public string titre () {
+        return "Suivi des projets";
+    }
+}
+```
+
+Après la création d’`app` et avant `app.listen`, enregistrez la fabrique :
+
+```vala
+var store = new ProjectStore ();
+BoardPage.register (app, request => new BoardPage (store));
+```
+
+Lancez `valareborn run`, ouvrez <http://127.0.0.1:8080/tableau/>,
+puis cliquez sur « Compter ». La fabrique reçoit le `HttpRequest` pour
+chaque `GET` ou `HEAD` qui atteint la route ; elle peut lire les paramètres
+avec `request.param (...)` sur une route paramétrée. Retournez un nouveau composant
+à chaque appel, ou `null` pour répondre `404`. Le service peut être partagé
+entre les requêtes ; le compteur appartient à l’instance de la page. Le
+chemin, le titre, le mode de rendu et le prérendu restent dans le fichier
+`.vr`. Cette route ne participe pas à l’export statique.
+
+La fabrique et le constructeur s’exécutent sur le serveur. En mode
+`InteractiveServer`, les événements peuvent aussi utiliser le service
+injecté. Lorsque les événements s’exécutent dans le navigateur
+(`InteractiveWebAssembly` ou choix WebAssembly d’`InteractiveAuto`), la
+requête et les objets du serveur ne sont pas transmis. Avec la génération
+automatique, le constructeur peut initialiser le champ entier du composant ;
+le module reçoit sa valeur initiale, et son rendu et ses événements restent
+limités au sous-ensemble Vala pris en charge.
+
+## Enregistrement manuel
+
+Pour définir la route en Vala, gardez le fichier `.vr` dans la liste
+`pages` de Meson et omettez les directives de route (`@page`,
+`@title`, `@rendermode`, `@prerender` et `@factory`). Aucun `register` n’est
+alors généré. Indiquez le chemin, le titre et le mode de rendu dans
+`add_page_route`, comme dans cet exemple où `BoardPage` reçoit `store` :
+
+```vala
+app.add_page_route ("/", "Suivi des projets",
+    request => new ValaReborn.Mount (new BoardPage (store)),
+    ValaReborn.RenderMode.INTERACTIVE_SERVER);
+```
+
 ## Assets
 
 Enregistrez un fichier avec `add_asset ("/assets/site.css", "text/css; charset=utf-8", bytes)`. Les chemins commencent par `/` et désignent un fichier : pas de `//` ni de `/` final. Utilisez le type MIME du fichier. Le runtime et la feuille de style par défaut sont fournis sous `/_vr/`. `add_asset` sur `/_vr/style.css` remplace cette feuille.

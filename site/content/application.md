@@ -2,16 +2,16 @@
 
 ### Installer ValaReborn sur Debian 13 (amd64)
 
-[Télécharger ValaReborn 0.1.0-rc.7 pour Debian 13 amd64 (.deb)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.7/valareborn_0.1.0-rc.7_amd64.deb).
+[Télécharger ValaReborn 0.1.0-rc.8 pour Debian 13 amd64 (.deb)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.8/valareborn_0.1.0-rc.8_amd64.deb).
 
 Dans le dossier qui contient le paquet téléchargé :
 
 ```sh
 sudo apt update
-sudo apt install ./valareborn_0.1.0-rc.7_amd64.deb
+sudo apt install ./valareborn_0.1.0-rc.8_amd64.deb
 ```
 
-APT installe les outils Vala et les bibliothèques nécessaires. Vous pouvez
+APT installe aussi les outils Vala et les bibliothèques nécessaires. Vous pouvez
 créer votre projet dans le dossier de votre choix.
 
 Vous utilisez un autre système ou une autre architecture ? Consultez le
@@ -36,10 +36,30 @@ Le serveur écoute uniquement sur votre machine. Sur Linux, `valareborn run`
 nettoie les anciens serveurs de développement orphelins du même projet.
 Si un autre service occupe le port, essayez `PORT=9000 valareborn run`.
 
-Pour éditer `pages/counter.vr` dans VSCodium, installez
-[l’extension ValaReborn Pages](/docs/editeurs/#pages-valareborn-vr) et ouvrez
-le dossier du projet. Dans la page, essayez `Ctrl+Espace` après
-`@rendermode Inte` pour voir les suggestions de mode de rendu.
+### Ouvrir une page `.vr` dans VSCodium
+
+Avec [VSCodium](https://vscodium.com/#install) déjà installé, téléchargez
+le VSIX indiqué dans le [guide des éditeurs](/docs/editeurs/#pages-valareborn-vr).
+Installez le fichier depuis **Extensions** → **…** → **Installer à partir de VSIX…**,
+ou, depuis le dossier du projet :
+
+```sh
+codium --install-extension /chemin/vers/fichier.vsix
+codium .
+```
+
+Ouvrez `pages/counter.vr`. Sans sauvegarder, essayez `Ctrl+Espace` après
+`@rendermode Inte`, `<sec` ou `<button @on` pour obtenir les suggestions de
+directive, de balise et d’événement. Essayez le mode `Invalide` pour voir
+un diagnostic dans **Problèmes**, puis annulez vos modifications.
+
+La coloration, les suggestions de directives et de HTML, et les diagnostics
+`.vr` fonctionnent sans `vala-language-server`. Avec le paquet Debian installé,
+`valac` vérifie également `@code` et `{{ … }}`. Pour obtenir des suggestions
+de symboles Vala dans ces blocs, installez
+[le serveur de langage Vala](/docs/editeurs/#pages-valareborn-vr).
+Essayez alors `count.ab` dans le corps de `incrementer ()` : la suggestion
+`abs` apparaît pendant la saisie.
 
 ### Modifier l’accueil sans arrêter `run`
 
@@ -72,6 +92,8 @@ ou un attribut entre guillemets. Pour ajouter une page routée, déclarez
 `@component`, `@page` et, selon vos besoins, `@title`, `@rendermode` et
 `@prerender`. Ajoutez le fichier à la liste `pages` de `meson.build` et
 appelez `NomDePage.register (app)` dans `main.vala`.
+Si la page doit recevoir des données dans son constructeur, utilisez
+[`@factory` avec `@page`](/docs/routage/#page-vr-avec-une-fabrique-typee).
 
 Pour passer le compteur au mode WebAssembly, suivez
 [l’exemple du premier composant](/docs/premier-composant/#executer-le-compteur-dans-le-navigateur).

@@ -17,9 +17,11 @@ MODES = {
     "InteractiveWebAssembly": "INTERACTIVE_WEBASSEMBLY",
     "InteractiveAuto": "INTERACTIVE_AUTO",
 }
-DIRECTIVES = ("component", "page", "title", "rendermode", "prerender")
+VALUE_DIRECTIVES = ("component", "page", "title", "rendermode", "prerender")
+DIRECTIVES = (*VALUE_DIRECTIVES, "factory")
 PRERENDER_VALUES = ("true", "false")
-DIRECTIVE = re.compile(r"@(" + "|".join(DIRECTIVES) + r")[ \t]+(.+)")
+DIRECTIVE = re.compile(r"@(?:(?P<name>" + "|".join(VALUE_DIRECTIVES)
+                       + r")[ \t]+(?P<value>.+)|(?P<flag>factory)[ \t]*)")
 CODE_MARKER = r"^@code[ \t]*\{[ \t]*(?=\n|$)"
 # Shared with the editor's HTML projection. Stop recovery at the next
 # interpolation or HTML tag so one incomplete expression does not hide others.
@@ -57,15 +59,20 @@ def split_page(source, *, for_completion=False):
         match = DIRECTIVE.fullmatch(directive)
         if re.fullmatch(CODE_MARKER, directive):
             break
-        if not match or match[1] in directives:
+        name = (match["name"] or match["flag"]) if match else None
+        if not name or name in directives:
             if for_completion:
                 offset += len(line)
                 continue
             raise PageError("directive de page inconnue ou dupliquée", offset, offset + len(directive))
-        value = match[2].strip()
-        start = offset + match.start(2) + len(match[2]) - len(match[2].lstrip())
-        directives[match[1]] = value
-        values[match[1]] = (start, start + len(value))
+        value = match["value"]
+        if value is None:
+            directives[name] = ""
+            values[name] = (offset, offset + 1 + len(name))
+        else:
+            start = offset + match.start("value") + len(value) - len(value.lstrip())
+            directives[name] = value.strip()
+            values[name] = (start, start + len(directives[name]))
         offset += len(line)
     markup = source[offset:]
     code_start = None
@@ -177,7 +184,10 @@ def generate_page(source, filename, *, for_completion=False, build_browser=False
     prerender = directives.get("prerender", "null")
     if "prerender" in directives and prerender not in PRERENDER_VALUES:
         raise PageError("@prerender accepte true ou false", *values["prerender"])
+    use_factory = "factory" in directives
     if route is None:
+        if use_factory:
+            raise PageError("@factory s’utilise avec une route @page", *values["factory"])
         route_setting = next((key for key in directives if key != "component"), None)
         if route_setting:
             raise PageError("@title, @rendermode et @prerender configurent une route @page", *values[route_setting])
@@ -219,7 +229,7 @@ internal class {name} : ValaReborn.Component {{
     browser_properties = browser_asset = ""
     if build_browser and requested_mode in ("InteractiveWebAssembly", "InteractiveAuto"):
         browser_properties, browser_asset = build_wasm_page(
-            source, filename, name, values["rendermode"], parts, bindings, code, code_start)
+            source, filename, name, values["rendermode"], parts, bindings, code, code_start, use_factory)
     for part, expression_start in parts:
         if expression_start is not None:
             expression = part if for_completion else part.strip()
@@ -240,10 +250,22 @@ internal class {name} : ValaReborn.Component {{
     if not separator:
         fragments.append('""')
         length += 2
-    register = "" if route is None else f"""
-    public static void register (ValaReborn.Application app) throws ValaReborn.RouteError {{
+    register = ""
+    if route is not None:
+        factory_parameter = ", owned Factory factory" if use_factory else ""
+        mount = f"request => new ValaReborn.Mount (new {name} (), null, {prerender})"
+        if use_factory:
+            register = f"""
+    public delegate {name}? Factory (ValaReborn.HttpRequest request);
+"""
+            mount = f"""request => {{
+                var page = factory (request);
+                return page == null ? null : new ValaReborn.Mount (page, null, {prerender});
+            }}"""
+        register += f"""
+    public static void register (ValaReborn.Application app{factory_parameter}) throws ValaReborn.RouteError {{
 {browser_asset}        app.add_page_route ({vala_string(route)}, {vala_string(title)},
-            request => new ValaReborn.Mount (new {name} (), null, {prerender}), {mode});
+            {mount}, {mode});
     }}
 """
     suffix = ";\n    }\n" + browser_properties + register
@@ -276,11 +298,17 @@ WASM_FIELD = re.compile(r"(?:(?:private|public)\s+)?int\s+([a-zA-Z_]\w*)\s*(?:=\
 WASM_METHOD = re.compile(r"(?:(?:private|public)\s+)?[\w?]+\s+[a-zA-Z_]\w*\s*\([^{};]*\)\s*\{")
 
 
-def portable_members(code, offset):
+def portable_members(code, offset, factory_page):
     # Mask comments and strings without moving positions used for diagnostics.
     masked = VALA_LITERAL.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), code)
     if re.search(r"\boverride\s+string\s*\?\s+wasm_module\s*\{", masked):
         return None  # The application already supplies a module and its state contract.
+    # Native creation initializes the state sent to the browser. The browser
+    # restores that state directly and never runs the native constructor.
+    constructor = re.compile(
+        rf"(?:(?:public|private|internal|protected)\s+)?{re.escape(factory_page)}"
+        r"(?:\s*\.\s*\w+)?\s*\([^{};]*\)\s*(?:throws\s+[\w.,\s]+)?\{"
+    ) if factory_page else None
     field = None
     members = []
     cursor = 0
@@ -291,18 +319,21 @@ def portable_members(code, offset):
             field = declaration[1]
             cursor = declaration.end()
             continue
-        method = WASM_METHOD.match(masked, cursor)
-        if method:
+        native_constructor = constructor and constructor.match(masked, cursor)
+        callable_member = native_constructor or WASM_METHOD.match(masked, cursor)
+        if callable_member:
             depth = 1
-            for brace in re.finditer(r"[{}]", masked[method.end():]):
+            for brace in re.finditer(r"[{}]", masked[callable_member.end():]):
                 depth += 1 if brace[0] == "{" else -1
                 if depth == 0:
-                    end = method.end() + brace.end()
-                    members.append((code[cursor:end], offset + cursor))
+                    end = callable_member.end() + brace.end()
+                    if not native_constructor:
+                        members.append((code[cursor:end], offset + cursor))
                     cursor = end
                     break
             else:
-                raise PageError("méthode WebAssembly non fermée", offset + cursor, offset + method.end())
+                message = "constructeur non fermé" if native_constructor else "méthode WebAssembly non fermée"
+                raise PageError(message, offset + cursor, offset + callable_member.end())
             continue
         raise PageError(
             "cette déclaration ne peut pas être compilée automatiquement en WebAssembly : "
@@ -330,8 +361,8 @@ private string vr_decimal (int value) {
 """
 
 
-def build_wasm_page(source, filename, name, mode_span, parts, bindings, code, code_start):
-    portable = portable_members(code, code_start or 0)
+def build_wasm_page(source, filename, name, mode_span, parts, bindings, code, code_start, use_factory):
+    portable = portable_members(code, code_start or 0, name if use_factory else None)
     if portable is None:
         return "", ""
     field, methods = portable

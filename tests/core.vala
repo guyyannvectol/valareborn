@@ -168,6 +168,179 @@ private void http_router () {
     loop.run ();
 }
 
+private class PoolObservation : Object {
+    public string worker = "%p".printf (Thread.self<void*> ());
+    public string value = "";
+    public string backend = "";
+}
+
+private DatabaseWork pool_work (string path, bool postgres, AsyncQueue<int> gate) {
+    return db => {
+        var result = new PoolObservation ();
+        switch (path) {
+            case "/transaction":
+                db.query ("BEGIN");
+                db.query ("INSERT INTO pool_records VALUES (2)");
+                db.query ("INSERT INTO pool_records VALUES (2)");
+                assert_not_reached ();
+            case "/session":
+                if (postgres)
+                    db.query ("SET application_name = 'pool_job_test'");
+                else {
+                    db.query ("CREATE TEMP TABLE pool_records (id INTEGER)");
+                    db.query ("INSERT INTO pool_records VALUES (8)");
+                }
+                break;
+            case "/blocked":
+                gate.pop ();
+                break;
+        }
+        result.value = db.query ("SELECT id FROM pool_records")[0].get (0);
+        if (postgres) {
+            assert (db.query ("SHOW application_name")[0].get (0) != "pool_job_test" || path == "/session");
+            result.backend = db.query ("SELECT pg_backend_pid ()")[0].get (0);
+        }
+        return result;
+    };
+}
+
+private async Soup.Message pool_request (Soup.Session client, string origin, string path, uint status) throws Error {
+    var message = new Soup.Message ("GET", origin + path);
+    yield client.send_and_read_async (message, Priority.DEFAULT, null);
+    assert_cmpuint (message.status_code, CompareOperator.EQ, status);
+    return message;
+}
+
+private async void pool_tick () {
+    Timeout.add (5, pool_tick.callback);
+    yield;
+}
+
+private async void pool_round_trip (Database primary, Database secondary, bool postgres) throws Error {
+    primary.query ("CREATE TABLE pool_records (id INTEGER PRIMARY KEY)");
+    primary.query ("INSERT INTO pool_records VALUES (1)");
+    secondary.query ("CREATE TABLE pool_records (id INTEGER PRIMARY KEY)");
+    secondary.query ("INSERT INTO pool_records VALUES (9)");
+    var gate = new AsyncQueue<int> ();
+    var memory = new Database.sqlite (":memory:");
+    var executor = new DatabaseExecutor (1, 1);
+    var app = new ValaReborn.Application ();
+    foreach (string route in new string[] { "/read", "/secondary", "/memory", "/transaction",
+                                            "/session", "/blocked", "/queued", "/rejected" }) {
+        app.add_handler (route, (server, message, path, query) => {
+            var source = path == "/secondary" ? secondary : (path == "/memory" ? memory : primary);
+            app.run_database (message, executor, source, pool_work (path, postgres && path != "/secondary", gate),
+                (response, result, error) => {
+                    if (error != null) {
+                        response.set_status (error.matches (IOError.quark (), IOError.CLOSED) ? 410 : 500, null);
+                        return;
+                    }
+                    var observation = (PoolObservation) result;
+                    response.get_response_headers ().append ("X-Worker", observation.worker);
+                    response.get_response_headers ().append ("X-Backend", observation.backend);
+                    response.get_response_headers ().append ("X-Value", observation.value);
+                    response.set_status (200, null);
+                });
+        });
+    }
+
+    var listener = new SocketListener ();
+    uint16 port = listener.add_any_inet_port (null);
+    listener.close ();
+    app.listen (port);
+    string origin = "http://127.0.0.1:%u".printf (port);
+    var client = new Soup.Session ();
+    client.timeout = 3;
+    var first = yield pool_request (client, origin, "/read", 200);
+    yield pool_request (client, origin, "/transaction", 500);
+    var again = yield pool_request (client, origin, "/read", 200);
+    assert_cmpstr (first.response_headers.get_one ("X-Worker"), CompareOperator.EQ,
+                   again.response_headers.get_one ("X-Worker"));
+    string backend = first.response_headers.get_one ("X-Backend");
+    assert_cmpstr (backend, CompareOperator.EQ, again.response_headers.get_one ("X-Backend"));
+    assert_cmpstr (primary.query ("SELECT count(*) FROM pool_records")[0].get (0), CompareOperator.EQ, "1");
+    yield pool_request (client, origin, "/session", 200);
+    again = yield pool_request (client, origin, "/read", 200);
+    assert_cmpstr (again.response_headers.get_one ("X-Value"), CompareOperator.EQ, "1");
+    if (postgres) {
+        assert (primary.query ("SELECT pg_terminate_backend ($1::integer, 2000)", { backend })[0].get (0) == "t");
+        // A transport failure can only be discovered by the first job using this idle socket.
+        yield pool_request (client, origin, "/read", 500);
+        again = yield pool_request (client, origin, "/read", 200);
+        assert_cmpstr (backend, CompareOperator.NE, again.response_headers.get_one ("X-Backend"));
+    }
+    var other = yield pool_request (client, origin, "/secondary", 200);
+    assert_cmpstr (other.response_headers.get_one ("X-Value"), CompareOperator.EQ, "9");
+    yield pool_request (client, origin, "/memory", 500);
+    again = yield pool_request (client, origin, "/read", 200);
+    backend = again.response_headers.get_one ("X-Backend");
+
+    var blocked = new Soup.Message ("GET", origin + "/blocked");
+    var queued = new Soup.Message ("GET", origin + "/queued");
+    client.send_and_read_async.begin (blocked, Priority.DEFAULT, null);
+    int64 deadline = get_monotonic_time () + TimeSpan.SECOND;
+    while (!("vr_db_workers_active 1\n" in executor.format_metrics ()) && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert ("vr_db_workers_active 1\n" in executor.format_metrics ());
+    client.send_and_read_async.begin (queued, Priority.DEFAULT, null);
+    deadline = get_monotonic_time () + TimeSpan.SECOND;
+    while (!("vr_db_queue_depth 1\n" in executor.format_metrics ()) && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert ("vr_db_queue_depth 1\nvr_db_queue_peak 1\nvr_db_workers_active 1\n" in executor.format_metrics ());
+    var control = new Soup.Session ();
+    control.timeout = 3;
+    var rejected = yield pool_request (control, origin, "/rejected", 503);
+    assert_cmpstr (rejected.response_headers.get_one ("Retry-After"), CompareOperator.EQ, "1");
+    executor.close ();
+    executor.close ();
+    gate.push (1);
+    deadline = get_monotonic_time () + TimeSpan.SECOND;
+    while ((blocked.status_code == 0 || queued.status_code == 0) && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (blocked.status_code, CompareOperator.EQ, 200);
+    assert_cmpuint (queued.status_code, CompareOperator.EQ, 410);
+    yield pool_request (client, origin, "/rejected", 503);
+    assert ("vr_db_workers_active 0\nvr_db_rejected_total 2\n" in executor.format_metrics ());
+    if (postgres) {
+        deadline = get_monotonic_time () + TimeSpan.SECOND;
+        while (primary.query ("SELECT pid FROM pg_stat_activity WHERE pid = $1", { backend }).length != 0) {
+            assert (get_monotonic_time () < deadline);
+            yield pool_tick ();
+        }
+    }
+}
+
+private void database_pool () {
+    string? directory = null;
+    try {
+        string? uri = Environment.get_variable ("VR_TEST_POSTGRES");
+        directory = DirUtils.make_tmp ("valareborn-pool-XXXXXX");
+        string path = Path.build_filename (directory, "pool.sqlite");
+        string secondary_path = Path.build_filename (directory, "other.sqlite");
+        var db = uri == null ? new Database.sqlite (path) : new Database.postgres (uri);
+        var secondary = new Database.sqlite (secondary_path);
+        var loop = new MainLoop ();
+        Idle.add (() => {
+            pool_round_trip.begin (db, secondary, uri != null, (source, result) => {
+                try { pool_round_trip.end (result); }
+                catch (Error error) { Test.fail_printf ("%s", error.message); }
+                loop.quit ();
+            });
+            return Source.REMOVE;
+        });
+        loop.run ();
+        if (uri != null)
+            db.query ("DROP TABLE pool_records");
+        FileUtils.unlink (path);
+        FileUtils.unlink (secondary_path);
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    } finally {
+        if (directory != null)
+            DirUtils.remove (directory);
+    }
+}
+
 private void local_list () {
     string label = "Été : 東京 🌱 <b>&amp;</b>";
     string? first = vr_text_dispatch ("", 1, label);
@@ -478,6 +651,7 @@ public int main (string[] args) {
     Test.add_func ("/render/local-list", local_list);
     Test.add_func ("/http/router", http_router);
     Test.add_func ("/database/crud-and-migrations", database);
+    Test.add_func ("/database/worker-pool", database_pool);
     Test.add_func ("/redis/cache-round-trip", redis_cache);
     return Test.run ();
 }

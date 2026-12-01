@@ -4,12 +4,16 @@ const { readFile, writeFile } = require("node:fs/promises");
 const { setTimeout: delay } = require("node:timers/promises");
 const { chromium } = require("playwright-core");
 
-const port = "8080";
+const port = process.env.PORT || "8080";
 const url = `http://127.0.0.1:${port}/`;
 const file = "pages/home.vr";
 const originalTitle = "Bienvenue dans ValaReborn";
 const changedTitle = "Bonjour depuis mon-app";
 const fixedTitle = "Page corrigée";
+
+function expectOutput(page, value) {
+    return page.locator("output").getByText(String(value), { exact: true }).waitFor();
+}
 
 async function waitForServer(server) {
     const deadline = Date.now() + 60_000;
@@ -94,6 +98,29 @@ async function validate() {
             await page.getByRole("button", { name: "Valider" }).click();
             await page.locator("#submitted").getByText("Reçu : []", { exact: true }).waitFor();
             console.log("Chromium : @onsubmit transmet le texte, y compris une valeur vide");
+
+            const visitor = await browser.newPage();
+            visitor.setDefaultTimeout(30_000);
+            try {
+                const path = new URL("/fabrique/41/", url).href;
+                await page.goto(path);
+                await expectOutput(page, 42);
+                await visitor.goto(path);
+                await expectOutput(visitor, 43);
+                await page.getByRole("button", { name: "Incrémenter" }).click();
+                await expectOutput(page, 43);
+                await page.getByRole("button", { name: "Incrémenter" }).click();
+                await expectOutput(page, 44);
+                assert.equal(await visitor.locator("output").textContent(), "43");
+                await visitor.getByRole("button", { name: "Incrémenter" }).click();
+                await expectOutput(visitor, 44);
+                await visitor.getByRole("button", { name: "Incrémenter" }).click();
+                await expectOutput(visitor, 45);
+                assert.equal(await page.locator("output").textContent(), "44");
+                console.log("Chromium : service injecté par @factory et état distinct pour deux visiteurs");
+            } finally {
+                await visitor.close();
+            }
         } finally {
             await browser.close();
         }

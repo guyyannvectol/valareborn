@@ -53,6 +53,7 @@ namespace ValaReborn {
         private Postgres.Database? postgres_connection;
         private string connection_spec;
         private bool is_postgres;
+        private bool sqlite_session_changed;
 
         public Database.sqlite (string path) throws DatabaseError {
             connection_spec = path == "" || path == ":memory:" || path.has_prefix ("file:") || Path.is_absolute (path)
@@ -77,7 +78,52 @@ namespace ValaReborn {
             if (!is_postgres && (connection_spec == "" || connection_spec == ":memory:"
                 || connection_spec.has_prefix ("file:")))
                 throw new DatabaseError.CONNECTION ("Les travaux asynchrones SQLite exigent un fichier partagé");
-            return is_postgres ? new Database.postgres (connection_spec) : new Database.sqlite (connection_spec);
+            if (is_postgres)
+                return new Database.postgres (connection_spec);
+            var peer = new Database.sqlite (connection_spec);
+            if (peer.sqlite_connection.set_authorizer (peer.track_sqlite_session) != Sqlite.OK)
+                throw new DatabaseError.CONNECTION ("Impossible de suivre l’état de la connexion SQLite");
+            return peer;
+        }
+
+        private int track_sqlite_session (Sqlite.Action action, string? first, string? second,
+                                          string? schema, string? trigger) {
+            // Conservatively retire peers with potentially connection-local settings or objects.
+            if (action == Sqlite.Action.PRAGMA || action == Sqlite.Action.ATTACH
+                || action == Sqlite.Action.DETACH || schema == "temp")
+                sqlite_session_changed = true;
+            return Sqlite.OK;
+        }
+
+        internal bool reset_peer () {
+            try {
+                if (postgres_connection == null) {
+                    if (sqlite_session_changed)
+                        return false;
+                    switch (sqlite_connection.errcode () & 0xff) {
+                        case Sqlite.IOERR:
+                        case Sqlite.CORRUPT:
+                        case Sqlite.NOTADB:
+                        case Sqlite.CANTOPEN:
+                        case Sqlite.PROTOCOL:
+                            return false;
+                    }
+                    if (sqlite_connection.get_autocommit () == 0)
+                        query ("ROLLBACK");
+                    return sqlite_connection.get_autocommit () != 0;
+                }
+                var status = postgres_connection.get_transaction_status ();
+                if (status == Postgres.TransactionStatus.UNKNOWN || status == Postgres.TransactionStatus.ACTIVE)
+                    return false;
+                if (status != Postgres.TransactionStatus.IDLE)
+                    query ("ROLLBACK");
+                // Clear session-level state as well (GUCs, temp tables, advisory locks, LISTEN).
+                query ("DISCARD ALL");
+                return true;
+            } catch (DatabaseError error) {
+                // The worker discards the connection. In particular, do not replay the job.
+                return false;
+            }
         }
 
         /** Executes one SQL statement. Use $1, $2, etc. for parameters on both backends. */
@@ -85,8 +131,10 @@ namespace ValaReborn {
             var rows = new GenericArray<Row> ();
             if (postgres_connection != null) {
                 // libpq treats null entries as SQL NULL; its VAPI declares a non-null element type.
-                var result = postgres_connection.exec_params (sql, values.length, null,
+                Postgres.Result? result = postgres_connection.exec_params (sql, values.length, null,
                     (string[]) values, null, null, 0);
+                if (result == null)
+                    throw new DatabaseError.CONNECTION (postgres_connection.get_error_message ());
                 var status = result.get_status ();
                 if (status != Postgres.ExecStatus.COMMAND_OK && status != Postgres.ExecStatus.TUPLES_OK) {
                     string? state = result.get_error_field (Postgres.FieldCode.SQLSTATE);
@@ -564,8 +612,11 @@ namespace ValaReborn {
             }
             string sort = resolve_column (order_by, aliases, joins, null);
             string direction = descending ? " DESC" : " ASC";
+            // The base primary key cannot be NULL. PostgreSQL can use a backward
+            // primary-key scan for DESC, but not for DESC NULLS LAST.
+            string null_order = order_by == "id" ? "" : " NULLS LAST";
             return db.query (select.str + " FROM " + table + " AS t0" + joins.str + where.str
-                + " ORDER BY " + sort + direction + " NULLS LAST"
+                + " ORDER BY " + sort + direction + null_order
                 + (order_by == "id" ? "" : ", t0.id DESC") + " LIMIT $1 OFFSET $2", parameters);
         }
 

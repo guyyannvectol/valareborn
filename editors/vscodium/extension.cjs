@@ -123,7 +123,8 @@ function completeDirective(snapshot, lineStart, offset, header, inHeader, hasCod
     if (!inHeader) {
         return codeItems;
     }
-    const used = new Set(Array.from(header.matchAll(/^@(\w+)[ \t]/gm), match => match[1]));
+    const used = new Set(Array.from(header.matchAll(/^@(\w+)[ \t]|^@(factory)\r?$/gm),
+        match => match[1] ?? match[2]));
     const snippets = {
         component: '@component ${1:NomDeComposant}',
         page: '@page "/${1:chemin}/"',
