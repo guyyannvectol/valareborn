@@ -2,7 +2,7 @@
 
 from base64 import b64decode
 from contextlib import closing
-from http.client import HTTPConnection
+from http.client import HTTPConnection, RemoteDisconnected
 import os
 from pathlib import Path
 import re
@@ -142,7 +142,8 @@ def wait_for(predicate):
         try:
             if predicate():
                 return
-        except ConnectionRefusedError:
+        except (ConnectionRefusedError, ConnectionResetError, RemoteDisconnected):
+            # A request already in flight can be interrupted when run restarts the server.
             pass
         if time.monotonic() >= deadline:
             raise AssertionError("Le changement n’a pas été pris en compte")
