@@ -39,11 +39,89 @@ Un paramètre occupe un segment entier et accepte les lettres ASCII, les chiffre
 
 `add_page_route` applique la même mécanique à une fabrique de composants. Elle accepte `GET` et `HEAD`, peut lire les paramètres dans `HttpRequest` et peut retourner `null` pour une réponse `404`. Utilisez `add_page` pour les pages destinées à l’export statique.
 
-Pour une page `.vr` serveur qui prend un magasin ou un service en argument,
-définissez son constructeur dans `@code`, gardez le fichier dans la liste
-`pages` de Meson et omettez `@page` : le `register` généré instancie le
-composant sans argument. Indiquez le chemin, le titre et le mode de rendu
-dans votre fabrique, comme dans cet exemple où `BoardPage` reçoit `store` :
+## Page `.vr` avec une fabrique typée
+
+Avec `@page` seule, `NomDePage.register (app)` utilise le constructeur sans
+argument. À partir de la rc.8, ajoutez `@factory` dans l’en-tête pour fournir
+des arguments au constructeur. Cette directive ne prend pas de valeur et
+requiert `@page`. Pour essayer cet exemple avant la publication de la rc.8,
+utilisez [les sources de cette révision comme sous-projet](/docs/installation/#developper-avec-un-sous-projet).
+Si votre version ne reconnaît pas encore `@factory`, suivez
+[l’exemple d’enregistrement manuel](#enregistrement-manuel).
+
+Dans un projet créé avec `valareborn new`, créez `pages/bonjour.vr` :
+
+```html
+@component BonjourPage
+@page "/bonjour/{nom}/"
+@factory
+@title "Salutations"
+@rendermode InteractiveServer
+@prerender true
+
+<h1>{{ service.saluer (nom) }}</h1>
+<button type="button" @onclick="incrementer">Compter</button>
+<output>{{ clics.to_string () }}</output>
+
+@code {
+    private Salutations service;
+    private string nom;
+    private int clics;
+
+    public BonjourPage (Salutations service, string nom) {
+        this.service = service;
+        this.nom = nom;
+    }
+
+    private void incrementer () {
+        clics++;
+    }
+}
+```
+
+Ajoutez `'bonjour'` à la liste `pages` de `meson.build`. Dans `main.vala`,
+déclarez le service en dehors de `main` :
+
+```vala
+class Salutations : GLib.Object {
+    public string saluer (string nom) {
+        return "Bonjour, %s !".printf (nom);
+    }
+}
+```
+
+Après la création d’`app` et avant `app.listen`, enregistrez la fabrique :
+
+```vala
+var salutations = new Salutations ();
+BonjourPage.register (app, request =>
+    new BonjourPage (salutations, request.param ("nom") ?? ""));
+```
+
+Lancez `valareborn run`, ouvrez <http://127.0.0.1:8080/bonjour/Camille/>,
+puis cliquez sur « Compter ». La fabrique reçoit le `HttpRequest` pour
+chaque `GET` ou `HEAD` qui atteint la route. Retournez un nouveau composant
+à chaque appel, ou `null` pour répondre `404`. Le service peut être partagé
+entre les requêtes ; le compteur appartient à l’instance de la page. Le
+chemin, le titre, le mode de rendu et le prérendu restent dans le fichier
+`.vr`. Cette route ne participe pas à l’export statique.
+
+La fabrique et le constructeur s’exécutent sur le serveur. En mode
+`InteractiveServer`, les événements peuvent aussi utiliser le service
+injecté. Lorsque les événements s’exécutent dans le navigateur
+(`InteractiveWebAssembly` ou choix WebAssembly d’`InteractiveAuto`), la
+requête et les objets du serveur ne sont pas transmis. Avec la génération
+automatique, le constructeur peut initialiser le champ entier du composant ;
+le module reçoit sa valeur initiale, et son rendu et ses événements restent
+limités au sous-ensemble Vala pris en charge.
+
+## Enregistrement manuel
+
+Pour définir la route en Vala, gardez le fichier `.vr` dans la liste
+`pages` de Meson et omettez les directives de route (`@page`,
+`@title`, `@rendermode`, `@prerender` et `@factory`). Aucun `register` n’est
+alors généré. Indiquez le chemin, le titre et le mode de rendu dans
+`add_page_route`, comme dans cet exemple où `BoardPage` reçoit `store` :
 
 ```vala
 app.add_page_route ("/", "Suivi des projets",

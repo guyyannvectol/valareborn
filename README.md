@@ -7,12 +7,12 @@ framework embarque le pont JavaScript pour le DOM, WebAssembly et les WebSockets
 
 ## Premier projet sur Debian 13
 
-Téléchargez le [paquet ValaReborn 0.1.0-rc.6 pour Debian 13 amd64](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.6/valareborn_0.1.0-rc.6_amd64.deb),
+Téléchargez le [paquet ValaReborn 0.1.0-rc.7 pour Debian 13 amd64](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.7/valareborn_0.1.0-rc.7_amd64.deb),
 puis installez-le dans votre dossier de téléchargement :
 
 ```sh
 sudo apt update
-sudo apt install ./valareborn_0.1.0-rc.6_amd64.deb
+sudo apt install ./valareborn_0.1.0-rc.7_amd64.deb
 ```
 
 Dans votre dossier de travail :
@@ -31,7 +31,7 @@ Si le port est occupé, utilisez `PORT=9000 valareborn run`.
 
 ### Pages `.vr` et rechargement automatique
 
-Avec le paquet `0.1.0-rc.6`, `valareborn new` place les pages dans `pages/`.
+Avec ce paquet, `valareborn new` place les pages dans `pages/`.
 Par exemple, `pages/counter.vr` associe des directives
 `@page`, `@title` et `@rendermode`, du HTML et un bloc `@code` en Vala.
 Le bouton `@onclick="incrementer"` appelle directement la méthode Vala
@@ -337,6 +337,9 @@ l’administration, et ajoutent l’en-tête `X-Request-ID`.
 
 ## Fournir une dépendance à une page `.vr`
 
+Cet exemple utilise `@factory`, introduite dans la rc.8. Pour l’essayer
+depuis cette révision, [construisez le paquet Debian](#construire-le-paquet-debian)
+ou [créez le projet depuis un checkout](#créer-une-application-serveur-depuis-un-checkout).
 Dans un projet créé avec `valareborn new`, ajoutez `pages/bonjour.vr` :
 
 ```html
@@ -394,8 +397,11 @@ pour une réponse `404`. Créez une page neuve à chaque appel : la fabrique
 est appelée pour chaque `GET` ou `HEAD` qui atteint la route. Le service
 capturé peut être partagé, tandis que le compteur appartient à la page du
 visiteur. Le chemin, le titre, le mode et le prérendu restent dans le fichier
-`.vr`. Sans `@factory`, l’appel `NomDePage.register (app)` reste utilisable
-avec un constructeur sans argument.
+`.vr`. `@factory` ne prend pas de valeur et requiert `@page`. Avec `@page`
+seule, l’appel `NomDePage.register (app)` utilise le constructeur sans
+argument. Ces routes ne participent pas à l’export statique. Le
+[guide de routage](site/content/routage.md#enregistrement-manuel)
+décrit aussi le parcours `add_page_route` pour la rc.7.
 
 La fabrique et le constructeur Vala s’exécutent sur le serveur. En
 `InteractiveServer`, les gestionnaires d’événements y utilisent aussi le
