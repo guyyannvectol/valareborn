@@ -237,4 +237,4 @@ jobs:
           sha256sum --check --strict -- "$editor.sha256"
           gh release create "$GITHUB_REF_NAME" "$editor" "$editor.sha256" \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "ValaReborn Pages $version" --notes-from-tag --latest=false
+            --title "ValaReborn Pages $version" --generate-notes --latest=false
