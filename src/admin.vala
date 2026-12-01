@@ -152,14 +152,15 @@ namespace ValaReborn {
         if (message.get_method () == "POST")
             form = read_admin_form (app, message, out form_status);
         if (auth.executor != null && database == auth.database) {
-            app.run_database (message, auth.executor, database,
+            app.run_database_with_rejection (message, auth.executor, database,
                 admin_change_work (path, model, auth, relation, relation_label, create_schema, token, form, form_status),
                 (message, result, error) => {
                     if (error != null)
                         admin_error (message, error);
                     else
                         reply_admin_model (message, auth, (AdminModelResult) result);
-                });
+                },
+                retry_after => admin_retry_page (path, form, retry_after));
             return;
         }
         try {
@@ -169,6 +170,28 @@ namespace ValaReborn {
         } catch (DatabaseError error) {
             admin_error (message, error);
         }
+    }
+
+    private static string? admin_retry_page (string path, FormData? form, int retry_after) {
+        var action = form?.lookup ("action");
+        if (action != "create" && action != "update" && action != "delete")
+            return null;
+
+        // This response has no database state. Send the original controls back through the normal POST handler.
+        var html = new StringBuilder ("<h1>Serveur occupé</h1>");
+        html.append_printf ("<p role=\"alert\">Aucune modification n’a été effectuée. "
+            + "Votre saisie est conservée. Attendez %d s avant de réessayer.</p>"
+            + "<form method=\"post\" action=\"%s\">", retry_after, path);
+        foreach (unowned string name in form.get_names ()) {
+            html.append_printf ("<input type=\"hidden\" name=\"%s\" value=\"%s\">",
+                Markup.escape_text (name), Markup.escape_text (form.lookup (name)).replace ("\r", "&#13;"));
+        }
+        html.append_printf ("<button id=\"vr-admin-retry\" type=\"submit\">Réessayer</button></form>"
+            + "<p><a href=\"%s\">Annuler et revenir à la liste</a></p>"
+            + "<script>{const button = document.getElementById('vr-admin-retry');"
+            + "button.disabled = true;"
+            + "setTimeout(() => { button.disabled = false; }, %d * 1000);}</script>", path, retry_after);
+        return admin_document (html.str);
     }
 
     private static DatabaseWork admin_change_work (string path, Model model, AdminAuth auth, ManyToMany? relation,

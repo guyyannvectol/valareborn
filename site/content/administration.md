@@ -43,7 +43,7 @@ Les sessions expirent après huit heures ; elles sont révoquées en base à la 
 
 ## Exécuter les lectures hors de la boucle serveur
 
-`AdminAuth.with_executor` permet aux listes et à la connexion de s’exécuter dans des threads de travail avec leur propre connexion SQL. Dans la démo, cela est activé par défaut ; les écritures de formulaires et la déconnexion restent synchrones. Une file pleine renvoie `503` et `Retry-After: 1`. Consultez [la configuration](/docs/configuration/) pour ajuster les travailleurs et la taille de file.
+`AdminAuth.with_executor` permet aux listes, aux écritures des formulaires, à la connexion et à la déconnexion de s’exécuter dans des threads de travail avec leur propre connexion SQL. Dans la démo, cela est activé par défaut. Une file pleine renvoie `503` et `Retry-After: 1`. Si un formulaire de modèle est refusé avant exécution, la saisie et les relations sont conservées et le bouton **Réessayer** permet de les resoumettre après ce délai. Consultez [la configuration](/docs/configuration/) pour ajuster les travailleurs et la taille de file.
 
 ## Mettre une ancienne démo à niveau
 

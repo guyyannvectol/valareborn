@@ -723,12 +723,11 @@ de l’administration à ce préfixe : c’est la destination après connexion.
 
 ### Travail SQL hors de la boucle serveur
 
-La connexion admin (y compris PBKDF2) et les listes admin `GET`/`HEAD`, dont
-les tâches avec leurs projets et étiquettes, utilisent un `DatabaseExecutor`
+La connexion admin (y compris PBKDF2), la déconnexion, les listes
+`GET`/`HEAD` et les écritures des formulaires utilisent un `DatabaseExecutor`
 commun dans la démo. Chaque thread du pool ouvre une connexion à la demande
 et la réutilise pour la même base. Les objets libsoup, cookies et réponses restent sur le
-contexte serveur. Les écritures des formulaires, la déconnexion admin, les
-migrations et la CLI utilisent les API synchrones.
+contexte serveur. Les migrations et la CLI utilisent les API synchrones.
 
 | Configuration de `serve` / `dev` | Défaut | Plage |
 | --- | --- | --- |
@@ -736,6 +735,11 @@ migrations et la CLI utilisent les API synchrones.
 | `VR_DB_QUEUE` : places en attente (FIFO) | 64 | 0–4096 |
 
 Une file pleine renvoie `503 Service Unavailable` avec `Retry-After: 1`.
+Pour un formulaire de modèle rejeté avant exécution, la réponse conserve la
+saisie et les relations et propose de réessayer manuellement après ce délai.
+La nouvelle soumission vérifie à nouveau la session, les permissions et le
+jeton CSRF. Aucun `POST` n’est rejoué automatiquement.
+
 Quand une fermeture est détectée, un travail encore en file est retiré et
 libère sa place. Un travail déjà lancé garde sa place jusqu’à son retour :
 ni la requête SQL ni le calcul de mot de passe ne sont interrompus, les
