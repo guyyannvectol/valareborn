@@ -1,3 +1,7 @@
+Pour une page `.vr` avec un bouton et un état entier, la chaîne de build
+peut [générer le module automatiquement](/docs/premier-composant/#executer-le-compteur-dans-le-navigateur).
+Ce guide décrit le branchement d’un module personnalisé.
+
 ## Du Vala au module
 
 Le navigateur exécute un module freestanding chargé sans imports, pas un `Component` GObject compilé tel quel. Isolez la vue et les transitions portables dans un fichier compilable avec le profil POSIX de Vala. Le serveur peut compiler le même fichier et l’appeler depuis `render()` et `dispatch` ou `dispatch_payload`.

@@ -4,6 +4,7 @@ from contextlib import closing
 from http.client import HTTPConnection
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -25,7 +26,7 @@ def request(port, method, path, expected=200, data=None):
 
 
 def check_http(app, env=os.environ, *, cli=None, port=None, title="Bienvenue dans ValaReborn",
-               reload=False, counter=True):
+               reload=False, counter=True, node=None):
     if port is None:
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -80,6 +81,8 @@ def check_http(app, env=os.environ, *, cli=None, port=None, title="Bienvenue dan
                                 encoding="utf-8")
                 wait_for(lambda: "Champ obligatoire : Votre nom" in request(port, "POST", "/formulaire/", 422, "nom="))
                 assert server.poll() is None
+                if node:
+                    check_wasm(page, port, log, node)
         except Exception:
             log.seek(0)
             print(log.read(), end="", flush=True)
@@ -111,7 +114,65 @@ def wait_for(predicate):
         time.sleep(0.1)
 
 
-def run(source, meson, directory):
+def check_wasm(page, port, log, node):
+    source = """\
+@component HomePage
+@page "/"
+@rendermode InteractiveServer
+
+<h1>Bienvenue - age: {{ age.to_string () }}</h1>
+<button @onclick="on_click">Click me</button>
+
+@code {
+    private int age = 18;
+
+    private void on_click () {
+        age = 41;
+    }
+}
+"""
+    page.write_text(source, encoding="utf-8")
+    wait_for(lambda: 'data-vr-mode="server"' in request(port, "GET", "/"))
+    wasm_source = source.replace("InteractiveServer", "InteractiveWebAssembly")
+    page.write_text(wasm_source, encoding="utf-8")
+    wait_for(lambda: 'data-vr-mode="wasm"' in request(port, "GET", "/"))
+    home = request(port, "GET", "/")
+    assert "<h1>Bienvenue - age: 18</h1>" in home
+    assert "data-vr-ticket" not in home
+    module = re.search(r'data-vr-module="([^"]+)"', home)[1]
+    with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as client:
+        client.request("GET", module)
+        response = client.getresponse()
+        assert response.status == 200 and response.getheader("Content-Type") == "application/wasm"
+        wasm = response.read()
+    subprocess.run([node, "-e", """
+        const assert = require("node:assert/strict");
+        const wasm = require("node:fs").readFileSync(0);
+        const module = new WebAssembly.Module(wasm);
+        assert.deepEqual(WebAssembly.Module.imports(module), []);
+        const api = new WebAssembly.Instance(module).exports;
+        const state = api.malloc(3);
+        new Uint8Array(api.memory.buffer).set([49, 56, 0], state);
+        function read(pointer) {
+            const bytes = new Uint8Array(api.memory.buffer);
+            return new TextDecoder().decode(bytes.subarray(pointer, bytes.indexOf(0, pointer)));
+        }
+        assert.equal(api.vr_text_validate(state), 1);
+        assert.match(read(api.vr_text_view(state)), /age: 18/);
+        const after = api.vr_text_dispatch(state, 1, state + 2);
+        assert.equal(read(after), "41");
+        assert.match(read(api.vr_text_view(after)), /age: 41/);
+    """], input=wasm, check=True, timeout=5)
+
+    broken = wasm_source.replace("age = 41;", 'GLib.Environment.get_variable ("USER");')
+    page.write_text(broken, encoding="utf-8")
+    line = broken[:broken.index("GLib.")].count("\n") + 1
+    wait_for(lambda: f"pages/home.vr:{line}" in log_text(log))
+    home = request(port, "GET", "/")
+    assert module in home and "<h1>Bienvenue - age: 18</h1>" in home
+
+
+def run(source, meson, directory, node=None):
     app = directory / "application SSR"
     app.mkdir()  # An existing empty directory is accepted.
     command = [source / "tools" / "valareborn", "new"]
@@ -138,9 +199,9 @@ def run(source, meson, directory):
     subprocess.run([meson, "setup", "build", "--wrap-mode=nodownload",
                     "-Dvalareborn:wasi_sysroot=/nonexistent"], cwd=app, check=True)
     subprocess.run([meson, "compile", "-C", "build"], cwd=app, check=True)
-    check_http(app, cli=source / "tools" / "valareborn", reload=True)
+    check_http(app, cli=source / "tools" / "valareborn", reload=True, node=node)
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="vr-standalone-") as directory:
-        run(Path(sys.argv[1]).resolve(), sys.argv[2], Path(directory))
+        run(Path(sys.argv[1]).resolve(), sys.argv[2], Path(directory), *sys.argv[3:])

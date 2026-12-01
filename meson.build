@@ -120,8 +120,14 @@ if get_option('tests').disable_auto_if(meson.is_subproject()).allowed()
     test('async-admin', python, args: [files('tests/async_admin.py'), demo], env: test_env)
     test('forms-http', python, args: [files('tests/forms.py'), demo], env: test_env)
   endif
-  test('standalone-app', python,
-    args: [files('tests/standalone_app.py'), meson.current_source_dir(), find_program('meson').full_path()],
-    env: test_env, timeout: 120,
-  )
+  standalone_args = [files('tests/standalone_app.py'), meson.current_source_dir(), find_program('meson').full_path()]
+  standalone_env = test_env
+  if build_demo
+    node = find_program('node', required: false)
+    if node.found()
+      standalone_args += [node.full_path()]
+      standalone_env += ['WASI_SYSROOT=' + get_option('wasi_sysroot')]
+    endif
+  endif
+  test('standalone-app', python, args: standalone_args, env: standalone_env, timeout: 120)
 endif

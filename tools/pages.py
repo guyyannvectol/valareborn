@@ -1,9 +1,14 @@
-"""Compile declarative HTML and Vala into a normal Vala component."""
+"""Compile declarative HTML and Vala into native components and browser modules."""
 
+import base64
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 
 MODES = {
@@ -138,7 +143,7 @@ def event_bindings(markup, markup_start, interpolations, *, for_completion):
     return bindings
 
 
-def generate_page(source, filename, *, for_completion=False):
+def generate_page(source, filename, *, for_completion=False, build_browser=False):
     directives, values, markup, markup_start, code, code_start = split_page(
         source, for_completion=for_completion
     )
@@ -211,6 +216,10 @@ internal class {name} : ValaReborn.Component {{
         offset = end
     literals.append(markup[offset:])
     parts.append(("".join(literals), None))
+    browser_properties = browser_asset = ""
+    if build_browser and requested_mode in ("InteractiveWebAssembly", "InteractiveAuto"):
+        browser_properties, browser_asset = build_wasm_page(
+            source, filename, name, values["rendermode"], parts, bindings, code, code_start)
     for part, expression_start in parts:
         if expression_start is not None:
             expression = part if for_completion else part.strip()
@@ -233,11 +242,11 @@ internal class {name} : ValaReborn.Component {{
         length += 2
     register = "" if route is None else f"""
     public static void register (ValaReborn.Application app) throws ValaReborn.RouteError {{
-        app.add_page_route ({vala_string(route)}, {vala_string(title)},
+{browser_asset}        app.add_page_route ({vala_string(route)}, {vala_string(title)},
             request => new ValaReborn.Mount (new {name} (), null, {prerender}), {mode});
     }}
 """
-    suffix = ";\n    }\n" + register
+    suffix = ";\n    }\n" + browser_properties + register
     if bindings:
         suffix += """
     public override bool dispatch_payload (int event_id, string payload) {
@@ -262,10 +271,196 @@ internal class {name} : ValaReborn.Component {{
     return "".join(fragments) + suffix + code + closing, mappings
 
 
+VALA_LITERAL = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
+WASM_FIELD = re.compile(r"(?:(?:private|public)\s+)?int\s+([a-zA-Z_]\w*)\s*(?:=\s*-?\s*[0-9]+)?\s*;")
+WASM_METHOD = re.compile(r"(?:(?:private|public)\s+)?[\w?]+\s+[a-zA-Z_]\w*\s*\([^{};]*\)\s*\{")
+
+
+def portable_members(code, offset):
+    # Mask comments and strings without moving positions used for diagnostics.
+    masked = VALA_LITERAL.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), code)
+    if re.search(r"\boverride\s+string\s*\?\s+wasm_module\s*\{", masked):
+        return None  # The application already supplies a module and its state contract.
+    field = None
+    members = []
+    cursor = 0
+    while match := re.search(r"\S", masked[cursor:]):
+        cursor += match.start()
+        declaration = WASM_FIELD.match(masked, cursor)
+        if declaration and field is None:
+            field = declaration[1]
+            cursor = declaration.end()
+            continue
+        method = WASM_METHOD.match(masked, cursor)
+        if method:
+            depth = 1
+            for brace in re.finditer(r"[{}]", masked[method.end():]):
+                depth += 1 if brace[0] == "{" else -1
+                if depth == 0:
+                    end = method.end() + brace.end()
+                    members.append((code[cursor:end], offset + cursor))
+                    cursor = end
+                    break
+            else:
+                raise PageError("méthode WebAssembly non fermée", offset + cursor, offset + method.end())
+            continue
+        raise PageError(
+            "cette déclaration ne peut pas être compilée automatiquement en WebAssembly : "
+            "utilisez au plus un champ int et des méthodes Vala portables",
+            offset + cursor, offset + cursor + 1)
+    return field, members
+
+
+# The POSIX profile's int.to_string() pulls in stdio and WASI imports. Format the
+# state and HTML as decimal without stdio, including the minimum signed int.
+WASM_DECIMAL = """
+private string vr_decimal (int value) {
+    char digits[12];
+    int start = 11;
+    digits[start] = '\\0';
+    uint magnitude = value < 0 ? 0U - (uint) value : (uint) value;
+    do {
+        digits[--start] = (char) ('0' + magnitude % 10);
+        magnitude /= 10;
+    } while (magnitude != 0);
+    if (value < 0)
+        digits[--start] = '-';
+    return Posix.strdup ((string) ((char*) digits + start));
+}
+"""
+
+
+def build_wasm_page(source, filename, name, mode_span, parts, bindings, code, code_start):
+    portable = portable_members(code, code_start or 0)
+    if portable is None:
+        return "", ""
+    field, methods = portable
+    browser_source = []
+    source_lines = {}
+    next_line = 1
+
+    def emit(text, offset=None):
+        nonlocal next_line
+        line_count = text.count("\n") + 1
+        if offset is not None:
+            original_line = source.count("\n", 0, offset) + 1
+            source_lines.update((next_line + i, original_line + i) for i in range(line_count))
+        next_line += line_count
+        browser_source.append(text)
+
+    emit("private struct VrPage {")
+    emit(f"public int {field};" if field else "int unused;")
+    for method, offset in methods:
+        emit(method, offset)
+    emit("public bool vr_handle (int vr_event, string vr_payload) {")
+    emit("switch (vr_event) {")
+    for event_id, (_, _, event, handler, offset) in enumerate(bindings, 1):
+        if event != "@onclick":
+            raise PageError("seul @onclick est pris en charge en WebAssembly automatique",
+                            offset, offset + len(handler))
+        emit(f'case {event_id}: if (vr_payload != "") return false; this.{handler} (); return true;', offset)
+    emit("default: return false; }\n}")
+    emit('public string vr_render () {\nreturn ""')
+    for part, offset in parts:
+        if offset is None:
+            emit("+ " + vala_string(part))
+        else:
+            expression = part.strip()
+            if not field or not re.fullmatch(
+                    rf"(?:this\s*\.\s*)?{re.escape(field)}\s*\.\s*to_string\s*\(\s*\)", expression):
+                raise PageError("le WebAssembly automatique attend une interpolation de type "
+                                "{{ champ_entier.to_string () }}", offset, offset + len(part))
+            emit(f"+ vr_decimal (this.{field})", offset)
+    emit(";\n}\n}")
+    initial = "{ int.parse (state) }" if field else "{ 0 }"
+    serialized = f"vr_decimal (page.{field})" if field else '""'
+    if field:
+        emit(WASM_DECIMAL)
+    canonical_state = "vr_decimal (int.parse (state))" if field else '""'
+    emit(f"""
+public bool vr_text_validate (string state) {{
+    return state == {canonical_state};
+}}
+public string vr_text_view (string state) {{
+    VrPage page = {initial};
+    return page.vr_render ();
+}}
+public string? vr_text_dispatch (string state, int event_id, string payload) {{
+    VrPage page = {initial};
+    if (!page.vr_handle (event_id, payload))
+        return null;
+    return {serialized};
+}}
+""")
+    wasm = compile_wasm("\n".join(browser_source), filename, source_lines, mode_span)
+    encoded = base64.b64encode(wasm).decode("ascii")
+    literals = " +\n            ".join(f'"{encoded[i:i + 96]}"' for i in range(0, len(encoded), 96))
+    url = f"/_vr/pages/{name}.wasm"
+    native_state = f"this.{field}.to_string ()" if field else '""'
+    properties = f"""
+    public override string? wasm_module {{ owned get {{ return "{url}"; }} }}
+    public override string? browser_state_text {{ owned get {{ return {native_state}; }} }}
+"""
+    asset = f"""        app.add_asset ("{url}", "application/wasm", new GLib.Bytes.take (
+            GLib.Base64.decode ({literals})));
+"""
+    return properties, asset
+
+
+def compile_wasm(portable, filename, source_lines, mode_span):
+    sysroot = Path(os.environ.get("WASI_SYSROOT", "/usr"))
+    valac = shutil.which("valac")
+    clang = shutil.which("clang")
+    linker = next((path for name in ("wasm-ld", "wasm-ld-19", "wasm-ld-18", "wasm-ld-17")
+                   if (path := shutil.which(name))), None)
+    libdir = sysroot / "lib" / "wasm32-wasi"
+    if not (valac and clang and linker and (libdir / "libc.a").is_file()):
+        raise PageError("outils WebAssembly manquants : sur Debian, installez clang, lld et wasi-libc "
+                        "(WASI_SYSROOT permet de choisir le sysroot)", *mode_span)
+    with tempfile.TemporaryDirectory(prefix="valareborn-wasm-") as directory:
+        build = Path(directory)
+        (build / "page.vala").write_text(portable, encoding="utf-8")
+        for command in (
+            [valac, "--profile=posix", "--pkg=posix", "-C", "page.vala"],
+            [clang, "--target=wasm32-wasi", f"--sysroot={sysroot.resolve()}",
+             "-nostdlib", "-fwrapv", "-O2", "-c", "page.c", "-o", "page.o"],
+            [linker, "--no-entry", "--export-memory", "--strip-all",
+             "--export=vr_text_validate", "--export=vr_text_view", "--export=vr_text_dispatch",
+             "--export=malloc", "--export=free", "page.o", "-L" + str(libdir.resolve()), "-lc",
+             "-o", "page.wasm"],
+        ):
+            result = subprocess.run(command, cwd=build, capture_output=True, text=True)
+            if result.returncode:
+                diagnostics = re.sub(r"\bpage\.vala:(\d+)(?:\.[\d-]+)*",
+                                     lambda match: f"{filename}:{source_lines.get(int(match[1]), '?')}",
+                                     result.stderr.strip())
+                raise PageError("échec de la compilation WebAssembly :\n" + diagnostics, *mode_span)
+        wasm = (build / "page.wasm").read_bytes()
+    # A browser instantiates these modules without any host imports. WASI libc
+    # can introduce imports even when the linker reports no unresolved symbols.
+    cursor = 8
+    while cursor < len(wasm):
+        section = wasm[cursor]
+        cursor += 1
+        size = shift = 0
+        while True:
+            byte = wasm[cursor]
+            cursor += 1
+            size |= (byte & 127) << shift
+            if byte < 128:
+                break
+            shift += 7
+        if section == 2 and wasm[cursor] != 0:
+            raise PageError("le code WebAssembly utilise des fonctions système indisponibles "
+                            "dans le navigateur", *mode_span)
+        cursor += size
+    return wasm
+
+
 def compile_page(path, output):
     source = path.read_text(encoding="utf-8")
     try:
-        generated, _ = generate_page(source, path.name)
+        generated, _ = generate_page(source, str(path), build_browser=True)
     except PageError as error:
         line = source.count("\n", 0, error.start) + 1
         raise ValueError(f"{path}:{line} : {error}") from None
