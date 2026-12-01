@@ -14,11 +14,14 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.parse import urlencode
 
-from admin import Admin, LOGIN, PASSWORD, PROJECTS, TAGS, TASKS, csrf, ids, serve
+from admin import Admin, LOGIN, MISSING, PASSWORD, PROJECTS, TAGS, TASKS, csrf, ids, selected, serve
+
+
+LOGOUT = "/admin/logout/"
 
 
 @contextmanager
-def sql_lock(env, readers_allowed=False):
+def sql_lock(env, readers_allowed=False, table="vr_sessions"):
     dsn = env.get("VR_DATABASE_URL")
     if not dsn:
         with sqlite3.connect(env["VR_SQLITE"]) as db:
@@ -29,7 +32,7 @@ def sql_lock(env, readers_allowed=False):
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as db:
         try:
             mode = "SHARE" if readers_allowed else "ACCESS EXCLUSIVE"
-            db.stdin.write(f"BEGIN;\nLOCK TABLE vr_sessions IN {mode} MODE;\nSELECT 'locked';\n")
+            db.stdin.write(f"BEGIN;\nLOCK TABLE {table} IN {mode} MODE;\nSELECT 'locked';\n")
             db.stdin.flush()
             assert db.stdout.readline().strip() == "locked"
             yield
@@ -67,12 +70,17 @@ def cookie(admin, name):
     return next(f"{entry.name}={entry.value}" for entry in jar if entry.name == name)
 
 
-def expect_status(sock, status):
+def expect_status(sock, status, *, location=None, cleared_cookie=None):
     with http.client.HTTPResponse(sock) as response:
         response.begin()
         assert response.status == status, (response.status, status)
         if status == 503:
             assert response.getheader("Retry-After") == "1"
+        if location is not None:
+            assert response.getheader("Location") == location
+        if cleared_cookie is not None:
+            header = response.getheader("Set-Cookie", "")
+            assert header.startswith(f"{cleared_cookie}=;") and "Max-Age=0" in header
         return response.read().decode()
 
 
@@ -124,9 +132,73 @@ def increment(circuit):
     assert b"<output data-vr-state>1</output>" in receive_text(stream)
 
 
+def check_model_writes(env, port, admin, editor, project, tag):
+    task, = ids(admin.request(TASKS))
+    fields = {"field_title": "Tâche modifiée", "field_done": "1", "field_project_id": project}
+    change = {"id": task, **fields, "related": "1", f"related_{tag}": "1"}
+    session = cookie(admin, "vr_session")
+    with connect(port) as running, connect(port) as waiting, render_socket(admin, port) as circuit:
+        with sql_lock(env, readers_allowed=True, table="tasks"):
+            Admin(port).request(TASKS, 303, {"action": "update", **change}, location=LOGIN)
+            denied = editor.request(TASKS, 403, {"action": "update", "csrf": editor.token, **change})
+            assert "Accès refusé" in denied
+            admin.submit(TASKS, "update", 403, **change, csrf="incorrect")
+            admin.request(TASKS, 403, {"action": "update", "csrf": admin.token, **change},
+                          headers={"Origin": "https://example.invalid"})
+
+            send_request(running, port, TASKS, session, {"action": "update", "csrf": admin.token, **change})
+            expect_waiting(running)
+            send_request(waiting, port, TASKS, session)
+            expect_waiting(waiting)
+            with connect(port) as overflow:
+                send_request(overflow, port, TASKS, session, {
+                    "action": "create", "csrf": admin.token, **fields, "field_title": "Création rejetée",
+                })
+                expect_status(overflow, 503)
+            assert "ValaReborn" in admin.request("/a-propos/")
+            increment(circuit)
+            expect_waiting(running)
+        expect_status(running, 303, location=TASKS)
+        html = expect_status(waiting, 200)
+        assert ids(html) == [task] and "Tâche modifiée" in html and "Création rejetée" not in html
+
+    invalid_form = {**change, "field_done": "invalide", "field_title": "Brouillon <texte>"}
+    html = admin.request(TASKS, 400, {"action": "create", "csrf": admin.token, **invalid_form})
+    assert 'role="alert"' in html and "Brouillon &lt;texte&gt;" in html and "Projet verrou" in html
+    assert f'name="related_{tag}" value="1" checked' in html
+    admin.submit(TASKS, "update", 404, **{**change, "id": MISSING})
+    admin.submit(TASKS, "delete", 404, id=MISSING)
+
+    # The missing target fails after the row is written and the old links are removed.
+    invalid = {**fields, "field_title": "Écriture incomplète", "related": "1", f"related_{MISSING}": "1"}
+    admin.submit(TASKS, "create", 409, **invalid)
+    admin.submit(TASKS, "update", 409, id=task, **invalid)
+    html = admin.request(TASKS)
+    assert ids(html) == [task] and "Tâche modifiée" in html and "Écriture incomplète" not in html
+    assert selected(html, task) == {tag}
+    admin.submit(TASKS, "update", **{**change, "field_title": "Tâche verrou"})
+
+
+def check_logout(env, port, admin):
+    session = cookie(admin, "vr_session")
+    with connect(port) as logout:
+        with sql_lock(env, readers_allowed=True):
+            admin.request(LOGOUT, 403, {"csrf": "incorrect"})
+            send_request(logout, port, LOGOUT, session, {"csrf": admin.token})
+            expect_waiting(logout)
+            assert "ValaReborn" in admin.request("/a-propos/")
+        expect_status(logout, 303, location=LOGIN, cleared_cookie="vr_session")
+    # The raw response did not update the cookie jar; the old token is invalid in SQL.
+    admin.request(TASKS, 303, location=LOGIN)
+
+
 def run(binary, env, port):
     subprocess.run([binary, "account", "bootstrap", "admin"], env=env, check=True,
                    input=PASSWORD + "\n", text=True, stdout=subprocess.DEVNULL)
+    subprocess.run([binary, "account", "create", "editor"], env=env, check=True,
+                   input=PASSWORD + "\n", text=True, stdout=subprocess.DEVNULL)
+    subprocess.run([binary, "account", "grant", "editor", "tasks.view"], env=env, check=True,
+                   stdout=subprocess.DEVNULL)
     admin, visitor = Admin(port), Admin(port)
     with serve(binary, env, admin):
         token = csrf(visitor.request(LOGIN))
@@ -170,8 +242,10 @@ def run(binary, env, port):
             html = expect_status(replacement, 200)
             assert "Tâche verrou" in html and "Projet verrou" in html and "Étiquette verrou" in html
         assert session_count(env) == 1, "La connexion annulée en file a créé une session"
-        admin.request("/admin/logout/", 303, {"csrf": admin.token})
-        admin.request(TASKS, 303)
+        editor = Admin(port)
+        editor.login("editor")
+        check_model_writes(env, port, admin, editor, project, tag)
+        check_logout(env, port, admin)
         visitor.login("admin")
 
     # A second worker can read the tasks while a login's session write is blocked.
