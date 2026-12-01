@@ -51,6 +51,11 @@ unset password
 
 Le proxy public termine TLS et transmet le `Host` du visiteur. Définissez `VR_ORIGIN=https://app.example.com` (sans barre finale) dans `.env` et redémarrez le conteneur applicatif avec cette configuration. C’est l’origine utilisée pour les WebSockets et les formulaires ainsi que pour marquer les cookies d’administration `Secure`.
 
+Sur Nginx 1.25.1+ avec le module HTTP/2, ajoutez `http2 on;` dans le
+`server` qui écoute en TLS. Cette négociation concerne le client et Nginx ;
+l’exemple conserve HTTP/1.1 vers l’application pour les requêtes relayées
+et l’upgrade WebSocket.
+
 Ajoutez une `map` au niveau `http` du Nginx public (réutilisez une variable d’upgrade existante si elle a le même comportement) :
 
 ```nginx
@@ -84,8 +89,20 @@ location / {
 
 Le ticket de rendu apparaît dans l’URL de `/_vr/socket`, d’où la désactivation du journal d’accès à cet emplacement. Validez avec `nginx -t`, rechargez la configuration, puis vérifiez la page, un clic interactif, l’admin et les groupes que vous utilisez.
 
+`client_header_buffer_size` et `large_client_header_buffers` contrôlent
+la lecture des en-têtes côté Nginx ; en HTTP/1.1, un champ doit tenir dans
+un seul grand tampon. `client_max_body_size` contrôle le corps de la requête.
+libsoup n’expose pas de propriété publique `Soup.Server` pour régler une
+limite d’en-têtes. Validez vos limites avec les versions et les paramètres
+déployés sur le trajet entier (HTTP/1.1 et HTTP/2 côté client si activés).
+
 ## Redémarrages et plusieurs instances
 
 Pour une installation native, lancez le binaire avec un superviseur de services et un compte de service. Configurez la base, le port et l’origine via [l’environnement](/docs/configuration/). Sauvegardez la base avant une mise à niveau, et n’utilisez pas l’effacement des volumes Compose comme méthode de redémarrage.
 
 Une instance conserve en mémoire les tickets et circuits de rendu. Derrière un répartiteur, la requête HTTP et son upgrade WebSocket doivent atteindre la même instance. Un redémarrage coupe les circuits actifs ; Redis ne les transfère pas. Redis sert à la diffusion de groupes et au cache.
+
+Pour plusieurs processus qui écrivent dans une base commune, privilégiez
+PostgreSQL. Le pool ne coordonne pas les écritures SQLite entre processus.
+Budgétez les connexions de chaque processus : jusqu’à `VR_DB_WORKERS` pour
+la démo, plus sa connexion synchrone et les tâches de maintenance.
