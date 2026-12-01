@@ -154,6 +154,20 @@ jobs:
           name: valareborn-debian-13-amd64
           path: ${{ runner.temp }}/valareborn-assets
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Tester et construire l’extension VSCodium
+        working-directory: editors/vscodium
+        run: |
+          npm ci
+          npm test
+          editor="valareborn-pages-$(node -p "require('./package.json').version").vsix"
+          npm run package -- --out "$RUNNER_TEMP/valareborn-assets/$editor"
+          cd "$RUNNER_TEMP/valareborn-assets"
+          sha256sum -- "$editor" > "$editor.sha256"
+
       - name: Vérifier et publier les fichiers testés
         env:
           GH_TOKEN: ${{ github.token }}
@@ -161,10 +175,11 @@ jobs:
           version=$(cat VERSION)
           archive="valareborn-$version.tar.gz"
           package="valareborn_${version}_amd64.deb"
+          editor="valareborn-pages-$(node -p "require('./editors/vscodium/package.json').version").vsix"
           cd "$RUNNER_TEMP/valareborn-assets"
-          sha256sum --check --strict -- "$archive.sha256" "$package.sha256"
+          sha256sum --check --strict -- "$archive.sha256" "$package.sha256" "$editor.sha256"
           gh release create "$GITHUB_REF_NAME" \
-            "$archive" "$archive.sha256" "$package" "$package.sha256" \
+            "$archive" "$archive.sha256" "$package" "$package.sha256" "$editor" "$editor.sha256" \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "ValaReborn $version" --notes-file "$GITHUB_WORKSPACE/RELEASE-NOTES.md" \
             --prerelease --latest=false
