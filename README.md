@@ -7,7 +7,7 @@ framework embarque le pont JavaScript pour le DOM, WebAssembly et les WebSockets
 
 ## Premier projet sur Debian 13
 
-Dans les [préversions GitHub](https://github.com/guyyannvectol/valareborn/releases),
+Dans les [versions GitHub](https://github.com/guyyannvectol/valareborn/releases),
 téléchargez le paquet `.deb` pour Debian 13 amd64. Dans un dossier qui ne
 contient que ce paquet ValaReborn, installez-le ainsi :
 

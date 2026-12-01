@@ -1,10 +1,10 @@
-name: Validation et publication de la candidate
+name: Validation et publication de ValaReborn
 
 on:
   pull_request:
     branches: [main]
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+', 'pages-v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+', 'pages-v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
 
 permissions:
@@ -173,7 +173,7 @@ jobs:
           compression-level: 0
 
   publish:
-    name: Publier la préversion GitHub
+    name: Publier la version GitHub
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     needs: [validate, debian, editor]
     runs-on: ubuntu-24.04
@@ -208,13 +208,17 @@ jobs:
           archive="valareborn-$version.tar.gz"
           package="valareborn_${version}_amd64.deb"
           editor="valareborn-pages-$(node -p "require('./editors/vscodium/package.json').version").vsix"
+          release_flags=(--latest)
+          if [[ "$version" == *-rc.* ]]; then
+            release_flags=(--prerelease --latest=false)
+          fi
           cd "$RUNNER_TEMP/valareborn-assets"
           sha256sum --check --strict -- "$archive.sha256" "$package.sha256" "$editor.sha256"
           gh release create "$GITHUB_REF_NAME" \
             "$archive" "$archive.sha256" "$package" "$package.sha256" "$editor" "$editor.sha256" \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
-             --title "ValaReborn $version" --notes-file "$GITHUB_WORKSPACE/RELEASE-NOTES.md" \
-             --prerelease --latest=false
+            --title "ValaReborn $version" --notes-file "$GITHUB_WORKSPACE/RELEASE-NOTES.md" \
+            "${release_flags[@]}"
 
   publish-editor:
     name: Publier ValaReborn Pages
