@@ -122,9 +122,12 @@ namespace ValaReborn {
             if (rows.length == 0)
                 return null;
             var account = rows[0];
+            // allows() already accepts every permission for a superuser.
+            if (account.get_boolean (2) == true)
+                return new AccountSession (account.get (0), account.get (1), true, new GenericArray<Row> ());
             var grants = database.query ("SELECT permission FROM vr_permissions WHERE username = $1",
                 { account.get (0) });
-            return new AccountSession (account.get (0), account.get (1), account.get_boolean (2) == true, grants);
+            return new AccountSession (account.get (0), account.get (1), false, grants);
         }
 
         public void sign_out (string? token) throws DatabaseError {
