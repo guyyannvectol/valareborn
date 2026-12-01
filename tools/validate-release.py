@@ -152,7 +152,7 @@ def validate_deb(package, work):
     run("valareborn", "new", "mon-app", cwd=work)
     app = work / "mon-app"
     sys.path.insert(0, str(ROOT / "tests"))
-    from standalone_app import check_http
+    from standalone_app import check_http, check_recreated_project
 
     check_http(app, env=ENV, cli="valareborn", port=8080, reload=True)
     assert not (app / "subprojects").exists()
@@ -168,9 +168,10 @@ def validate_deb(package, work):
         listener.listen()
         conflict = subprocess.run(["valareborn", "run"], cwd=app, env=ENV, timeout=30,
                                   capture_output=True, text=True)
-        assert conflict.returncode == 1, conflict
-        assert "PORT=9000 valareborn run" in conflict.stderr, conflict.stderr
-        assert binary.stat().st_mtime_ns == initial_build, "Le build existant a été recompilé"
+    assert conflict.returncode == 1, conflict
+    assert "PORT=9000 valareborn run" in conflict.stderr, conflict.stderr
+    assert binary.stat().st_mtime_ns == initial_build, "Le build existant a été recompilé"
+    check_recreated_project(app, "valareborn", env=ENV)
 
 def build(source, directory, *options):
     run("meson", "setup", directory, source, "--wrap-mode=nodownload", f"-Dwasi_sysroot={WASI}", *options)

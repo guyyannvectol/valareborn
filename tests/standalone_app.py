@@ -68,6 +68,13 @@ def check_http(app, env=os.environ, *, cli=None, port=None, title="Bienvenue dan
                 log.seek(0)
                 assert f"http://127.0.0.1:{port}/" in log.read().splitlines()
             if reload:
+                concurrent = subprocess.run([cli, "run", "--no-reload"], cwd=app, env=env,
+                                            capture_output=True, text=True, timeout=5)
+                assert concurrent.returncode == 1, concurrent
+                assert "utilise déjà ce dossier de build" in concurrent.stderr, concurrent
+                assert not concurrent.stdout, concurrent
+                assert f"<h1>{title}</h1>" in request(port, "GET", "/")
+
                 page = app / "pages" / "home.vr"
                 original = page.read_text(encoding="utf-8")
                 page.write_text(original.replace("@rendermode Static", "@rendermode Invalid"), encoding="utf-8")
@@ -170,6 +177,49 @@ def check_wasm(page, port, log, node):
     wait_for(lambda: f"pages/home.vr:{line}" in log_text(log))
     home = request(port, "GET", "/")
     assert module in home and "<h1>Bienvenue - age: 18</h1>" in home
+    page.write_text(source, encoding="utf-8")
+    wait_for(lambda: 'data-vr-mode="server"' in request(port, "GET", "/"))
+
+
+def check_recreated_project(app, cli, env=os.environ):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    env = {**env, "PORT": str(port)}
+    legacy = app / "build" / ".valareborn-dev-orphan" / "revision" / "vr-app"
+    legacy.parent.mkdir(parents=True)
+    shutil.copy2(app / "build" / "vr-app", legacy)
+    # A worker launched by an older supervisor can outlive its executable
+    # and build directory. Use the real server so it also holds the port.
+    with subprocess.Popen([legacy], cwd=app, env=env, stdout=subprocess.DEVNULL) as orphan:
+        try:
+            wait_for(lambda: request(port, "GET", "/"))
+            replacement = app.with_name("application recréée")
+            shutil.copytree(app, replacement, ignore=shutil.ignore_patterns("build"))
+            shutil.rmtree(app)
+            replacement.rename(app)
+            assert os.readlink(f"/proc/{orphan.pid}/exe").endswith(" (deleted)")
+
+            title = "Bienvenue dans le projet recréé"
+            page = app / "pages" / "home.vr"
+            original = page.read_text(encoding="utf-8")
+            page.write_text(re.sub(r"<h1>[^<]+</h1>", f"<h1>{title}</h1>", original),
+                            encoding="utf-8")
+            with (tempfile.TemporaryFile() as log,
+                  subprocess.Popen([cli, "run"], cwd=app, env=env, stdout=log,
+                                   stderr=subprocess.STDOUT) as server):
+                try:
+                    assert orphan.wait(timeout=10) == -signal.SIGTERM
+                    wait_for(lambda: f"<h1>{title}</h1>" in request(port, "GET", "/"))
+                    assert "Session de développement orpheline nettoyée" in log_text(log)
+                except Exception:
+                    print(log_text(log), flush=True)
+                    raise
+                finally:
+                    server.terminate()
+        finally:
+            if orphan.poll() is None:
+                orphan.kill()
 
 
 def run(source, meson, directory, node=None):
@@ -200,6 +250,8 @@ def run(source, meson, directory, node=None):
                     "-Dvalareborn:wasi_sysroot=/nonexistent"], cwd=app, check=True)
     subprocess.run([meson, "compile", "-C", "build"], cwd=app, check=True)
     check_http(app, cli=source / "tools" / "valareborn", reload=True, node=node)
+    if sys.platform.startswith("linux"):
+        check_recreated_project(app, source / "tools" / "valareborn")
 
 
 if __name__ == "__main__":

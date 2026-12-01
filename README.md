@@ -54,6 +54,11 @@ Vala. La CLI recompile, redémarre le serveur et recharge les onglets
 par WebSocket. En cas d’erreur, la dernière version valide reste active.
 Le redémarrage réinitialise l’état des composants serveur ;
 `valareborn run --no-reload` lance l’application sans surveillance.
+Si le superviseur est interrompu brutalement (terminal fermé, processus tué),
+le serveur enfant s’arrête avec lui ; au lancement suivant, les sessions
+orphelines sont arrêtées et supprimées automatiquement, même si le projet
+a été recréé au même chemin. Une seconde commande `valareborn run`, même
+avec `--no-reload`, est refusée avant Meson si le build est déjà utilisé.
 Les projets générés par l’ancien modèle continuent à démarrer sans cette
 surveillance et leurs sources ne sont jamais réécrites par la CLI.
 
@@ -410,7 +415,9 @@ Ouvrir <http://localhost:8082/mix/>. `PORT=9000 ./build/valareborn-demo dev`
 change le port. Le serveur de développement écoute uniquement en boucle locale.
 `Ctrl+C` l’arrête, ainsi que la compilation éventuellement en cours. Lancer
 une seule session dev par dossier de build et laisser cette session piloter
-Meson pendant les modifications.
+Meson pendant les modifications. Si la session est interrompue brutalement,
+le serveur de développement s’arrête avec son superviseur et le lancement
+suivant supprime les éventuelles sessions orphelines.
 
 Chaque onglet dev reçoit les changements sur un WebSocket dédié. Au repos,
 le navigateur n’interroge pas le serveur. Si la connexion est coupée pendant

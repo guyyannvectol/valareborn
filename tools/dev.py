@@ -1,5 +1,7 @@
 """Supervise an incremental Meson build and an isolated development worker."""
 
+from contextlib import contextmanager
+import ctypes
 import fcntl
 import filecmp
 import hashlib
@@ -9,6 +11,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -16,6 +19,119 @@ import uuid
 
 POLL_SECONDS = 0.1
 SETTLE_SECONDS = 0.25
+SESSION_PREFIX = ".valareborn-dev-"
+LOCK_NAME = ".valareborn.lock"
+PR_SET_PDEATHSIG = 1
+
+try:
+    _LIBC = ctypes.CDLL(None, use_errno=True)
+except OSError:
+    _LIBC = None
+
+
+def _worker_preexec(parent):
+    """Make the kernel stop the worker if the supervising process disappears.
+
+    The session is detached from the terminal, so it would otherwise survive a
+    closed terminal or a killed supervisor and keep the development port bound.
+    """
+    if _LIBC is None or not sys.platform.startswith("linux"):
+        return
+    if _LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0) != 0:
+        return
+    # prctl only applies to the next parent death: the supervisor may already
+    # have vanished between fork() and this call.
+    if os.getppid() != parent:
+        os._exit(1)
+
+
+def _running(pid):
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return stat.rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        pass
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _session_workers(build):
+    """PIDs whose executable lives in one of this build's session directories."""
+    if not sys.platform.startswith("linux"):
+        return {}
+    workers = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return workers
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            executable = os.readlink(f"/proc/{entry}/exe")
+            relative = Path(executable.removesuffix(" (deleted)")).relative_to(build)
+        except (OSError, ValueError):
+            continue
+        if (len(relative.parts) == 3 and relative.parts[0].startswith(SESSION_PREFIX)
+                and relative.name in ("vr-app", "valareborn-demo")):
+            workers[int(entry)] = executable
+    return workers
+
+
+def _terminate(workers):
+    def signal_worker(pid, signum):
+        try:
+            if os.readlink(f"/proc/{pid}/exe") == workers[pid]:
+                os.kill(pid, signum)
+        except OSError:
+            pass
+
+    for pid in workers:
+        signal_worker(pid, signal.SIGTERM)
+    deadline = time.monotonic() + 2
+    remaining = {pid for pid in workers if _running(pid)}
+    while remaining and time.monotonic() < deadline:
+        time.sleep(0.025)
+        remaining = {pid for pid in remaining if _running(pid)}
+    for pid in remaining:
+        signal_worker(pid, signal.SIGKILL)
+
+
+def cleanup_stale_sessions(build):
+    """Stop workers and remove sessions left behind by an interrupted supervisor.
+
+    A live supervisor owns LOCK_NAME for the whole session, so callers must hold
+    that lock: every session directory found here is then necessarily orphaned.
+    """
+    sessions = list(build.glob(SESSION_PREFIX + "*"))
+    workers = _session_workers(build)
+    if not sessions and not workers:
+        return
+    _terminate(workers)
+    for session in sessions:
+        shutil.rmtree(session, ignore_errors=True)
+    if workers or sessions:
+        print("Session de développement orpheline nettoyée automatiquement.", flush=True)
+
+
+@contextmanager
+def locked_build(build):
+    """Keep setup, compilation and the development supervisor exclusive."""
+    build.mkdir(exist_ok=True)
+    with (build / LOCK_NAME).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("une autre commande ValaReborn utilise déjà ce dossier de build") from None
+        cleanup_stale_sessions(build)
+        # Meson inherits the descriptor so a compiler already in flight keeps
+        # the build exclusive if the launcher is killed.
+        yield lock.fileno()
 
 
 def inputs(source, css_path):
@@ -59,10 +175,11 @@ def stop(process):
 
 
 class Supervisor:
-    def __init__(self, source, build, session, target="valareborn-demo"):
+    def __init__(self, source, build, session, build_lock, target):
         self.source = source
         self.build = build
         self.session = session
+        self.build_lock = build_lock
         self.target = target
         self.css_path = source / "web" / "style.css" if target == "valareborn-demo" else None
         self.worker = None
@@ -99,7 +216,7 @@ class Supervisor:
         for args in actions:
             with tempfile.TemporaryFile() as log:
                 process = subprocess.Popen(command + args, stdout=log, stderr=subprocess.STDOUT,
-                                           start_new_session=True)
+                                            start_new_session=True, pass_fds=(self.build_lock,))
                 changed = False
                 try:
                     while process.poll() is None:
@@ -125,7 +242,10 @@ class Supervisor:
         if self.target == "valareborn-demo":
             command.extend(["dev-worker", str(self.session), revision])
         environment = {**self.environment, "VR_DEV_SESSION": str(self.session), "VR_DEV_REVISION": revision}
-        self.worker = subprocess.Popen(command, env=environment, start_new_session=True)
+        parent = os.getpid()
+        self.worker = subprocess.Popen(
+            command, env=environment, start_new_session=True,
+            preexec_fn=lambda: _worker_preexec(parent))
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             status = self.worker.poll()
@@ -224,22 +344,22 @@ def interrupt(_signal, _frame):
     raise KeyboardInterrupt
 
 
+def supervise(source, build, build_lock, target):
+    signal.signal(signal.SIGTERM, interrupt)
+    with tempfile.TemporaryDirectory(prefix=SESSION_PREFIX, dir=build) as session:
+        supervisor = Supervisor(source, build, Path(session), build_lock, target)
+        try:
+            supervisor.run()
+        finally:
+            stop(supervisor.worker)
+
+
 def main():
     build = Path(__file__).resolve().parent
     info = json.loads((build / "meson-info" / "meson-info.json").read_text())
     source = Path(info["directories"]["source"])
-    signal.signal(signal.SIGTERM, interrupt)
-    with (build / ".valareborn-dev.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError("une session dev utilise déjà ce dossier de build") from None
-        with tempfile.TemporaryDirectory(prefix=".valareborn-dev-", dir=build) as session:
-            supervisor = Supervisor(source, build, Path(session))
-            try:
-                supervisor.run()
-            finally:
-                stop(supervisor.worker)
+    with locked_build(build) as build_lock:
+        supervise(source, build, build_lock, "valareborn-demo")
 
 
 if __name__ == "__main__":
