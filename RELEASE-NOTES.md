@@ -11,13 +11,13 @@ Avec la génération WebAssembly automatique, le constructeur s’exécute
 côté serveur et peut initialiser l’état entier repris par le navigateur.
 Les services injectés restent sur le serveur.
 
-Le guide de routage montre comment lire un paramètre de chemin et fournir
-un service à un composant `InteractiveServer`.
+Le guide de routage montre comment fournir un service à un composant
+`InteractiveServer`.
 
 ValaReborn Pages 0.1.7 reconnaît `@factory` pour la coloration, la
 complétion et les diagnostics.
 
-Fichiers prévus pour la préversion GitHub :
+Fichiers de la préversion GitHub :
 
 | Fichier | Usage |
 | --- | --- |
@@ -25,4 +25,4 @@ Fichiers prévus pour la préversion GitHub :
 | `valareborn-0.1.0-rc.8.tar.gz` | Compilation depuis les sources |
 | `valareborn-pages-0.1.7.vsix` | Extension ValaReborn Pages pour VSCodium |
 
-Chaque fichier sera accompagné de sa somme SHA-256 (`.sha256`).
+Chaque fichier est accompagné de sa somme SHA-256 (`.sha256`).
