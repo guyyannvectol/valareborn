@@ -38,12 +38,12 @@ le port, essayez `PORT=9000 valareborn run`.
 ### Ouvrir une page `.vr` dans VSCodium
 
 Avec [VSCodium](https://vscodium.com/#install) déjà installé, téléchargez
-[ValaReborn Pages 0.1.5 (.vsix)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.6/valareborn-pages-0.1.5.vsix).
+le VSIX indiqué dans le [guide des éditeurs](/docs/editeurs/#pages-valareborn-vr).
 Installez le fichier depuis **Extensions** → **…** → **Installer à partir de VSIX…**,
 ou, depuis le dossier du projet :
 
 ```sh
-codium --install-extension /chemin/vers/valareborn-pages-0.1.5.vsix
+codium --install-extension /chemin/vers/fichier.vsix
 codium .
 ```
 

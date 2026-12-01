@@ -20,8 +20,8 @@ Les cas `valac` utilisent la VAPI du paquet ValaReborn si elle est installée.
 Pour tester le `.vsix` dans un VSCodium graphique avec ce paquet installé :
 
 ```sh
-npm run test:codium -- /chemin/vers/valareborn-pages-0.1.5.vsix
-VR_TEST_VLS=1 npm run test:codium -- /chemin/vers/valareborn-pages-0.1.5.vsix
+npm run test:codium -- /chemin/vers/valareborn-pages-0.1.6.vsix
+VR_TEST_VLS=1 npm run test:codium -- /chemin/vers/valareborn-pages-0.1.6.vsix
 ```
 
 Le deuxième test vérifie aussi la complétion Vala et requiert

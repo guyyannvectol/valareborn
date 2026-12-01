@@ -25,13 +25,18 @@ Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --v
 
 ### Pages ValaReborn (`.vr`)
 
-Téléchargez [ValaReborn Pages 0.1.5 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.6/valareborn-pages-0.1.5.vsix).
+Dans les [préversions GitHub de ValaReborn](https://github.com/guyyannvectol/valareborn/releases),
+ouvrez la préversion du framework que vous utilisez et téléchargez le VSIX
+indiqué dans ses fichiers. Pour la rc.6 :
+[ValaReborn Pages 0.1.5 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.6/valareborn-pages-0.1.5.vsix).
+Le VSIX prévu pour la rc.7 est `valareborn-pages-0.1.6.vsix`, dans les
+fichiers de cette préversion GitHub une fois publiée.
 Dans VSCodium, ouvrez la vue **Extensions** → **…** → **Installer à partir
 de VSIX…**, puis sélectionnez le fichier téléchargé. Vous pouvez aussi
 l’installer depuis un terminal :
 
 ```sh
-codium --install-extension /chemin/vers/valareborn-pages-0.1.5.vsix
+codium --install-extension /chemin/vers/fichier.vsix
 valareborn new mon-app
 codium mon-app
 ```
@@ -67,7 +72,7 @@ Pour fabriquer le `.vsix` depuis les sources, avec Node.js 22+ et Python 3 :
 cd editors/vscodium
 npm ci
 mkdir -p ../../dist
-npm run package -- --out ../../dist/valareborn-pages-0.1.5.vsix
+npm run package -- --out ../../dist/valareborn-pages-0.1.6.vsix
 ```
 
 ### Fichiers Vala (`.vala`)
