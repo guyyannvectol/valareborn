@@ -41,6 +41,14 @@ Le bouton `@onclick="incrementer"` appelle directement la méthode Vala
 `main.vala` raccorde les pages et les traitements HTTP. Meson transforme
 les pages `.vr` en composants Vala pendant la compilation.
 
+Pour exécuter ce même compteur dans le navigateur, remplacez seulement
+`@rendermode InteractiveServer` par `@rendermode InteractiveWebAssembly`.
+Sur Debian, installez au préalable `clang`, `lld` et `wasi-libc`. Le build
+compile et sert le module automatiquement. Cette première version prend en
+charge `@onclick`, des méthodes Vala portables et, au plus, un champ `int`
+affiché avec `{{ champ.to_string () }}`. Les composants qui fournissent
+leur propre `wasm_module` peuvent toujours utiliser le contrat manuel.
+
 Laissez `valareborn run` ouvert et modifiez `pages/home.vr` ou un fichier
 Vala. La CLI recompile, redémarre le serveur et recharge les onglets
 par WebSocket. En cas d’erreur, la dernière version valide reste active.

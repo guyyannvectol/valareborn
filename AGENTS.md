@@ -28,6 +28,12 @@
   modifications du paquet, avec le `.deb` dans une Debian 13 vierge sans
   sources disponibles. Ne documenter comme publié que ce qui est
   effectivement téléchargeable ; ne pas déplacer les tags existants.
+- Pour toute modification prête à livrer, vérifier le changement, commiter
+  les fichiers concernés et pousser sur `origin`. Si la livraison nécessite
+  une publication ou un déploiement, exécuter le processus prévu par le dépôt,
+  attendre sa validation et vérifier le résultat public. En cas de blocage,
+  indiquer l’étape exacte qui n’a pas abouti. Exclure les modifications
+  locales hors sujet du commit.
 - Pour toute modification de la complétion `.vr`, couvrir le cas régressif dans
   les tests de l’extension. Les diagnostics de compilation restent stricts ;
   la complétion HTML et Vala doit fonctionner pendant la saisie, notamment

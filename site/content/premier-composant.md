@@ -33,6 +33,20 @@ Lancez `valareborn run`, puis ouvrez `/compteur/` à l’adresse affichée.
 Cliquez sur **Incrémenter** et ouvrez un deuxième onglet : le compteur y
 repart à zéro, et la valeur du premier reste indépendante.
 
+## Exécuter le compteur dans le navigateur
+
+Sur Debian, installez une fois les outils avec `sudo apt install clang lld
+wasi-libc`, puis remplacez `@rendermode InteractiveServer` par
+`@rendermode InteractiveWebAssembly`. Le bouton, l’affichage et le bloc
+`@code` restent identiques. `valareborn run` construit le module et le sert
+automatiquement ; le clic modifie le compteur dans le navigateur.
+
+La compilation automatique prend en charge les clics, les méthodes Vala
+portables et un état de type `int`. Les autres déclarations ou les appels
+à des API réservées au serveur peuvent provoquer une erreur de compilation.
+
+## Désactiver l’interactivité
+
 Essayez `@rendermode Static` : la page conserve son HTML, mais le bouton
 n’a plus d’hôte interactif. Consultez [les événements de composants](/docs/composants/)
 pour les formulaires interactifs ou [les modes de rendu](/docs/rendu/) pour
