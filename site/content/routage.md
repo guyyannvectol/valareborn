@@ -49,28 +49,26 @@ utilisez [les sources de cette révision comme sous-projet](/docs/installation/#
 Si votre version ne reconnaît pas encore `@factory`, suivez
 [l’exemple d’enregistrement manuel](#enregistrement-manuel).
 
-Dans un projet créé avec `valareborn new`, créez `pages/bonjour.vr` :
+Dans un projet créé avec `valareborn new`, créez `pages/board.vr` :
 
 ```html
-@component BonjourPage
-@page "/bonjour/{nom}/"
+@component BoardPage
+@page "/tableau/"
 @factory
-@title "Salutations"
+@title "Suivi des projets"
 @rendermode InteractiveServer
 @prerender true
 
-<h1>{{ service.saluer (nom) }}</h1>
+<h1>{{ store.titre () }}</h1>
 <button type="button" @onclick="incrementer">Compter</button>
 <output>{{ clics.to_string () }}</output>
 
 @code {
-    private Salutations service;
-    private string nom;
+    private ProjectStore store;
     private int clics;
 
-    public BonjourPage (Salutations service, string nom) {
-        this.service = service;
-        this.nom = nom;
+    public BoardPage (ProjectStore store) {
+        this.store = store;
     }
 
     private void incrementer () {
@@ -79,13 +77,13 @@ Dans un projet créé avec `valareborn new`, créez `pages/bonjour.vr` :
 }
 ```
 
-Ajoutez `'bonjour'` à la liste `pages` de `meson.build`. Dans `main.vala`,
+Ajoutez `'board'` à la liste `pages` de `meson.build`. Dans `main.vala`,
 déclarez le service en dehors de `main` :
 
 ```vala
-class Salutations : GLib.Object {
-    public string saluer (string nom) {
-        return "Bonjour, %s !".printf (nom);
+class ProjectStore : GLib.Object {
+    public string titre () {
+        return "Suivi des projets";
     }
 }
 ```
@@ -93,14 +91,14 @@ class Salutations : GLib.Object {
 Après la création d’`app` et avant `app.listen`, enregistrez la fabrique :
 
 ```vala
-var salutations = new Salutations ();
-BonjourPage.register (app, request =>
-    new BonjourPage (salutations, request.param ("nom") ?? ""));
+var store = new ProjectStore ();
+BoardPage.register (app, request => new BoardPage (store));
 ```
 
-Lancez `valareborn run`, ouvrez <http://127.0.0.1:8080/bonjour/Camille/>,
+Lancez `valareborn run`, ouvrez <http://127.0.0.1:8080/tableau/>,
 puis cliquez sur « Compter ». La fabrique reçoit le `HttpRequest` pour
-chaque `GET` ou `HEAD` qui atteint la route. Retournez un nouveau composant
+chaque `GET` ou `HEAD` qui atteint la route ; elle peut lire les paramètres
+avec `request.param (...)` sur une route paramétrée. Retournez un nouveau composant
 à chaque appel, ou `null` pour répondre `404`. Le service peut être partagé
 entre les requêtes ; le compteur appartient à l’instance de la page. Le
 chemin, le titre, le mode de rendu et le prérendu restent dans le fichier

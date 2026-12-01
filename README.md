@@ -340,28 +340,26 @@ l’administration, et ajoutent l’en-tête `X-Request-ID`.
 Cet exemple utilise `@factory`, introduite dans la rc.8. Pour l’essayer
 depuis cette révision, [construisez le paquet Debian](#construire-le-paquet-debian)
 ou [créez le projet depuis un checkout](#créer-une-application-serveur-depuis-un-checkout).
-Dans un projet créé avec `valareborn new`, ajoutez `pages/bonjour.vr` :
+Dans un projet créé avec `valareborn new`, ajoutez `pages/board.vr` :
 
 ```html
-@component BonjourPage
-@page "/bonjour/{nom}/"
+@component BoardPage
+@page "/tableau/"
 @factory
-@title "Salutations"
+@title "Suivi des projets"
 @rendermode InteractiveServer
 @prerender true
 
-<h1>{{ service.saluer (nom) }}</h1>
+<h1>{{ store.titre () }}</h1>
 <button type="button" @onclick="incrementer">Compter</button>
 <output>{{ clics.to_string () }}</output>
 
 @code {
-    private Salutations service;
-    private string nom;
+    private ProjectStore store;
     private int clics;
 
-    public BonjourPage (Salutations service, string nom) {
-        this.service = service;
-        this.nom = nom;
+    public BoardPage (ProjectStore store) {
+        this.store = store;
     }
 
     private void incrementer () {
@@ -370,13 +368,13 @@ Dans un projet créé avec `valareborn new`, ajoutez `pages/bonjour.vr` :
 }
 ```
 
-Ajoutez `'bonjour'` à la liste `pages` de `meson.build`. Dans `main.vala`,
+Ajoutez `'board'` à la liste `pages` de `meson.build`. Dans `main.vala`,
 déclarez le service en dehors de `main` :
 
 ```vala
-class Salutations : GLib.Object {
-    public string saluer (string nom) {
-        return "Bonjour, %s !".printf (nom);
+class ProjectStore : GLib.Object {
+    public string titre () {
+        return "Suivi des projets";
     }
 }
 ```
@@ -385,14 +383,13 @@ Dans le bloc de démarrage, après la création d’`app` et avant `app.listen`,
 créez le service et enregistrez la fabrique :
 
 ```vala
-var salutations = new Salutations ();
-BonjourPage.register (app, request =>
-    new BonjourPage (salutations, request.param ("nom") ?? ""));
+var store = new ProjectStore ();
+BoardPage.register (app, request => new BoardPage (store));
 ```
 
-Lancez `valareborn run`, ouvrez <http://127.0.0.1:8080/bonjour/Camille/>,
+Lancez `valareborn run`, ouvrez <http://127.0.0.1:8080/tableau/>,
 puis cliquez sur « Compter ». Avec `@factory`, `register` exige une fabrique
-typée qui reçoit le `HttpRequest` et renvoie une `BonjourPage` ou `null`
+typée qui reçoit le `HttpRequest` et renvoie une `BoardPage` ou `null`
 pour une réponse `404`. Créez une page neuve à chaque appel : la fabrique
 est appelée pour chaque `GET` ou `HEAD` qui atteint la route. Le service
 capturé peut être partagé, tandis que le compteur appartient à la page du
