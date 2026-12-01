@@ -25,7 +25,7 @@ def request(port, method, path, expected=200, data=None):
 
 
 def check_http(app, env=os.environ, *, cli=None, port=None, title="Bienvenue dans ValaReborn",
-               reload=False):
+               reload=False, counter=True):
     if port is None:
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -60,7 +60,8 @@ def check_http(app, env=os.environ, *, cli=None, port=None, title="Bienvenue dan
             assert "<p>Bonjour, Élodie &lt;3 !</p>" in preview and "Élodie <3" not in preview
             request(port, "POST", "/formulaire/", 400, "nom=%GG")
             assert "Bonjour," not in request(port, "GET", "/formulaire/")
-            assert "<output>0</output>" in request(port, "GET", "/compteur/")
+            if counter:
+                assert "<output>0</output>" in request(port, "GET", "/compteur/")
             if cli:
                 # The address is visible while the server is running, even on a pipe.
                 log.seek(0)
