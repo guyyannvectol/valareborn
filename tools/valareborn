@@ -2,10 +2,8 @@
 """Create and run a ValaReborn server application."""
 
 import argparse
-import fcntl
 import os
 from pathlib import Path
-import signal
 import subprocess
 import sys
 import tempfile
@@ -203,37 +201,22 @@ def create_project(destination):
 def run_project(no_reload):
     if not Path("meson.build").is_file():
         raise RuntimeError("lancez cette commande depuis le dossier du projet (avec meson.build)")
-    build = Path("build")
-    build.mkdir(exist_ok=True)
-    with (build / ".valareborn.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError("une autre commande valareborn run utilise déjà ce build") from None
-        if not (build / "build.ninja").is_file() or not (build / "meson-private/coredata.dat").is_file():
-            subprocess.run(["meson", "setup", build, "--wrap-mode=nodownload"], check=True)
-        if not no_reload and (build / "valareborn-reload").is_file():
-            return run_with_reload(build.resolve())
-        if not no_reload:
-            print("Ce projet utilise le démarrage sans rechargement de l’ancien modèle.", flush=True)
-        subprocess.run(["meson", "compile", "-C", build], check=True)
-    executable = str(build / "vr-app")
-    os.execv(executable, [executable])
-
-
-def run_with_reload(build):
     tools = Path(__file__).resolve().parent if TOOLS_DIR.startswith("@") else Path(TOOLS_DIR)
     sys.path.insert(0, str(tools))
-    from dev import Supervisor, interrupt, stop
+    from dev import locked_build, supervise
 
-    signal.signal(signal.SIGTERM, interrupt)
-    with tempfile.TemporaryDirectory(prefix=".valareborn-dev-", dir=build) as session:
-        supervisor = Supervisor(Path.cwd(), build, Path(session), target="vr-app")
-        try:
-            supervisor.run()
-        finally:
-            stop(supervisor.worker)
-
+    build = Path("build").resolve()
+    with locked_build(build) as build_lock:
+        if not (build / "build.ninja").is_file() or not (build / "meson-private/coredata.dat").is_file():
+            subprocess.run(["meson", "setup", build, "--wrap-mode=nodownload"],
+                           check=True, pass_fds=(build_lock,))
+        if not no_reload and (build / "valareborn-reload").is_file():
+            return supervise(Path.cwd(), build, build_lock, "vr-app")
+        if not no_reload:
+            print("Ce projet utilise le démarrage sans rechargement de l’ancien modèle.", flush=True)
+        subprocess.run(["meson", "compile", "-C", build], check=True, pass_fds=(build_lock,))
+    executable = str(build / "vr-app")
+    os.execv(executable, [executable])
 
 def main():
     parser = argparse.ArgumentParser(prog="valareborn")
