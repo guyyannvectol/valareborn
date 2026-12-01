@@ -1,7 +1,8 @@
 const vscode = require('vscode');
 const { execFile } = require('node:child_process');
 const { join } = require('node:path');
-const { getLanguageService, newHTMLDataProvider } = require('vscode-html-languageservice');
+const { doComplete: completeEmmet } = require('@vscode/emmet-helper');
+const { getLanguageService, newHTMLDataProvider, TokenType } = require('vscode-html-languageservice');
 const { TextDocument } = require('vscode-languageserver-textdocument');
 const { ValaCompletion } = require('./vala.cjs');
 
@@ -10,25 +11,37 @@ const metadata = require('./dist/metadata.json');
 const html = getLanguageService({
     customDataProviders: [newHTMLDataProvider('valareborn', {
         version: 1.1,
+        globalAttributes: [
+            { name: 'data-vr-focus', description: 'Clé stable pour restaurer le focus après le rendu.' },
+            { name: 'data-vr-state', description: 'Élément dont le texte est mis à jour en mode WebAssembly.' },
+        ],
         tags: [
             { name: 'button', attributes: [
                 { name: '@onclick', description: 'Méthode Vala appelée au clic, sans argument.' },
+                { name: 'data-vr-event', description: 'Identifiant entier de l’événement ValaReborn.' },
+                { name: 'data-vr-payload', description: 'Valeur transmise avec l’événement.' },
             ] },
             { name: 'form', attributes: [
                 { name: '@onsubmit', description: 'Méthode Vala recevant la valeur du champ vr-payload.' },
+                { name: 'data-vr-event', description: 'Identifiant entier de l’événement ValaReborn.' },
+            ] },
+            { name: 'a', attributes: [
+                { name: 'data-vr-full-load', description: 'Force une navigation HTTP classique.' },
             ] },
         ],
     })],
 });
+const codeMarker = new RegExp(metadata.codeMarker + '(?:\\n|$)', 'm');
+const expressions = new RegExp(metadata.interpolation, 'g');
 
 function snapshotFor(document) {
     const source = document.getText().replace(/\r\n?/g, '\n');
     return TextDocument.create(document.uri.toString(), language, document.version, source);
 }
 
-function analyze(snapshot) {
+function analyze(snapshot, mode) {
     return new Promise((resolve, reject) => {
-        const worker = execFile('python3', ['-B', join(__dirname, 'page_bridge.py')], {
+        const worker = execFile('python3', ['-B', join(__dirname, 'page_bridge.py'), mode], {
             cwd: __dirname, timeout: 10000, maxBuffer: 8 * 1024 * 1024,
         }, (error, stdout) => {
             if (error) {
@@ -62,39 +75,55 @@ function directiveItems(snapshot, start, end, values) {
     });
 }
 
-function completeDirective(snapshot, lineStart, offset, header, inHeader) {
+function completeDirective(snapshot, lineStart, offset, header, inHeader, hasCodeBlock) {
     const source = snapshot.getText();
     const prefix = source.slice(lineStart, offset);
     const newline = source.indexOf('\n', offset);
     const lineEnd = newline < 0 ? source.length : newline;
-    const directive = /^@(\w+) +/.exec(prefix);
+    const rawLine = source.slice(lineStart, lineEnd);
+    const line = rawLine.trimEnd();
+    const canInsertCode = !hasCodeBlock && !source.slice(lineEnd).trim() &&
+        (!prefix || prefix.startsWith('@')) &&
+        ('@code'.startsWith(line) || /^@code[ \t]*\{(?:[ \t]*\})?$/.test(line));
+    const codeItems = canInsertCode && (prefix || header)
+        ? directiveItems(snapshot, lineStart, lineEnd, [
+            ['@code', `${inHeader && header ? '\n' : ''}@code {\n\t$0\n}`],
+        ])
+        : [];
+    for (const item of codeItems) {
+        item.filterText = '@code {';
+    }
+
+    const directive = /^@(\w+)[ \t]+/.exec(prefix);
     if (inHeader && directive) {
-        const values = {
-            component: [['NomDeComposant', '${1:NomDeComposant}']],
-            page: [['"/chemin/"', '"/${1:chemin}/"']],
-            title: [['"Titre"', '"${1:Titre}"']],
-            rendermode: metadata.modes,
-            prerender: metadata.prerender,
-        }[directive[1]];
-        const valueStart = lineStart + directive[0].length;
+        const values = new Map([
+            ['component', [['NomDeComposant', '${1:NomDeComposant}']]],
+            ['page', [['"/chemin/"', '"/${1:chemin}/"']]],
+            ['title', [['"Titre"', '"${1:Titre}"']]],
+            ['rendermode', metadata.modes],
+            ['prerender', metadata.prerender],
+        ]).get(directive[1]);
+        const valueStart = lineStart + /^@\w+[ \t]*/.exec(rawLine)[0].length;
+        if (valueStart > offset) {
+            return codeItems;
+        }
         const value = source.slice(valueStart, lineEnd).trimEnd();
-        return directiveItems(snapshot, valueStart, Math.max(offset, valueStart + value.length), values ?? []);
+        return values
+            ? directiveItems(snapshot, valueStart, Math.max(offset, valueStart + value.length), values)
+            : codeItems;
     }
     if (!/^@\w*$/.test(prefix) && prefix !== '') {
-        return undefined;
+        return codeItems;
     }
     const nameEnd = offset + /^\w*/.exec(source.slice(offset, lineEnd))[0].length;
     if (!prefix && source[lineStart] !== '\n' && lineStart !== source.length) {
-        return undefined;
+        return codeItems;
     }
     const hasValue = !!source.slice(nameEnd, lineEnd).trim();
-    const canInsertCode = !hasValue && !source.slice(lineEnd).trim();
     if (!inHeader) {
-        return prefix && canInsertCode ? directiveItems(snapshot, lineStart, nameEnd, [
-            ['@code', '@code {\n\t$0\n}'],
-        ]) : undefined;
+        return codeItems;
     }
-    const used = new Set(Array.from(header.matchAll(/^@(\w+) /gm), match => match[1]));
+    const used = new Set(Array.from(header.matchAll(/^@(\w+)[ \t]/gm), match => match[1]));
     const snippets = {
         component: '@component ${1:NomDeComposant}',
         page: '@page "/${1:chemin}/"',
@@ -105,44 +134,54 @@ function completeDirective(snapshot, lineStart, offset, header, inHeader) {
     const values = metadata.directives.filter(name => !used.has(name)).map(
         name => ['@' + name, hasValue ? undefined : snippets[name]],
     );
-    if (header && canInsertCode) {
-        // A blank line separates the header from a code-only body.
-        values.push(['@code', '\n@code {\n\t$0\n}']);
-    }
-    return directiveItems(snapshot, lineStart, nameEnd, values);
+    return [...directiveItems(snapshot, lineStart, nameEnd, values), ...codeItems];
 }
 
 function completionContext(snapshot, offset) {
     const source = snapshot.getText();
     const lineStart = offset === 0 ? 0 : source.lastIndexOf('\n', offset - 1) + 1;
-    const header = /^(?:@[^\n]*(?:\n|$))*/.exec(source)[0];
-    const code = /^@code[ \t]*\{[ \t]*\n/m.exec(source.slice(header.length));
+    const header = /^(?:@(?!code\b)[^\n]*(?:\n|$))*/.exec(source)[0];
+    const code = codeMarker.exec(source.slice(header.length));
     const markupEnd = code ? header.length + code.index : source.length;
-    if (code && offset >= markupEnd + code[0].length) {
-        const end = /\n\}\s*$/.exec(source);
-        return { vala: !end || offset <= end.index + 1 };
+    if (code?.[0].endsWith('\n') && offset >= markupEnd + code[0].length) {
+        const codeStart = markupEnd + code[0].length;
+        const end = /^\}[ \t\n]*$/.exec(source.slice(codeStart)) ||
+            /\n\}[ \t\n]*$/.exec(source.slice(codeStart));
+        const closing = end ? codeStart + end.index + (end[0].startsWith('\n') ? 1 : 0) : source.length;
+        return offset <= closing ? { vala: source.slice(codeStart, offset) } : {};
     }
     const markup = source.slice(header.length, markupEnd);
-    for (const expression of markup.matchAll(/\{\{[\s\S]*?(?:\}\}|$)/g)) {
+    for (const expression of markup.matchAll(expressions)) {
         const start = header.length + expression.index;
-        const closingLength = expression[0].endsWith('}}') ? 2 : 0;
+        const closingLength = expression[1] ? 2 : 0;
         if (start + 2 <= offset && offset <= start + expression[0].length - closingLength) {
-            return { vala: true };
+            return { vala: source.slice(start + 2, offset) };
         }
     }
     const previousHeader = source.slice(0, lineStart);
     const inHeader = lineStart <= header.length;
-    const directive = completeDirective(snapshot, lineStart, offset, previousHeader, inHeader);
-    if (directive !== undefined) {
+    const directive = completeDirective(snapshot, lineStart, offset, previousHeader, inHeader,
+        Boolean(code && markupEnd !== lineStart));
+    if (directive.length && offset !== lineStart) {
         return { directive };
     }
     if (offset < header.length || offset > markupEnd) {
         return {};
     }
     const mask = text => text.replace(/[^\n]/g, ' ');
-    const masked = mask(header) + markup.replace(/\{\{[\s\S]*?(?:\}\}|$)/g, mask) +
-        mask(source.slice(markupEnd));
-    return { html: TextDocument.create(snapshot.uri, 'html', snapshot.version, masked) };
+    const masked = mask(header) + markup.replace(expressions, mask) + mask(source.slice(markupEnd));
+    return { directive, html: TextDocument.create(snapshot.uri, 'html', snapshot.version, masked) };
+}
+
+function inValaLiteral(prefix) {
+    // Match whole literals so markers inside them (for example "https://") do not open comments.
+    const tokens = /\/\/[^\n]*(\n|$)|\/\*[\s\S]*?(\*\/|$)|"""[\s\S]*?("""|$)|"(?:\\[^\n]|[^"\\\n])*\\?("|(?=\n|$))|'(?:\\[^\n]|[^'\\\n])*\\?('|(?=\n|$))/g;
+    for (const match of prefix.matchAll(tokens)) {
+        if (match.index + match[0].length === prefix.length) {
+            return !match.slice(1).some(Boolean);
+        }
+    }
+    return false;
 }
 
 function completionItem(item, range) {
@@ -163,6 +202,16 @@ function completionItem(item, range) {
     return completion;
 }
 
+function emmetItems(document, position, offset, config) {
+    const scanner = html.createScanner(document.getText());
+    for (let token = scanner.scan(); token !== TokenType.EOS; token = scanner.scan()) {
+        if (scanner.getTokenEnd() >= offset) {
+            return token === TokenType.Content
+                ? completeEmmet(document, position, 'html', config) : undefined;
+        }
+    }
+}
+
 function activate(context) {
     const problems = vscode.languages.createDiagnosticCollection(language);
     const log = vscode.window.createOutputChannel('ValaReborn Pages');
@@ -179,14 +228,6 @@ function activate(context) {
         return state;
     }
 
-    function resultFor(state) {
-        state.result ??= analyze(state.snapshot).catch(error => {
-            log.appendLine(error.message);
-            return { diagnostics: [] };
-        });
-        return state.result;
-    }
-
     function schedule(document, delay) {
         if (document.languageId !== language) {
             return;
@@ -195,11 +236,14 @@ function activate(context) {
         problems.delete(document.uri);
         clearTimeout(state.timer);
         state.timer = setTimeout(async () => {
-            const result = await resultFor(state);
+            const diagnostics = await analyze(state.snapshot, '--diagnostics').catch(error => {
+                log.appendLine(error.message);
+                return [];
+            });
             if (states.get(document) !== state || document.version !== state.snapshot.version) {
                 return;
             }
-            problems.set(document.uri, result.diagnostics.map(item => {
+            problems.set(document.uri, diagnostics.map(item => {
                 const severity = item.severity === 'warning' ? vscode.DiagnosticSeverity.Warning
                     : vscode.DiagnosticSeverity.Error;
                 const diagnostic = new vscode.Diagnostic(
@@ -232,30 +276,41 @@ function activate(context) {
             }
         }),
         vscode.languages.registerCompletionItemProvider(language, {
-            async provideCompletionItems(document, position, token) {
+            async provideCompletionItems(document, position, token, request) {
                 const state = stateFor(document);
                 const { snapshot } = state;
                 const offset = snapshot.offsetAt(position);
                 const completion = completionContext(snapshot, offset);
-                if (completion.directive) {
-                    return completion.directive;
-                }
                 if (completion.html) {
                     const parsed = html.parseHTMLDocument(completion.html);
-                    return html.doComplete(completion.html, position, parsed).items.map(item => {
+                    const emmet = emmetItems(completion.html, position, offset,
+                        vscode.workspace.getConfiguration('emmet', document));
+                    const proposals = html.doComplete(completion.html, position, parsed);
+                    const items = [...(emmet?.items ?? []), ...proposals.items].map(item => {
                         const range = item.textEdit?.range;
                         return completionItem(item, range && toRange(
                             snapshot, snapshot.offsetAt(range.start), snapshot.offsetAt(range.end),
                         ));
                     });
+                    return new vscode.CompletionList([...completion.directive, ...items],
+                        Boolean(emmet?.isIncomplete || proposals.isIncomplete));
                 }
-                if (completion.vala) {
-                    const result = await resultFor(state);
-                    if (!result.generated || !result.valaOptions.length || token.isCancellationRequested) {
+                if (completion.directive) {
+                    return new vscode.CompletionList(completion.directive, true);
+                }
+                if (completion.vala !== undefined) {
+                    if ((request.triggerCharacter && request.triggerCharacter !== '.') ||
+                        inValaLiteral(completion.vala)) {
                         return [];
                     }
                     const executable = vscode.workspace.getConfiguration('valaReborn').get('valaLanguageServerPath');
                     try {
+                        state.projection ??= analyze(snapshot, '--completion');
+                        const result = await state.projection;
+                        if (!result.generated || !result.valaOptions.length || token.isCancellationRequested ||
+                            document.version !== snapshot.version) {
+                            return [];
+                        }
                         vala ??= new ValaCompletion(executable, log);
                         const items = await vala.complete(result, offset, token);
                         if (document.version === snapshot.version && !token.isCancellationRequested) {
@@ -270,7 +325,7 @@ function activate(context) {
                 }
                 return [];
             },
-        }, '@', ' ', '<', '/', '.', '>', '=', '"', "'"),
+        }, '@', ' ', '<', '/', '.', '>', '=', '"', "'", '{', '#', '*', '+', '!', '&'),
         { dispose() {
             for (const state of states.values()) {
                 clearTimeout(state.timer);

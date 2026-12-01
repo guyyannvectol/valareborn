@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+', 'pages-v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
 
 permissions:
@@ -13,6 +13,7 @@ permissions:
 jobs:
   validate:
     name: Validation complète (Compose/Nginx inclus) et archive source
+    if: ${{ !startsWith(github.ref, 'refs/tags/pages-v') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -56,6 +57,7 @@ jobs:
 
   debian:
     name: Paquet et premier projet sur Debian 13
+    if: ${{ !startsWith(github.ref, 'refs/tags/pages-v') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -131,10 +133,46 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  editor:
+    name: Tests et paquet ValaReborn Pages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Tester et contrôler le VSIX construit
+        working-directory: editors/vscodium
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [[ "$GITHUB_REF" == refs/tags/pages-v* ]]; then
+            test "$GITHUB_REF_NAME" = "pages-v$version"
+          fi
+          editor="valareborn-pages-$version.vsix"
+          output="$RUNNER_TEMP/valareborn-editor"
+          mkdir -p "$output"
+          npm ci
+          npm test
+          npm run package -- --out "$output/$editor"
+          python3 -B test/test_vsix.py "$output/$editor"
+          (cd "$output" && sha256sum -- "$editor" > "$editor.sha256")
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: valareborn-editor
+          path: ${{ runner.temp }}/valareborn-editor/
+          if-no-files-found: error
+          compression-level: 0
+
   publish:
     name: Publier la préversion GitHub
-    if: github.ref_type == 'tag'
-    needs: [validate, debian]
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: [validate, debian, editor]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -154,19 +192,10 @@ jobs:
           name: valareborn-debian-13-amd64
           path: ${{ runner.temp }}/valareborn-assets
 
-      - uses: actions/setup-node@v6
+      - uses: actions/download-artifact@v8
         with:
-          node-version: '22'
-
-      - name: Tester et construire l’extension VSCodium
-        working-directory: editors/vscodium
-        run: |
-          npm ci
-          npm test
-          editor="valareborn-pages-$(node -p "require('./package.json').version").vsix"
-          npm run package -- --out "$RUNNER_TEMP/valareborn-assets/$editor"
-          cd "$RUNNER_TEMP/valareborn-assets"
-          sha256sum -- "$editor" > "$editor.sha256"
+          name: valareborn-editor
+          path: ${{ runner.temp }}/valareborn-assets
 
       - name: Vérifier et publier les fichiers testés
         env:
@@ -181,5 +210,31 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             "$archive" "$archive.sha256" "$package" "$package.sha256" "$editor" "$editor.sha256" \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "ValaReborn $version" --notes-file "$GITHUB_WORKSPACE/RELEASE-NOTES.md" \
-            --prerelease --latest=false
+             --title "ValaReborn $version" --notes-file "$GITHUB_WORKSPACE/RELEASE-NOTES.md" \
+             --prerelease --latest=false
+
+  publish-editor:
+    name: Publier ValaReborn Pages
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'pages-v')
+    needs: editor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: valareborn-editor
+          path: ${{ runner.temp }}/valareborn-assets
+
+      - name: Publier le VSIX testé
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: ${{ runner.temp }}/valareborn-assets
+        run: |
+          version="${GITHUB_REF_NAME#pages-v}"
+          editor="valareborn-pages-$version.vsix"
+          sha256sum --check --strict -- "$editor.sha256"
+          gh release create "$GITHUB_REF_NAME" "$editor" "$editor.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "ValaReborn Pages $version" --notes-from-tag --latest=false

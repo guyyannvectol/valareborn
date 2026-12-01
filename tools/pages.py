@@ -14,7 +14,10 @@ MODES = {
 }
 DIRECTIVES = ("component", "page", "title", "rendermode", "prerender")
 PRERENDER_VALUES = ("true", "false")
-DIRECTIVE = re.compile(r"@(" + "|".join(DIRECTIVES) + r") +(.+)")
+DIRECTIVE = re.compile(r"@(" + "|".join(DIRECTIVES) + r")[ \t]+(.+)")
+CODE_MARKER = r"^@code[ \t]*\{[ \t]*(?=\n|$)"
+# Shared with the editor's HTML projection. Stop recovery at the next
+# interpolation or HTML tag so one incomplete expression does not hide others.
 INTERPOLATION = (
     r'\{\{(?:(?:"""(?:(?!""")[\s\S])*"""|"(?!\"\")(?:\\.|[^"\\\n])*"|'
     r"'(?:\\.|[^'\\\n])*'|/\*[\s\S]*?\*/|//[^\n]*\n|"
@@ -38,7 +41,7 @@ class PageError(ValueError):
         self.end = end
 
 
-def split_page(source):
+def split_page(source, *, for_completion=False):
     directives = {}
     values = {}
     offset = 0
@@ -47,7 +50,12 @@ def split_page(source):
             break
         directive = line.rstrip("\r\n")
         match = DIRECTIVE.fullmatch(directive)
+        if re.fullmatch(CODE_MARKER, directive):
+            break
         if not match or match[1] in directives:
+            if for_completion:
+                offset += len(line)
+                continue
             raise PageError("directive de page inconnue ou dupliquée", offset, offset + len(directive))
         value = match[2].strip()
         start = offset + match.start(2) + len(match[2]) - len(match[2].lstrip())
@@ -57,23 +65,25 @@ def split_page(source):
     markup = source[offset:]
     code_start = None
     code = ""
-    marker = re.search(r"^@code[ \t]*\{[ \t]*\n", markup, re.M)
+    marker = re.search(CODE_MARKER + r"(?:\n|$)", markup, re.M)
     if marker:
         code_start = offset + marker.end()
-        markup, code = markup[:marker.start()], markup[marker.end():].rstrip()
-        if not code.endswith("\n}") and code != "}":
+        markup, code = markup[:marker.start()], markup[marker.end():]
+        trimmed = code.rstrip()
+        if trimmed.endswith("\n}") or trimmed == "}":
+            code = trimmed[:-1]
+        elif not for_completion:
             start = offset + marker.start()
             raise PageError("le bloc @code doit se terminer par } sur sa propre ligne", start, start + 5)
-        code = code[:-1]
     markup_start = offset + len(markup) - len(markup.lstrip())
-    return directives, values, markup.strip(), markup_start, code, code_start
+    return directives, values, markup.lstrip() if for_completion else markup.strip(), markup_start, code, code_start
 
 
 def vala_string(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def event_bindings(markup, markup_start, interpolations):
+def event_bindings(markup, markup_start, interpolations, *, for_completion):
     lower_markup = markup.lower()
     if not any(event in lower_markup for event in EVENT_TAGS):
         return []
@@ -112,6 +122,8 @@ def event_bindings(markup, markup_start, interpolations):
             elif event == "@onclick" and any(a[1].lower() == "data-vr-payload" for a in attrs):
                 message = "@onclick appelle une méthode sans argument"
             if message:
+                if for_completion:
+                    continue
                 raise PageError(message, markup_start + attr.start(), markup_start + attr.end())
             bindings.append((attr.start(), attr.end(), event, handler, markup_start + start))
         if tag == "plaintext":
@@ -120,17 +132,24 @@ def event_bindings(markup, markup_start, interpolations):
             closing = re.compile(rf"</{tag}(?=[\s/>])[^>]*>", re.I)
             match = closing.search(html, offset)
             offset = match.end() if match else len(html)
-    if bindings and manual is not None:
+    if bindings and manual is not None and not for_completion:
         raise PageError("utilisez les liaisons déclaratives ou data-vr-event dans cette page",
                         markup_start + manual.start(), markup_start + manual.end())
     return bindings
 
 
-def generate_page(source, filename):
-    directives, values, markup, markup_start, code, code_start = split_page(source)
+def generate_page(source, filename, *, for_completion=False):
+    directives, values, markup, markup_start, code, code_start = split_page(
+        source, for_completion=for_completion
+    )
     name = directives.get("component", "")
     if not re.fullmatch(r"[A-Z][A-Za-z0-9_]*", name):
-        raise PageError("@component doit déclarer un nom de classe Vala", *values.get("component", (0, 0)))
+        if not for_completion:
+            raise PageError("@component doit déclarer un nom de classe Vala", *values.get("component", (0, 0)))
+        name = "EditorPage"
+    if for_completion:
+        # Route registration is irrelevant to completion, even with an unfinished header.
+        directives = {}
     route = None
     title = name
     for key in ("page", "title"):
@@ -170,12 +189,12 @@ internal class {name} : ValaReborn.Component {{
     offset = 0
     interpolations = list(re.finditer(INTERPOLATION, markup))
     for match in interpolations:
-        if not match[1]:
+        if not match[1] and not for_completion:
             start = markup_start + match.start()
             raise PageError("expression {{ … }} non fermée", start, start + 2)
-    bindings = event_bindings(markup, markup_start, interpolations)
+    bindings = event_bindings(markup, markup_start, interpolations, for_completion=for_completion)
     replacements = [
-        (match.start(), match.end(), markup[match.start() + 2:match.end() - 2],
+        (match.start(), match.end(), markup[match.start() + 2:match.end() - (2 if match[1] else 0)],
          markup_start + match.start() + 2)
         for match in interpolations
     ]
@@ -194,10 +213,11 @@ internal class {name} : ValaReborn.Component {{
     parts.append(("".join(literals), None))
     for part, expression_start in parts:
         if expression_start is not None:
-            expression = part.strip()
-            if not expression:
+            expression = part if for_completion else part.strip()
+            if not for_completion and not expression:
                 raise PageError("expression {{ … }} vide", expression_start - 2, expression_start + len(part) + 2)
-            expression_start += len(part) - len(part.lstrip())
+            if not for_completion:
+                expression_start += len(part) - len(part.lstrip())
             wrapper = "GLib.Markup.escape_text (("
             mappings.append((expression_start, length + len(separator) + len(wrapper), len(expression)))
             fragment = wrapper + expression + "))"
@@ -238,7 +258,8 @@ internal class {name} : ValaReborn.Component {{
 """
     if code_start is not None:
         mappings.append((code_start, length + len(suffix), len(code)))
-    return "".join(fragments) + suffix + code + "}\n", mappings
+    closing = "\n}\n" if for_completion else "}\n"
+    return "".join(fragments) + suffix + code + closing, mappings
 
 
 def compile_page(path, output):

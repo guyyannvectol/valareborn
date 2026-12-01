@@ -14,6 +14,13 @@ async function main() {
         const project = join(root, 'project');
         const driver = join(root, 'driver');
         const passed = join(root, 'passed');
+        const user = join(root, 'data', 'User');
+        mkdirSync(user, { recursive: true });
+        if (!process.env.VR_TEST_VLS) {
+            writeFileSync(join(user, 'settings.json'), JSON.stringify({
+                'valaReborn.valaLanguageServerPath': join(root, 'missing-vala-language-server'),
+            }));
+        }
         mkdirSync(driver);
         writeFileSync(join(driver, 'package.json'), JSON.stringify({
             name: 'valareborn-test-driver', publisher: 'local', version: '0.0.0',
