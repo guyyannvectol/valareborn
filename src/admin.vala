@@ -29,63 +29,7 @@ namespace ValaReborn {
                 handle_admin_list (app, message, path, database, model, query, auth, relation, relation_label);
                 return;
             }
-            try {
-                var session = auth.session (message);
-                if (session == null) {
-                    auth.require_login (message);
-                    return;
-                }
-                string permission = model.table_name + ".";
-                bool can_view_relation = relation != null && session.allows (relation.target.table_name + ".view");
-                switch (method) {
-                    case "POST":
-                        var form = admin_form (app, message);
-                        if (form == null)
-                            return;
-                        if (!secure_equal (form.lookup ("csrf"), session.csrf_token)) {
-                            message.set_status (403, null);
-                            return;
-                        }
-                        var action = form.lookup ("action");
-                        if (action != "create" && action != "update" && action != "delete")
-                            throw new DatabaseError.INVALID_VALUE ("Action inconnue");
-                        if (!session.allows (permission + action)) {
-                            auth.permission_denied (message, session);
-                            return;
-                        }
-                        bool change_relation = relation != null && action != "delete" && form.lookup ("related") != null;
-                        if (change_relation && !can_view_relation) {
-                            auth.permission_denied (message, session);
-                            return;
-                        }
-                        var created = action == "create" ? create_schema.bind (form) : null;
-                        if (created != null && !created.valid) {
-                            var html = new StringBuilder ();
-                            auth.append_navigation (html, session);
-                            html.append_printf ("<h1>%s</h1>", Markup.escape_text (model.label));
-                            var choices = can_view_relation ? admin_many_choices (database, relation)
-                                : new GenericArray<Row> ();
-                            int label_index = can_view_relation
-                                ? admin_relation_label_index (relation.target.get_columns ()) : 0;
-                            admin_create_form (html, path, model.get_columns (), session,
-                                choices, label_index, can_view_relation ? relation_label : null, created,
-                                change_relation ? form : null);
-                            admin_relation_options (html, database, model.get_columns (), session);
-                            Application.respond (message, 400, "text/html; charset=utf-8", admin_document (html.str));
-                            return;
-                        }
-                        if (admin_change (database, model, action, form, change_relation ? relation : null))
-                            admin_redirect (message, path);
-                        else
-                            message.set_status (404, null);
-                        break;
-                    default:
-                        admin_method_not_allowed (message, "GET, HEAD, POST");
-                        break;
-                }
-            } catch (DatabaseError error) {
-                admin_error (message, error);
-            }
+            handle_admin_change (app, message, path, database, model, auth, relation, relation_label, create_schema);
         });
     }
 
@@ -109,15 +53,18 @@ namespace ValaReborn {
         }
     }
 
-    internal class AdminListResult : Object {
+    internal class AdminModelResult : Object {
         public uint status;
         public AccountSession? denied;
         public string? html;
+        public string? redirect;
 
-        public AdminListResult (uint status, AccountSession? denied = null, string? html = null) {
+        public AdminModelResult (uint status, AccountSession? denied = null, string? html = null,
+                                 string? redirect = null) {
             this.status = status;
             this.denied = denied;
             this.html = html;
+            this.redirect = redirect;
         }
     }
 
@@ -137,13 +84,13 @@ namespace ValaReborn {
                     if (error != null)
                         admin_error (message, error);
                     else
-                        reply_admin_list (message, auth, (AdminListResult) result);
+                        reply_admin_model (message, auth, (AdminModelResult) result);
                 });
             return;
         }
         try {
             var session = auth.session (message);
-            reply_admin_list (message, auth,
+            reply_admin_model (message, auth,
                 load_admin_list (path, database, model, input, auth, session, relation, relation_label));
         } catch (DatabaseError error) {
             admin_error (message, error);
@@ -156,36 +103,139 @@ namespace ValaReborn {
             relation, relation_label);
     }
 
-    private static AdminListResult load_admin_list (string path, Database database, Model model,
-                                                    AdminListQuery query, AdminAuth auth, AccountSession? session,
-                                                    ManyToMany? relation, string relation_label)
-                                                    throws DatabaseError {
+    private static AdminModelResult load_admin_list (string path, Database database, Model model,
+                                                      AdminListQuery query, AdminAuth auth, AccountSession? session,
+                                                      ManyToMany? relation, string relation_label)
+                                                      throws DatabaseError {
         if (session == null)
-            return new AdminListResult (303);
+            return new AdminModelResult (303);
         if (!session.allows (model.table_name + ".view"))
-            return new AdminListResult (403, session);
+            return new AdminModelResult (403, session);
         int offset = 0;
         if (query.offset != null && (!int.try_parse (query.offset, out offset) || offset < 0
             || offset > int.MAX - 20))
-            return new AdminListResult (400);
+            return new AdminModelResult (400);
         if (relation != null && !session.allows (relation.target.table_name + ".view")) {
             if (query.related_id != "")
-                return new AdminListResult (403, session);
+                return new AdminModelResult (403, session);
             relation = null;
         }
-        return new AdminListResult (200, null,
+        return new AdminModelResult (200, null,
             admin_page (path, database, model, offset, query, auth, session, relation, relation_label));
     }
 
-    private static void reply_admin_list (Soup.ServerMessage message, AdminAuth auth, AdminListResult result) {
-        if (result.status == 200)
-            Application.respond (message, 200, "text/html; charset=utf-8", result.html);
+    private static void reply_admin_model (Soup.ServerMessage message, AdminAuth auth, AdminModelResult result) {
+        if (result.html != null)
+            Application.respond (message, result.status, "text/html; charset=utf-8", result.html);
+        else if (result.redirect != null)
+            admin_redirect (message, result.redirect);
         else if (result.status == 303)
             auth.require_login (message);
-        else if (result.status == 403)
+        else if (result.denied != null)
             auth.permission_denied (message, result.denied);
+        else if (result.status == 405)
+            admin_method_not_allowed (message, "GET, HEAD, POST");
         else
             message.set_status (result.status, null);
+    }
+
+    private static void handle_admin_change (Application app, Soup.ServerMessage message, string path,
+                                             Database database, Model model, AdminAuth auth, ManyToMany? relation,
+                                             string relation_label, FormSchema create_schema) {
+        string? token = AdminAuth.session_token (message);
+        if (!valid_token (token)) {
+            auth.require_login (message);
+            return;
+        }
+        uint form_status = 405;
+        FormData? form = null;
+        if (message.get_method () == "POST")
+            form = read_admin_form (app, message, out form_status);
+        if (auth.executor != null && database == auth.database) {
+            app.run_database_with_rejection (message, auth.executor, database,
+                admin_change_work (path, model, auth, relation, relation_label, create_schema, token, form, form_status),
+                (message, result, error) => {
+                    if (error != null)
+                        admin_error (message, error);
+                    else
+                        reply_admin_model (message, auth, (AdminModelResult) result);
+                },
+                retry_after => admin_retry_page (path, form, retry_after));
+            return;
+        }
+        try {
+            reply_admin_model (message, auth,
+                submit_admin_change (path, database, model, auth, relation, relation_label, create_schema,
+                    auth.session (message), form, form_status));
+        } catch (DatabaseError error) {
+            admin_error (message, error);
+        }
+    }
+
+    private static string? admin_retry_page (string path, FormData? form, int retry_after) {
+        var action = form?.lookup ("action");
+        if (action != "create" && action != "update" && action != "delete")
+            return null;
+
+        // This response has no database state. Send the original controls back through the normal POST handler.
+        var html = new StringBuilder ("<h1>Serveur occupé</h1>");
+        html.append_printf ("<p role=\"alert\">Aucune modification n’a été effectuée. "
+            + "Votre saisie est conservée. Attendez %d s avant de réessayer.</p>"
+            + "<form method=\"post\" action=\"%s\">", retry_after, path);
+        foreach (unowned string name in form.get_names ()) {
+            html.append_printf ("<input type=\"hidden\" name=\"%s\" value=\"%s\">",
+                Markup.escape_text (name), Markup.escape_text (form.lookup (name)).replace ("\r", "&#13;"));
+        }
+        html.append_printf ("<button id=\"vr-admin-retry\" type=\"submit\">Réessayer</button></form>"
+            + "<p><a href=\"%s\">Annuler et revenir à la liste</a></p>"
+            + "<script>{const button = document.getElementById('vr-admin-retry');"
+            + "button.disabled = true;"
+            + "setTimeout(() => { button.disabled = false; }, %d * 1000);}</script>", path, retry_after);
+        return admin_document (html.str);
+    }
+
+    private static DatabaseWork admin_change_work (string path, Model model, AdminAuth auth, ManyToMany? relation,
+                                                    string relation_label, FormSchema create_schema, string token,
+                                                    FormData? form, uint form_status) {
+        return db => submit_admin_change (path, db, model, auth, relation, relation_label, create_schema,
+            new AuthStore (db).find_session (token), form, form_status);
+    }
+
+    private static AdminModelResult submit_admin_change (string path, Database database, Model model, AdminAuth auth,
+                                                          ManyToMany? relation, string relation_label,
+                                                          FormSchema create_schema, AccountSession? session,
+                                                          FormData? form, uint form_status) throws DatabaseError {
+        // Keep the login redirect ahead of method and form errors for an expired session.
+        if (session == null)
+            return new AdminModelResult (303);
+        if (form == null)
+            return new AdminModelResult (form_status);
+        if (!secure_equal (form.lookup ("csrf"), session.csrf_token))
+            return new AdminModelResult (403);
+        var action = form.lookup ("action");
+        if (action != "create" && action != "update" && action != "delete")
+            throw new DatabaseError.INVALID_VALUE ("Action inconnue");
+        if (!session.allows (model.table_name + "." + action))
+            return new AdminModelResult (403, session);
+        bool can_view_relation = relation != null && session.allows (relation.target.table_name + ".view");
+        bool change_relation = relation != null && action != "delete" && form.lookup ("related") != null;
+        if (change_relation && !can_view_relation)
+            return new AdminModelResult (403, session);
+        var created = action == "create" ? create_schema.bind (form) : null;
+        if (created != null && !created.valid) {
+            var html = new StringBuilder ();
+            auth.append_navigation (html, session);
+            html.append_printf ("<h1>%s</h1>", Markup.escape_text (model.label));
+            var choices = can_view_relation ? admin_many_choices (database, relation) : new GenericArray<Row> ();
+            int label_index = can_view_relation ? admin_relation_label_index (relation.target.get_columns ()) : 0;
+            admin_create_form (html, path, model.get_columns (), session,
+                choices, label_index, can_view_relation ? relation_label : null, created, change_relation ? form : null);
+            admin_relation_options (html, database, model.get_columns (), session);
+            return new AdminModelResult (400, null, admin_document (html.str));
+        }
+        if (admin_change (database, model, action, form, change_relation ? relation : null))
+            return new AdminModelResult (303, null, null, path);
+        return new AdminModelResult (404);
     }
 
     private static bool admin_change (Database database, Model model, string action,
