@@ -2,13 +2,13 @@
 
 ### Installer ValaReborn sur Debian 13 (amd64)
 
-[Télécharger ValaReborn 0.1.0-rc.3 pour Debian 13 amd64 (.deb)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.3/valareborn_0.1.0-rc.3_amd64.deb).
+[Télécharger ValaReborn 0.1.0-rc.4 pour Debian 13 amd64 (.deb)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.4/valareborn_0.1.0-rc.4_amd64.deb).
 
 Dans le dossier qui contient le paquet téléchargé :
 
 ```sh
 sudo apt update
-sudo apt install ./valareborn_0.1.0-rc.3_amd64.deb
+sudo apt install ./valareborn_0.1.0-rc.4_amd64.deb
 ```
 
 APT installe les outils Vala et les bibliothèques nécessaires. Vous pouvez
@@ -56,7 +56,7 @@ compteur, est réinitialisé à chaque redémarrage.
 | Fichier | Rôle |
 | --- | --- |
 | `pages/home.vr` | HTML de l’accueil, rendu côté serveur. |
-| `pages/counter.vr` | HTML et logique Vala du compteur interactif. |
+| `pages/counter.vr` | Compteur interactif : le bouton `@onclick="incrementer"` appelle une méthode Vala. |
 | `pages/form.vr` | HTML et logique Vala pour afficher le formulaire et ses résultats. |
 | `main.vala` | Démarrage, déclaration des routes et validation du formulaire. |
 

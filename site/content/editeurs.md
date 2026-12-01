@@ -25,13 +25,13 @@ Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --v
 
 ### Pages ValaReborn (`.vr`)
 
-Téléchargez [ValaReborn Pages 0.1.0 (`.vsix`)](/downloads/valareborn-pages-0.1.0.vsix).
+Téléchargez [ValaReborn Pages 0.1.4 (`.vsix`)](/downloads/valareborn-pages-0.1.4.vsix).
 Dans VSCodium, ouvrez la vue **Extensions** → **…** → **Installer à partir
 de VSIX…**, puis sélectionnez le fichier téléchargé. Vous pouvez aussi
 l’installer depuis un terminal :
 
 ```sh
-codium --install-extension /chemin/vers/valareborn-pages-0.1.0.vsix
+codium --install-extension /chemin/vers/valareborn-pages-0.1.4.vsix
 valareborn new mon-app
 codium mon-app
 ```
@@ -39,7 +39,7 @@ codium mon-app
 Ouvrez `pages/counter.vr`. L’extension **ValaReborn Pages** colore les
 directives, le HTML et le Vala. Elle propose les directives dans l’en-tête
 et le HTML dans le balisage. Par exemple, utilisez
-`Ctrl+Espace` après `@rendermode ` ou après `<sec`. Les diagnostics du
+`Ctrl+Espace` après `@rendermode `, `<sec` ou `<button @on`. Les diagnostics du
 compilateur de pages apparaissent dans le fichier et dans **Problèmes** au fil
 de la saisie. Le `.vsix` embarque ce compilateur et requiert Python 3 ; ni le
 Marketplace Microsoft, ni un clone du framework, ni `valareborn run` ne
@@ -65,7 +65,7 @@ Pour fabriquer le `.vsix` depuis les sources, avec Node.js 22+ et Python 3 :
 cd editors/vscodium
 npm ci
 mkdir -p ../../dist
-npm run package -- --out ../../dist/valareborn-pages-0.1.0.vsix
+npm run package -- --out ../../dist/valareborn-pages-0.1.4.vsix
 ```
 
 ### Fichiers Vala (`.vala`)

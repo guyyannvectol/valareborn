@@ -1,6 +1,6 @@
 ## Écrire le compteur
 
-Créez un projet avec la version de développement de `valareborn new`
+Créez un projet avec `valareborn new` (ValaReborn 0.1.0-rc.4 ou plus récent)
 ([guide du premier projet](/docs/application/)). Ouvrez `pages/counter.vr` :
 
 ```html pages/counter.vr
