@@ -778,8 +778,8 @@ temporaires, `ATTACH`, par exemple). Après une erreur de connexion, le
 travail échoue et le suivant ouvre une nouvelle connexion ; aucune écriture
 n’est rejouée automatiquement. Le callback de réponse est appelé sur le
 contexte serveur si la requête est toujours active. `AdminAuth.with_executor`
-active la connexion asynchrone et les lectures des modèles montés avec le
-même objet `Database` que l’`AuthStore`.
+active la connexion et la déconnexion asynchrones, ainsi que les lectures et
+les écritures des modèles montés avec le même objet `Database` que l’`AuthStore`.
 
 `DatabaseExecutor.close()` refuse les nouveaux travaux, termine ceux déjà
 lancés et renvoie `IOError.CLOSED` aux callbacks des travaux encore en file.

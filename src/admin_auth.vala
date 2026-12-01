@@ -174,18 +174,55 @@ namespace ValaReborn {
             var form = admin_form (app, message);
             if (form == null)
                 return;
-            string? token = read_cookie (message, SESSION_COOKIE);
-            var account = store.find_session (token);
-            if (account == null) {
+            string? token = session_token (message);
+            if (!valid_token (token)) {
                 require_login (message);
                 return;
             }
-            if (!secure_equal (form.lookup ("csrf"), account.csrf_token)) {
+            string? csrf = form.lookup ("csrf");
+            if (executor != null) {
+                app.run_database (message, executor, database, logout_work (token, csrf),
+                    (message, result, error) => {
+                        if (error != null)
+                            admin_error (message, error);
+                        else
+                            finish_logout (app, message, (LogoutResult) result);
+                    });
+                return;
+            }
+            finish_logout (app, message, check_logout (store, token, csrf));
+        }
+
+        private class LogoutResult : Object {
+            public bool forbidden;
+            public bool signed_out;
+        }
+
+        private static LogoutResult check_logout (AuthStore store, string token, string? csrf) throws DatabaseError {
+            var result = new LogoutResult ();
+            var account = store.find_session (token);
+            if (account == null)
+                return result;
+            if (!secure_equal (csrf, account.csrf_token)) {
+                result.forbidden = true;
+                return result;
+            }
+            store.sign_out (token);
+            result.signed_out = true;
+            return result;
+        }
+
+        private static DatabaseWork logout_work (string token, string? csrf) {
+            return db => check_logout (new AuthStore (db), token, csrf);
+        }
+
+        private void finish_logout (Application app, Soup.ServerMessage message, LogoutResult result) {
+            if (result.forbidden) {
                 message.set_status (403, null);
                 return;
             }
-            store.sign_out (token);
-            set_cookie (app, message, SESSION_COOKIE, "", home, 0);
+            if (result.signed_out)
+                set_cookie (app, message, SESSION_COOKIE, "", home, 0);
             require_login (message);
         }
 
@@ -260,7 +297,7 @@ namespace ValaReborn {
         return form;
     }
 
-    private static FormData? read_admin_form (Application app, Soup.ServerMessage message, out uint status) {
+    internal static FormData? read_admin_form (Application app, Soup.ServerMessage message, out uint status) {
         if (!app.same_origin (message)) {
             status = 403;
             return null;
