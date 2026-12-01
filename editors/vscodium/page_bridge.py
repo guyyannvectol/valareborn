@@ -1,0 +1,113 @@
+"""Analyze an unsaved page using the compiler shipped alongside this bridge."""
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+from pages import DIRECTIVES, MODES, PRERENDER_VALUES, PageError, generate_page
+
+
+def utf16(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def utf16_offsets(text, offsets):
+    result = {}
+    previous = total = 0
+    for offset in sorted(set(offsets)):
+        total += utf16(text[previous:offset])
+        result[offset] = total
+        previous = offset
+    return result
+
+
+def diagnostic(source, start, end, message, origin="ValaReborn", severity="error"):
+    return {
+        "start": utf16(source[:start]),
+        "end": utf16(source[:end]),
+        "message": message,
+        "source": origin,
+        "severity": severity,
+    }
+
+
+def vala_options():
+    try:
+        result = subprocess.run(
+            ["pkg-config", "--variable=vapidir", "valareborn"],
+            capture_output=True, text=True, timeout=3, check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    directory = result.stdout.strip()
+    if not directory or not (Path(directory) / "valareborn.vapi").is_file():
+        return []
+    return ["--vapidir=" + directory, "--pkg=valareborn"]
+
+
+def vala_diagnostics(source, generated, mappings, options):
+    line_offsets = [0] + [match.end() for match in re.finditer("\n", generated)]
+    with tempfile.TemporaryDirectory(prefix="valareborn-editor-") as directory:
+        path = Path(directory) / "page.vala"
+        path.write_text(generated, encoding="utf-8")
+        try:
+            result = subprocess.run(
+                ["valac", "--ccode", "--library=vr_editor", "--no-color",
+                 "--directory=" + directory, *options, str(path)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return []
+
+    pattern = re.compile(
+        re.escape(str(path)) + r":(\d+)\.(\d+)(?:-(\d+)\.(\d+))?: (error|warning): (.*)"
+    )
+    diagnostics = []
+    for line in result.stderr.splitlines():
+        match = pattern.fullmatch(line)
+        if not match:
+            continue
+        row, col, end_row, end_col, severity, message = match.groups()
+        start = line_offsets[int(row) - 1] + int(col) - 1
+        # valac reports Unicode character columns and an inclusive end.
+        end = line_offsets[int(end_row or row) - 1] + int(end_col or col)
+        for original, projected, length in mappings:
+            if projected <= start <= projected + length:
+                diagnostics.append(diagnostic(
+                    source, original + start - projected,
+                    original + min(end - projected, length), message, "valac", severity,
+                ))
+                break
+    return diagnostics
+
+
+def analyze(source, options):
+    try:
+        generated, mappings = generate_page(source, "page.vr")
+    except PageError as error:
+        return {"diagnostics": [diagnostic(source, error.start, error.end, str(error))]}
+
+    diagnostics = vala_diagnostics(source, generated, mappings, options) if options and mappings else []
+    original_offsets = utf16_offsets(source, (o + delta for o, _, n in mappings for delta in (0, n)))
+    projected_offsets = utf16_offsets(generated, (p + delta for _, p, n in mappings for delta in (0, n)))
+    return {
+        "diagnostics": diagnostics,
+        "generated": generated,
+        "mappings": [
+            [original_offsets[o], projected_offsets[p], original_offsets[o + n] - original_offsets[o]]
+            for o, p, n in mappings
+        ],
+        "valaOptions": options,
+    }
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--metadata"]:
+        result = {"directives": DIRECTIVES, "modes": list(MODES), "prerender": PRERENDER_VALUES}
+    else:
+        source = json.load(sys.stdin)
+        result = analyze(source, vala_options())
+    print(json.dumps(result))

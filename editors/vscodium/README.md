@@ -1,0 +1,27 @@
+# ValaReborn Pages
+
+Ouvrez les fichiers `.vr` d’un projet ValaReborn pour obtenir la coloration
+des directives, du HTML et du Vala, des suggestions et des diagnostics
+sur le texte en cours d’édition.
+L’extension requiert Python 3. Avec le paquet Debian ValaReborn installé,
+elle utilise également `valac` pour vérifier le Vala des pages. Installez
+`vala-language-server` pour les suggestions dans `@code` et `{{ … }}`.
+
+Voir le [guide des éditeurs](https://valareborn.com/docs/editeurs/).
+
+## Vérification depuis les sources
+
+Après `npm ci`, `npm test` vérifie les diagnostics et leurs positions.
+Les cas `valac` utilisent la VAPI du paquet ValaReborn si elle est installée.
+Pour tester le `.vsix` dans un VSCodium graphique avec ce paquet installé :
+
+```sh
+npm run test:codium -- /chemin/vers/valareborn-pages-0.1.0.vsix
+VR_TEST_VLS=1 npm run test:codium -- /chemin/vers/valareborn-pages-0.1.0.vsix
+```
+
+Le deuxième test vérifie aussi la complétion Vala et requiert
+`vala-language-server` dans le `PATH`. Le test utilise un profil VSCodium
+temporaire. Pour une installation différente de Debian, les variables `CODIUM`
+et `CODIUM_EXECUTABLE` désignent respectivement la commande `codium` et le
+binaire graphique.
