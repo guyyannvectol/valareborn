@@ -30,6 +30,15 @@ Les permissions sont `<table>.view`, `.create`, `.update` et `.delete`. Pour mod
 3. Montez un modèle à l’adresse d’accueil avec `mount_admin (app, "/admin/", db, tasks, auth)`. L’admin redirige vers cette adresse après connexion.
 4. Montez les autres modèles avec la même instance d’`AdminAuth`, par exemple sous `/admin/projects/`.
 
+Dans votre application, les commandes `account …` ci-dessus ne sont pas
+fournies par la bibliothèque. Initialisez les comptes à partir d’une
+commande de votre application, après les migrations et avec la même base que
+le serveur. Utilisez `store.bootstrap_admin (username, password)` pour le
+premier compte, puis `store.create_account (username, password)` et
+`store.set_permission (username, "tasks.view", true)` pour un compte
+lecteur. Accordez aussi `"projects.view"` si ce lecteur doit voir les projets
+liés. Lisez les mots de passe sur l’entrée standard.
+
 Les sessions expirent après huit heures ; elles sont révoquées en base à la déconnexion. Les mots de passe sont hachés par PBKDF2-HMAC-SHA-256, avec sel et 600 000 itérations. L’admin utilise un cookie `HttpOnly`, `SameSite=Lax` et `Secure` en HTTPS. Les modifications, la connexion et la déconnexion vérifient l’origine et un jeton CSRF.
 
 ## Exécuter les lectures hors de la boucle serveur

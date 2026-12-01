@@ -91,6 +91,8 @@ ou un attribut entre guillemets. Pour ajouter une page routée, déclarez
 `@component`, `@page` et, selon vos besoins, `@title`, `@rendermode` et
 `@prerender`. Ajoutez le fichier à la liste `pages` de `meson.build` et
 appelez `NomDePage.register (app)` dans `main.vala`.
+Si la page doit recevoir des données dans son constructeur, utilisez
+[une fabrique de route](/docs/routage/#routes-parametrees-et-middleware).
 
 Pour passer le compteur au mode WebAssembly, suivez
 [l’exemple du premier composant](/docs/premier-composant/).
