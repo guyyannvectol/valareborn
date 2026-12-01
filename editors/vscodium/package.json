@@ -4,11 +4,12 @@
   "description": "Completions and diagnostics for ValaReborn .vr pages.",
   "publisher": "valareborn",
   "version": "0.1.6",
+  "license": "MIT",
   "repository": "https://github.com/guyyannvectol/valareborn.git",
   "engines": { "vscode": "^1.85.0" },
   "categories": ["Programming Languages"],
   "main": "./dist/extension.cjs",
-  "files": ["dist", "syntaxes", "language-configuration.json", "THIRD_PARTY_NOTICES.md"],
+  "files": ["dist", "syntaxes", "language-configuration.json", "LICENSE", "THIRD_PARTY_NOTICES.md"],
   "activationEvents": ["onLanguage:valareborn"],
   "scripts": {
     "build": "node build.cjs",

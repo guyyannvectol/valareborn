@@ -43,6 +43,7 @@ jobs:
           release_dir="$RUNNER_TEMP/valareborn-release"
           bash tools/package-release.sh "$release_dir"
           (cd "$release_dir" && sha256sum --check --strict -- *.tar.gz.sha256)
+          tar -xOzf "$release_dir"/*.tar.gz "valareborn-$(cat VERSION)/LICENSE" | cmp LICENSE
           python3 tools/validate-release.py --archive "$release_dir"/*.tar.gz
 
       - name: Mettre l’archive et sa somme à disposition

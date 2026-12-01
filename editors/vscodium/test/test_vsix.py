@@ -18,6 +18,11 @@ def call_bridge(bridge, source, mode):
 
 with tempfile.TemporaryDirectory(prefix="valareborn-vsix-") as directory:
     with ZipFile(sys.argv[1]) as archive:
+        extension = Path(__file__).resolve().parents[1]
+        assert archive.read("extension/LICENSE.txt") == (extension.parent.parent / "LICENSE").read_bytes()
+        assert archive.read("extension/THIRD_PARTY_NOTICES.md") == (
+            extension / "THIRD_PARTY_NOTICES.md"
+        ).read_bytes()
         for name in ("page_bridge.py", "pages.py"):
             archive.extract(f"extension/dist/{name}", directory)
     bridge = Path(directory) / "extension/dist/page_bridge.py"

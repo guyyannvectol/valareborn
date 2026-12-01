@@ -23,6 +23,7 @@ meson setup "$work/build" "$root" --prefix=/usr --buildtype=release --wrap-mode=
 meson compile -C "$work/build"
 stage="$work/package"
 meson install -C "$work/build" --no-rebuild --destdir "$stage"
+install -Dm644 "$root/LICENSE" "$stage/usr/share/doc/valareborn/copyright"
 mkdir -p -- "$stage/DEBIAN"
 cat > "$stage/DEBIAN/control" <<EOF
 Package: valareborn

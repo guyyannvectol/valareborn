@@ -10,6 +10,14 @@ initialisation des comptes, travail SQL hors de la boucle serveur,
 origine publique derrière Nginx et fabrique `add_page_route` pour une
 page `.vr` dont le constructeur prend une dépendance.
 
+Le framework et le code propre de ValaReborn Pages sont sous licence MIT.
+Le VSIX conserve les notices des dépendances embarquées.
+
+Limite de cette révision : les lectures asynchrones de l’admin ouvrent
+un thread et une connexion SQL par travail. Sous charge, la file bornée
+peut allonger la latence et renvoyer `503` ; cette révision ne fournit
+pas de garantie de débit ou de latence pour l’admin.
+
 | Fichier | Usage |
 | --- | --- |
 | `valareborn_0.1.0-rc.7_amd64.deb` | Installation sur Debian 13 amd64 (version APT `0.1.0~rc.7`) |
