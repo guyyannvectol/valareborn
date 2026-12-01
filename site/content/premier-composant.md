@@ -35,7 +35,8 @@ repart à zéro, et la valeur du premier reste indépendante.
 
 ## Exécuter le compteur dans le navigateur
 
-Sur Debian, installez une fois les outils avec `sudo apt install clang lld
+Avec ValaReborn 0.1.0-rc.5 ou plus récent, installez une fois les outils
+sur Debian avec `sudo apt install clang lld
 wasi-libc`, puis remplacez `@rendermode InteractiveServer` par
 `@rendermode InteractiveWebAssembly`. Le bouton, l’affichage et le bloc
 `@code` restent identiques. `valareborn run` construit le module et le sert

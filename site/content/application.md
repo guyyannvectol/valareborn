@@ -2,13 +2,13 @@
 
 ### Installer ValaReborn sur Debian 13 (amd64)
 
-[Télécharger ValaReborn 0.1.0-rc.4 pour Debian 13 amd64 (.deb)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.4/valareborn_0.1.0-rc.4_amd64.deb).
+[Télécharger ValaReborn 0.1.0-rc.5 pour Debian 13 amd64 (.deb)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.5/valareborn_0.1.0-rc.5_amd64.deb).
 
 Dans le dossier qui contient le paquet téléchargé :
 
 ```sh
 sudo apt update
-sudo apt install ./valareborn_0.1.0-rc.4_amd64.deb
+sudo apt install ./valareborn_0.1.0-rc.5_amd64.deb
 ```
 
 APT installe les outils Vala et les bibliothèques nécessaires. Vous pouvez
