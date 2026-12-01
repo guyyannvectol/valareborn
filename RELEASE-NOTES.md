@@ -13,10 +13,12 @@ page `.vr` dont le constructeur prend une dépendance.
 Le framework et le code propre de ValaReborn Pages sont sous licence MIT.
 Le VSIX conserve les notices des dépendances embarquées.
 
-Limite de cette révision : les lectures asynchrones de l’admin ouvrent
-un thread et une connexion SQL par travail. Sous charge, la file bornée
-peut allonger la latence et renvoyer `503` ; cette révision ne fournit
-pas de garantie de débit ou de latence pour l’admin.
+L’admin réutilise par défaut quatre workers et leurs connexions SQL au
+lieu de créer un thread et une connexion par travail. La file FIFO
+accepte jusqu’à 64 travaux en attente et renvoie `503` lorsqu’elle est
+pleine. Les requêtes d’un superutilisateur évitent une lecture de
+permissions redondante. Cette révision ne garantit pas de débit ni
+de latence pour l’admin.
 
 | Fichier | Usage |
 | --- | --- |
