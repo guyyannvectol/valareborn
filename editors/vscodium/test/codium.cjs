@@ -5,16 +5,26 @@ const vscode = require('vscode');
 
 async function run() {
     const root = vscode.workspace.workspaceFolders[0].uri;
+    const home = await vscode.workspace.openTextDocument(vscode.Uri.joinPath(root, 'pages', 'home.vr'));
+    await vscode.window.showTextDocument(home);
+    assert.equal(home.languageId, 'valareborn');
+    const extension = vscode.extensions.getExtension('valareborn.valareborn-pages');
+    const deadline = Date.now() + 5000;
+    while (!extension.isActive && Date.now() < deadline) {
+        await delay(50);
+    }
+    assert(extension.isActive, 'Opening a .vr file must activate the installed extension');
     const document = await vscode.workspace.openTextDocument(vscode.Uri.joinPath(root, 'pages', 'counter.vr'));
-    const editor = await vscode.window.showTextDocument(document);
+    let editor = await vscode.window.showTextDocument(document);
     const original = document.getText();
     assert.equal(document.languageId, 'valareborn');
-    await vscode.extensions.getExtension('valareborn.valareborn-pages').activate();
 
     async function setSource(source) {
         const range = new vscode.Range(document.positionAt(0), document.positionAt(document.getText().length));
         assert(await editor.edit(edit => edit.replace(range, source)));
         assert(document.isDirty);
+        // The editor updates its grammar and bracket tree after a buffer replacement.
+        await delay(150);
     }
 
     function at(needle, after = false) {
@@ -23,15 +33,23 @@ async function run() {
         return document.positionAt(offset + (after ? needle.length : 0));
     }
 
-    async function suggest(position, label) {
+    async function suggest(position, label, trigger) {
         editor.selection = new vscode.Selection(position, position);
         const result = await vscode.commands.executeCommand(
-            'vscode.executeCompletionItemProvider', document.uri, position,
+            'vscode.executeCompletionItemProvider', document.uri, position, trigger,
         );
         const item = result.items.find(item => item.label === label);
         assert(item, `Missing ${label} at ${position.line}:${position.character}: ${
             result.items.slice(0, 20).map(item => item.label).join(', ')}`);
         return item;
+    }
+
+    async function typeAt(needle, text) {
+        const position = at(needle, true);
+        editor.selection = new vscode.Selection(position, position);
+        for (const character of text) {
+            await vscode.commands.executeCommand('type', { text: character });
+        }
     }
 
     async function apply(item) {
@@ -75,13 +93,92 @@ async function run() {
     await suggest(at('@ti', true), '@title');
     await suggest(at('@prerender ', true), 'true');
     await suggest(at('@prerender ', true), 'false');
+    await setSource(original.replace('InteractiveServer', 'InteractiveAut'));
+    await apply(await suggest(at('@rendermode Inter', true), 'InteractiveAuto'));
+    assert(document.getText().includes('@rendermode InteractiveAuto\n'));
     await setSource(original.slice(0, original.indexOf('@code')) + '@co');
     await suggest(at('\n@co', true), '@code');
 
+    await setSource('@component CounterPage\n@code {');
+    await apply(await suggest(at('@code {', true), '@code', '{'));
+    assert.match(document.getText(), /^@component CounterPage\n\n@code \{\n[ \t]*\n\}$/);
+
+    await setSource('@component CounterPage\n@code ');
+    const opener = at('@code ', true);
+    editor.selection = new vscode.Selection(opener, opener);
+    await vscode.commands.executeCommand('type', { text: '{' });
+    await delay(500);
+    await vscode.commands.executeCommand('acceptSelectedSuggestion');
+    assert.match(document.getText(), /^@component CounterPage\n\n@code \{\n[ \t]*\n\}$/);
+
+    const method = '@component CounterPage\n\n@code {\n    private int do_something () ';
+    await setSource(method + '\n}\n');
+    const blockBrace = at('@code ', true);
+    editor.selection = new vscode.Selection(blockBrace, blockBrace);
+    await vscode.commands.executeCommand('editor.action.jumpToBracket');
+    assert.equal(editor.selection.active.line, 4, 'The @code delimiters must form a bracket pair');
+    await typeAt('do_something () ', '{');
+    assert.equal(document.getText(), method + '{}\n}\n');
+    assert.equal(editor.selection.active.character, '    private int do_something () {'.length);
+    await vscode.commands.executeCommand('type', { text: '\n' });
+    assert.match(document.getText(), /do_something \(\) \{\n[ \t]+\n    \}\n\}\n$/);
+
+    for (const [prefix, text, expected] of [
+        ['    private int f ', '(', '()'],
+        ['    private int', '[', '[]'],
+        ['    private string s = ', '"', '""'],
+        ['    private char c = ', "'", "''"],
+        ['    // commentaire ', '{', '{'],
+        ['    private string s = "texte ', '{', '{'],
+    ]) {
+        const start = '@component CounterPage\n\n@code {\n';
+        await setSource(start + prefix + '\n}\n');
+        await typeAt(prefix, text);
+        assert.equal(document.getText(), start + prefix + expected + '\n}\n');
+    }
+
+    await setSource('@component CounterPage\n\n<p>avant </p>');
+    await typeAt('<p>avant ', '{{');
+    assert.match(document.getText(), /<p>avant \{\{\}\}<\/p>/);
+
+    await setSource('@component CounterPage\n\n<input value="">');
+    await typeAt('value="', '{{');
+    assert.match(document.getText(), /<input value="\{\{\}\}">/);
+
+    const markupOnly = original.slice(0, original.indexOf('@code'));
+    await setSource(markupOnly + 'div');
+    await apply(await suggest(at('\ndiv', true), 'div'));
+    assert.match(document.getText(), /\n<div><\/div>\s*$/);
+    await setSource(document.getText().trimEnd() + '\n\n@cod');
+    await apply(await suggest(at('\n@cod', true), '@code'));
+    assert.match(document.getText(), /\n@code \{\n[ \t]*\n\}\s*$/);
+
     await setSource(original.replace('<h1>Compteur</h1>', '<sec'));
+    await suggest(at('<', true), 'section', '<');
     const tag = await suggest(at('<sec', true), 'section');
     await apply(tag);
     assert(document.getText().includes('<section'));
+
+    await setSource(original.replace('<h1>Compteur</h1>', '<input >'));
+    await suggest(at('<input ', true), 'type', ' ');
+    await suggest(at('<input ', true), 'data-vr-focus', ' ');
+    await setSource(original.replace('<h1>Compteur</h1>', '<button data-vr-'));
+    await suggest(at('button data-vr-', true), 'data-vr-event');
+    await suggest(at('button data-vr-', true), 'data-vr-payload');
+    await setSource(original.replace('<h1>Compteur</h1>', '<button @on'));
+    await suggest(at('button @on', true), '@onclick');
+    await setSource(original.replace('<h1>Compteur</h1>', '<form @on'));
+    await suggest(at('form @on', true), '@onsubmit');
+    await setSource(original.replace('<h1>Compteur</h1>', '<p>&am</p>'));
+    await suggest(at('&am', true), '&amp;', '&');
+    await setSource(original.replace('<h1>Compteur</h1>', '<input type="">'));
+    await suggest(at('type="', true), 'checkbox', '"');
+    await setSource(original.replace('<h1>Compteur</h1>', '<form>\n</'));
+    await apply(await suggest(at('\n</', true), '/form', '/'));
+    assert(document.getText().includes('</form>'));
+    await setSource(original.replace('{{ count.to_string () }}', '{{ count.to_string ()')
+        .replace('<p><a', '<section><a'));
+    await suggest(at('<section', true), 'section');
 
     await setSource(original.replace('InteractiveServer', 'Invalide'));
     await diagnostics('Invalide', 'ValaReborn', 'mode de rendu inconnu');
@@ -100,6 +197,13 @@ async function run() {
     await diagnostics();
 
     if (process.env.VR_TEST_VLS) {
+        await setSource(method + '{}\n}\n');
+        const afterBrace = await vscode.commands.executeCommand(
+            'vscode.executeCompletionItemProvider', document.uri, at('do_something () {', true), '{',
+        );
+        assert(!afterBrace.items.some(item => item.kind !== vscode.CompletionItemKind.Text),
+            'Typing { in Vala must not trigger symbol suggestions');
+
         await setSource(original.replace('count.to_string ()', '"é😀" + count.ab'));
         const expression = await suggest(at('"é😀" + count.ab', true), 'abs');
         await apply(expression);
@@ -109,6 +213,30 @@ async function run() {
         const member = await suggest(at('count.ab', true), 'abs');
         await apply(member);
         assert(document.getText().includes('count = count.abs ();'));
+
+        await setSource(original.replace('InteractiveServer', 'Inte')
+            .replace('count++;', 'count = count.ab;').replace(/\n\}\s*$/, ''));
+        await suggest(at('count.ab', true), 'abs');
+
+        await setSource(original.replace('{{ count.to_string () }}', '{{ count.ab'));
+        await apply(await suggest(at('{{ count.ab', true), 'abs'));
+        assert(document.getText().includes('{{ count.abs ()</output>'));
+
+        await setSource(original.replace('{{ count.to_string () }}',
+            '{{ count.ab</output>\n<output>{{ count.to_st }}'));
+        await suggest(at('{{ count.to_st', true), 'to_string', '.');
+
+        await setSource(original.replace('count++;', '// count.ab'));
+        const comment = await vscode.commands.executeCommand(
+            'vscode.executeCompletionItemProvider', document.uri, at('// count.ab', true), '.',
+        );
+        assert(!comment.items.some(item => item.label === 'abs'));
+    } else {
+        await setSource(original.replace('count++;', 'count = count.ab;'));
+        const result = await vscode.commands.executeCommand(
+            'vscode.executeCompletionItemProvider', document.uri, at('count.ab', true), '.',
+        );
+        assert(!result.items.some(item => item.kind === vscode.CompletionItemKind.Method));
     }
     assert(document.isDirty);
     console.log(`VSCodium: VSIX, mode de rendu, HTML, diagnostics .vr/Vala${process.env.VR_TEST_VLS

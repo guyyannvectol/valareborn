@@ -61,6 +61,26 @@ class PageTests(unittest.TestCase):
             self.assertEqual(original[start * 2:(start + size) * 2],
                              generated[projection * 2:(projection + size) * 2])
 
+    def test_interpolation_recovery_and_literals(self):
+        source = (
+            '@component Exemple\n\n<p>{{ count.ab</p>\n'
+            '<p>{{ "}}" + count.to_string () }}</p>\n'
+            '<p>{{ count /* }} */ }}</p>\n'
+        )
+        result = analyze(source, [])
+        self.assertIn("non fermée", result["diagnostics"][0]["message"])
+        self.assertEqual(
+            [source[start:start + size] for start, _, size in result["mappings"]],
+            [" count.ab", ' "}}" + count.to_string () ', " count /* }} */ "],
+        )
+        self.assertEqual(analyze(source.replace("{{ count.ab", ""), [])["diagnostics"], [])
+
+    def test_code_after_header_without_markup(self):
+        source = "@component\tExemple\n@code {\n    public int x = 1;\n}\n"
+        result = analyze(source, vala_options())
+        self.assertEqual([item for item in result["diagnostics"] if item["severity"] == "error"], [])
+        self.assertEqual(len(result["mappings"]), 1)
+
     def test_generated_starter(self):
         for name, source in starter.STARTER.items():
             if name.endswith(".vr"):

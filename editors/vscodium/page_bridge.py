@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from pages import DIRECTIVES, MODES, PRERENDER_VALUES, PageError, generate_page
+from pages import CODE_MARKER, DIRECTIVES, INTERPOLATION, MODES, PRERENDER_VALUES, PageError, generate_page
 
 
 def utf16(text):
@@ -84,17 +84,19 @@ def vala_diagnostics(source, generated, mappings, options):
     return diagnostics
 
 
-def analyze(source, options):
+def page_diagnostics(source, options):
     try:
         generated, mappings = generate_page(source, "page.vr")
     except PageError as error:
-        return {"diagnostics": [diagnostic(source, error.start, error.end, str(error))]}
+        return [diagnostic(source, error.start, error.end, str(error))]
+    return vala_diagnostics(source, generated, mappings, options) if options and mappings else []
 
-    diagnostics = vala_diagnostics(source, generated, mappings, options) if options and mappings else []
+
+def project(source, options):
+    generated, mappings = generate_page(source, "page.vr", for_completion=True)
     original_offsets = utf16_offsets(source, (o + delta for o, _, n in mappings for delta in (0, n)))
     projected_offsets = utf16_offsets(generated, (p + delta for _, p, n in mappings for delta in (0, n)))
     return {
-        "diagnostics": diagnostics,
         "generated": generated,
         "mappings": [
             [original_offsets[o], projected_offsets[p], original_offsets[o + n] - original_offsets[o]]
@@ -104,10 +106,21 @@ def analyze(source, options):
     }
 
 
+def analyze(source, options):
+    return {"diagnostics": page_diagnostics(source, options), **project(source, options)}
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--metadata"]:
-        result = {"directives": DIRECTIVES, "modes": list(MODES), "prerender": PRERENDER_VALUES}
+        result = {
+            "directives": DIRECTIVES, "modes": list(MODES), "prerender": PRERENDER_VALUES,
+            "codeMarker": CODE_MARKER, "interpolation": INTERPOLATION,
+        }
     else:
         source = json.load(sys.stdin)
-        result = analyze(source, vala_options())
+        options = vala_options()
+        if sys.argv[1:] == ["--diagnostics"]:
+            result = page_diagnostics(source, options)
+        else:
+            result = project(source, options)
     print(json.dumps(result))

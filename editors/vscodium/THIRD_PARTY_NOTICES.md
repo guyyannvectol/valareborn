@@ -1,9 +1,12 @@
 # Bundled dependencies
 
-- `vscode-html-languageservice` and `vscode-uri`: Copyright (c) Microsoft
+- `@vscode/emmet-helper`, `jsonc-parser`, `vscode-html-languageservice` and
+  `vscode-uri`: Copyright (c) Microsoft
 - `@vscode/l10n`, `vscode-jsonrpc`, `vscode-languageserver-textdocument`
   and `vscode-languageserver-types`: Copyright (c) Microsoft Corporation.
   All rights reserved.
+- `emmet`, `@emmetio/abbreviation`, `@emmetio/css-abbreviation` and
+  `@emmetio/scanner`: Copyright (c) 2020 Sergey Chikuyonok <serge.che@gmail.com>
 
 ## MIT License
 
