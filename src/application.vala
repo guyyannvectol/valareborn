@@ -89,7 +89,7 @@ namespace ValaReborn {
                 if (root == null)
                     not_found (request.message);
                 else
-                    application.serve_page (request.message, title, root, mode);
+                    application.respond_page (request.message, title, root, mode);
             };
         }
 
@@ -231,7 +231,7 @@ namespace ValaReborn {
             if (asset != null)
                 serve_asset (message, asset, query);
             else
-                serve_page (message, page.title, page.factory (), page.mode);
+                respond_page (message, page.title, page.factory (), page.mode);
         }
 
         private void serve_asset (Soup.ServerMessage message, Asset asset, HashTable<string, string>? query) {
@@ -250,7 +250,9 @@ namespace ValaReborn {
             message.set_status (200, null);
         }
 
-        private void serve_page (Soup.ServerMessage message, string title, Mount root, RenderMode? mode) {
+        /** Render an HTML response from an HTTP handler, including non-200 form responses. */
+        public void respond_page (Soup.ServerMessage message, string title, Mount root,
+                                  RenderMode? mode = null, uint status = 200) {
             message.get_response_headers ().replace ("Cache-Control", "no-store");
             try {
                 var page = render_page (root, mode, false);
@@ -269,7 +271,7 @@ namespace ValaReborn {
                     page.expires_at = get_monotonic_time () + 30 * TimeSpan.SECOND;
                     pending.insert (ticket, page);
                 }
-                respond (message, 200, "text/html; charset=utf-8", document (title, mode, page, ticket, false));
+                respond (message, status, "text/html; charset=utf-8", document (title, mode, page, ticket, false));
             } catch (Error error) {
                 warning ("%s : %s", message.get_uri ().get_path (), error.message);
                 respond (message, 500, "text/plain; charset=utf-8", "Impossible de rendre la page");

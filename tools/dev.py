@@ -1,4 +1,4 @@
-"""Supervise an incremental Meson build and an isolated copy of the active demo."""
+"""Supervise an incremental Meson build and an isolated development worker."""
 
 import fcntl
 import filecmp
@@ -18,16 +18,17 @@ POLL_SECONDS = 0.1
 SETTLE_SECONDS = 0.25
 
 
-def inputs(source):
+def inputs(source, css_path):
     paths = [source / name for name in ("meson.build", "meson_options.txt", "meson.options")]
-    for directory in ("src", "examples", "web"):
+    paths.extend(source.glob("*.vala"))
+    for directory in ("src", "examples", "web", "pages"):
         for root, dirs, files in os.walk(source / directory):
             dirs[:] = [name for name in dirs if not name.startswith(".")]
             paths.extend(Path(root) / name for name in files
                          if not name.startswith(".") and not name.endswith(("~", ".bak", ".tmp")))
     result = {}
     for path in paths:
-        if path == source / "web" / "style.css":
+        if path == css_path:
             continue  # CSS is served directly and never starts a build.
         try:
             stat = path.stat()
@@ -58,16 +59,21 @@ def stop(process):
 
 
 class Supervisor:
-    def __init__(self, source, build, session):
+    def __init__(self, source, build, session, target="valareborn-demo"):
         self.source = source
         self.build = build
         self.session = session
+        self.target = target
+        self.css_path = source / "web" / "style.css" if target == "valareborn-demo" else None
         self.worker = None
         self.revision = None
         self.css = None
         self.error = None
         self.environment = dict(os.environ)
-        self.environment.setdefault("PORT", "8082")
+        self.environment.setdefault("PORT", "8082" if target == "valareborn-demo" else "8080")
+
+    def inputs(self):
+        return inputs(self.source, self.css_path)
 
     def publish(self):
         replace(self.session / "status.json", json.dumps({
@@ -75,8 +81,10 @@ class Supervisor:
         }).encode())
 
     def refresh_css(self):
+        if self.css_path is None:
+            return
         try:
-            data = (self.source / "web" / "style.css").read_bytes()
+            data = self.css_path.read_bytes()
         except FileNotFoundError:
             return
         digest = hashlib.sha256(data).hexdigest()
@@ -87,7 +95,7 @@ class Supervisor:
 
     def compile(self, expected, clean):
         command = ["meson", "compile", "-C", str(self.build)]
-        actions = [["--clean"], ["valareborn-demo"]] if clean else [["valareborn-demo"]]
+        actions = [["--clean"], [self.target]] if clean else [[self.target]]
         for args in actions:
             with tempfile.TemporaryFile() as log:
                 process = subprocess.Popen(command + args, stdout=log, stderr=subprocess.STDOUT,
@@ -96,14 +104,14 @@ class Supervisor:
                 try:
                     while process.poll() is None:
                         self.refresh_css()
-                        changed |= inputs(self.source) != expected
+                        changed |= self.inputs() != expected
                         time.sleep(POLL_SECONDS)
                 finally:
                     stop(process)
                 log.seek(0)
                 output = log.read().decode(errors="replace")
                 print(output, end="", flush=True)
-                if changed or inputs(self.source) != expected:
+                if changed or self.inputs() != expected:
                     return False, None
                 if process.returncode:
                     return True, output[-16000:] or f"Meson : code {process.returncode}"
@@ -113,10 +121,11 @@ class Supervisor:
         directory = self.session / revision
         ready = directory / "ready"
         ready.unlink(missing_ok=True)
-        self.worker = subprocess.Popen(
-            [str(directory / "valareborn-demo"), "dev-worker", str(self.session), revision],
-            env=self.environment, start_new_session=True,
-        )
+        command = [str(directory / self.target)]
+        if self.target == "valareborn-demo":
+            command.extend(["dev-worker", str(self.session), revision])
+        environment = {**self.environment, "VR_DEV_SESSION": str(self.session), "VR_DEV_REVISION": revision}
+        self.worker = subprocess.Popen(command, env=environment, start_new_session=True)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             status = self.worker.poll()
@@ -128,7 +137,7 @@ class Supervisor:
         raise RuntimeError("le serveur n’a pas confirmé son démarrage")
 
     def activate(self, expected):
-        executable = self.build / "valareborn-demo"
+        executable = self.build / self.target
         previous = self.revision
         if previous and filecmp.cmp(executable, self.session / previous / executable.name, shallow=False):
             self.error = None
@@ -138,7 +147,7 @@ class Supervisor:
         directory = self.session / revision
         directory.mkdir()
         shutil.copy2(executable, directory)
-        if inputs(self.source) != expected:
+        if self.inputs() != expected:
             shutil.rmtree(directory)
             return False
 
@@ -153,7 +162,11 @@ class Supervisor:
             print(startup_error, flush=True)
         # The candidate has bound the port but cannot answer HTTP yet. An
         # input saved during startup must not make this candidate visible.
-        superseded = previous is not None and inputs(self.source) != expected
+        superseded = self.inputs() != expected
+        if superseded and previous is None and not startup_error:
+            stop(self.worker)
+            shutil.rmtree(directory)
+            return False
         if startup_error or superseded:
             stop(self.worker)
             shutil.copy2(self.session / previous / executable.name, directory)
@@ -172,16 +185,17 @@ class Supervisor:
         return not superseded
 
     def run(self):
-        observed = inputs(self.source)
+        observed = self.inputs()
         attempted = None
         last_change = time.monotonic()
         clean = False
         self.refresh_css()
         # The launcher itself came from an existing build. Keep serving it even
         # if the sources already contain an error when dev starts.
-        self.activate(observed)
+        if (self.build / self.target).is_file():
+            self.activate(observed)
         while True:
-            current = inputs(self.source)
+            current = self.inputs()
             if current != observed:
                 observed, last_change = current, time.monotonic()
             self.refresh_css()
@@ -201,7 +215,7 @@ class Supervisor:
                     # Ninja may have written an output after a concurrent input edit. Rebuild
                     # from clean outputs before publishing anything from this interrupted batch.
                     attempted, clean = None, True
-                    observed, last_change = inputs(self.source), time.monotonic()
+                    observed, last_change = self.inputs(), time.monotonic()
                     print("Compilation dépassée par une sauvegarde ; nouvelle tentative.", flush=True)
             time.sleep(POLL_SECONDS)
 

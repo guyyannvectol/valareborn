@@ -1,20 +1,21 @@
-# ValaReborn 0.1.0-rc.2
+# ValaReborn 0.1.0-rc.3
 
-Cette candidate introduit un paquet de développement pour Debian 13 amd64.
-Il fournit la CLI, la bibliothèque statique et les fichiers nécessaires pour
-créer et compiler une application sans télécharger les sources du framework.
+Cette candidate génère des pages déclaratives `.vr` où le HTML et la logique
+Vala peuvent cohabiter. Le projet de départ comprend un accueil rendu côté
+serveur (`pages/home.vr`), un compteur interactif (`pages/counter.vr`) et un
+formulaire avec validation serveur (`pages/form.vr`).
 
 | Fichier | Usage |
 | --- | --- |
-| `valareborn_0.1.0-rc.2_amd64.deb` | Installation sur Debian 13 amd64 (version APT `0.1.0~rc.2`) |
-| `valareborn-0.1.0-rc.2.tar.gz` | Compilation depuis les sources |
+| `valareborn_0.1.0-rc.3_amd64.deb` | Installation sur Debian 13 amd64 (version APT `0.1.0~rc.3`) |
+| `valareborn-0.1.0-rc.3.tar.gz` | Compilation depuis les sources |
 
 Chaque fichier est accompagné de sa somme SHA-256 (`.sha256`). Pour démarrer
 avec le paquet local :
 
 ```sh
-sha256sum --check valareborn_0.1.0-rc.2_amd64.deb.sha256
-sudo apt install ./valareborn_0.1.0-rc.2_amd64.deb
+sha256sum --check valareborn_0.1.0-rc.3_amd64.deb.sha256
+sudo apt install ./valareborn_0.1.0-rc.3_amd64.deb
 valareborn --version
 valareborn new mon-app
 cd mon-app
@@ -22,12 +23,20 @@ valareborn run
 ```
 
 `valareborn run` compile l’application et affiche son adresse, par défaut
-<http://127.0.0.1:8080/>. La page d’accueil est rendue côté serveur et
-`/formulaire/` présente un formulaire avec validation serveur. Après une
-modification de `main.vala`, arrêtez et relancez le serveur. Pour utiliser un
-autre port : `PORT=9000 valareborn run`.
+<http://127.0.0.1:8080/>. Dans un nouveau projet, modifiez `pages/home.vr` ou
+`main.vala` et sauvegardez. Lorsqu’une compilation produit un nouvel
+exécutable, le serveur redémarre et les onglets ouverts se rechargent après
+notification par WebSocket. L’état en mémoire du compteur est réinitialisé
+au redémarrage. En cas d’erreur de compilation, la dernière version valide
+continue de servir les pages.
 
-Le paquet installe les dépendances de compilation natives via APT. La démo
-WebAssembly reste disponible depuis les sources et requiert Clang, `wasm-ld` et
-une libc WASI. L’application générée écoute en boucle locale et son formulaire
-ne persiste pas les données.
+Pour désactiver la surveillance : `valareborn run --no-reload`. Pour changer
+de port : `PORT=9000 valareborn run`. Les projets générés par l’ancienne
+version démarrent sans rechargement automatique.
+
+Le paquet fournit la CLI, la bibliothèque statique et les outils nécessaires
+au démarrage sans les sources du framework ni outillage WebAssembly. APT
+installe les dépendances de compilation natives. La démo WebAssembly reste
+disponible depuis les sources et requiert Clang, `wasm-ld` et une libc WASI.
+L’application générée écoute en boucle locale et son formulaire ne persiste
+pas les données.

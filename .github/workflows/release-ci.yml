@@ -5,6 +5,7 @@ on:
     branches: [main]
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -56,7 +57,7 @@ jobs:
   debian:
     name: Paquet et premier projet sur Debian 13
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -86,7 +87,12 @@ jobs:
           test_dir="$RUNNER_TEMP/valareborn-deb-test"
           mkdir -p "$test_dir/tools" "$test_dir/tests"
           cp tools/validate-release.py "$test_dir/tools/"
-          cp tests/standalone_app.py "$test_dir/tests/"
+          cp tests/standalone_app.py tests/installed-starter.cjs "$test_dir/tests/"
+          legacy=valareborn_0.1.0-rc.2_amd64.deb
+          curl -fsSL "https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.2/$legacy" \
+            -o "$test_dir/$legacy"
+          printf '%s  %s\n' a7b7aa0a02dda9ba0d4e253cb2dd73eb22a6d051b75edd8d4145985b70d24602 "$legacy" \
+            | (cd "$test_dir" && sha256sum --check --strict)
           docker run --rm \
             -v "$test_dir:/validation:ro" \
             -v "$RUNNER_TEMP/valareborn-deb:/packages:ro" \
@@ -94,6 +100,25 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends python3
               python3 /validation/tools/validate-release.py --deb /packages/*.deb
+
+              apt-get install -y --no-install-recommends nodejs npm
+              npm install --prefix /tmp/browser --no-save --no-audit --no-fund playwright-core@1.65.1
+              /tmp/browser/node_modules/.bin/playwright-core install --with-deps chromium
+              cd "$(mktemp -d)"
+              valareborn new mon-app
+              cd mon-app
+              NODE_PATH=/tmp/browser/node_modules node /validation/tests/installed-starter.cjs
+
+              cd "$(mktemp -d)"
+              apt-get install -y --allow-downgrades /validation/valareborn_0.1.0-rc.2_amd64.deb
+              test "$(valareborn --version)" = "valareborn 0.1.0-rc.2"
+              valareborn new projet-rc2
+              cp -a projet-rc2 original
+              apt-get install -y /packages/*.deb
+              PYTHONPATH=/validation/tests python3 -c \
+                "from pathlib import Path; from standalone_app import check_http; check_http(Path(\"projet-rc2\"), cli=\"valareborn\", counter=False)"
+              diff -r --exclude=build original projet-rc2
+              echo "Projet créé avec rc.2 : démarrage, SSR et formulaire sans modification des sources"
             '
 
       - name: Mettre le paquet testé et sa somme à disposition

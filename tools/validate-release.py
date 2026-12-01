@@ -119,7 +119,7 @@ def validate_archive(archive, work):
     sys.path.insert(0, str(source / "tests"))
     from standalone_app import check_http
 
-    check_http(app, env=env, cli=cli)
+    check_http(app, env=env, cli=cli, reload=True)
     assert not (app / "subprojects").exists()
 
 
@@ -154,7 +154,7 @@ def validate_deb(package, work):
     sys.path.insert(0, str(ROOT / "tests"))
     from standalone_app import check_http
 
-    check_http(app, env=ENV, cli="valareborn", port=8080)
+    check_http(app, env=ENV, cli="valareborn", port=8080, reload=True)
     assert not (app / "subprojects").exists()
     pcdir = output("pkg-config", "--variable=pcfiledir", "valareborn")
     library = Path(pcdir).parent / "libvalareborn.a"
@@ -171,12 +171,6 @@ def validate_deb(package, work):
         assert conflict.returncode == 1, conflict
         assert "PORT=9000 valareborn run" in conflict.stderr, conflict.stderr
         assert binary.stat().st_mtime_ns == initial_build, "Le build existant a été recompilé"
-
-    main = app / "main.vala"
-    title = "Bienvenue dans mon application"
-    main.write_text(main.read_text().replace("Bienvenue dans ValaReborn", title))
-    check_http(app, env={**ENV, "PORT": "9000"}, cli="valareborn", port=9000, title=title)
-
 
 def build(source, directory, *options):
     run("meson", "setup", directory, source, "--wrap-mode=nodownload", f"-Dwasi_sysroot={WASI}", *options)

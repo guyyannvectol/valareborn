@@ -5,11 +5,14 @@ import argparse
 import fcntl
 import os
 from pathlib import Path
+import signal
 import subprocess
+import sys
 import tempfile
 
 
 VERSION = "@VR_VERSION@"
+TOOLS_DIR = "@VR_TOOLS_DIR@"
 
 
 STARTER = {
@@ -17,41 +20,95 @@ STARTER = {
 project('vr-app', ['vala', 'c'], version: '0.1.0', meson_version: '>=1.2.0')
 
 fs = import('fs')
+python = find_program('python3')
+vala_args = []
 if fs.is_file('subprojects/valareborn/meson.build')
-  vr = subproject('valareborn', default_options: ['demo=disabled', 'tests=disabled'])
-  executable('vr-app', 'main.vala', dependencies: vr.get_variable('valareborn_dep'))
+  framework = subproject('valareborn', default_options: ['demo=disabled', 'tests=disabled'])
+  vr = framework.get_variable('valareborn_dep')
+  compiler = framework.get_variable('valareborn_page_compiler')
 else
   vr = dependency('valareborn', method: 'pkg-config', required: false)
   if not vr.found()
     error('Installez le paquet ValaReborn et réessayez (voir README.md).')
   endif
-  executable('vr-app', 'main.vala', dependencies: vr,
-    vala_args: ['--vapidir=' + vr.get_variable(pkgconfig: 'vapidir')])
+  page_compiler = vr.get_variable(pkgconfig: 'pagecompiler', default_value: '')
+  if page_compiler == ''
+    error('Le paquet ValaReborn installé ne prend pas en charge les pages .vr.')
+  endif
+  compiler = files(page_compiler)
+  vala_args += ['--vapidir=' + vr.get_variable(pkgconfig: 'vapidir')]
 endif
-""",
-    "main.vala": r'''using ValaReborn;
 
-private class Home : Component {
-    public override string render () {
-        return "<main><h1>Bienvenue dans ValaReborn</h1>"
-            + "<p><a href=\"/formulaire/\">Ouvrir le formulaire</a></p></main>";
+pages = []
+foreach page : ['home', 'counter', 'form']
+  pages += custom_target(page + ' page',
+    input: 'pages/' + page + '.vr',
+    output: page + '.vala',
+    # Keep these substitutions for the generated project's Meson, not the CLI installation.
+    command: [python, compiler, '@' + 'INPUT' + '@', '@' + 'OUTPUT' + '@'],
+    depend_files: compiler,
+  )
+endforeach
+configure_file(output: 'valareborn-reload', configuration: {'reload': 1})
+executable('vr-app', 'main.vala', pages, dependencies: vr, vala_args: vala_args)
+""",
+    "pages/home.vr": """\
+@component HomePage
+@page "/"
+@title "Accueil"
+@rendermode Static
+
+<h1>Bienvenue dans ValaReborn</h1>
+<p><a href="/formulaire/">Ouvrir le formulaire</a></p>
+<p><a href="/compteur/">Ouvrir le compteur</a></p>
+""",
+    "pages/counter.vr": """\
+@component CounterPage
+@page "/compteur/"
+@title "Compteur"
+@rendermode InteractiveServer
+
+<h1>Compteur</h1>
+<button type="button" data-vr-event="1">Incrémenter</button>
+<output>{{ count.to_string () }}</output>
+<p><a href="/">Accueil</a></p>
+
+@code {
+    private int count;
+
+    public override bool dispatch (int event_id) {
+        if (event_id != 1)
+            return false;
+        count++;
+        return true;
     }
 }
+""",
+    "pages/form.vr": """\
+@component FormPage
 
-private string form_page (FormResult? result) {
-    var html = new StringBuilder ("<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\">"
-        + "<title>Formulaire</title></head><body><main><h1>Formulaire</h1>");
-    if (result != null && result.valid)
-        html.append_printf ("<p>Bonjour, %s !</p>", Markup.escape_text (result.value ("nom")));
-    var error = result?.field_error ("nom");
-    if (error != null)
-        html.append_printf ("<p role=\"alert\">%s</p>", Markup.escape_text (error));
-    html.append_printf ("<form method=\"post\" action=\"/formulaire/\">"
-        + "<label>Nom <input name=\"nom\" value=\"%s\" required maxlength=\"80\"></label>"
-        + "<button>Envoyer</button></form><p><a href=\"/\">Accueil</a></p></main></body></html>",
-        Markup.escape_text (result?.raw ("nom") ?? ""));
-    return html.str;
+<h1>Formulaire</h1>
+<p>{{ greeting () }}</p>
+<p role="alert">{{ result?.field_error ("nom") ?? "" }}</p>
+<form method="post" action="/formulaire/">
+  <label>Nom <input name="nom" value="{{ result?.raw ("nom") ?? "" }}" required maxlength="80"></label>
+  <button>Envoyer</button>
+</form>
+<p><a href="/">Accueil</a></p>
+
+@code {
+    private ValaReborn.FormResult? result;
+
+    public FormPage (ValaReborn.FormResult? result) {
+        this.result = result;
+    }
+
+    private string greeting () {
+        return result != null && result.valid ? "Bonjour, %s !".printf (result.value ("nom")) : "";
+    }
 }
+""",
+    "main.vala": r'''using ValaReborn;
 
 int main () {
     int port;
@@ -64,7 +121,10 @@ int main () {
     var schema = new FormSchema ();
     schema.add_text ("nom", "Nom", 80);
     try {
-        app.add_page_route ("/", "Accueil", request => new ValaReborn.Mount (new Home ()), RenderMode.STATIC);
+        var development = Development.from_environment (app);
+        HomePage.register (app);
+        CounterPage.register (app);
+        unowned ValaReborn.Application rendering = app;
         app.add_route ("/formulaire/", { "GET", "HEAD", "POST" }, request => {
             FormResult? result = null;
             if (request.message.get_method () == "POST") {
@@ -76,10 +136,12 @@ int main () {
                 }
                 result = schema.bind (data);
             }
-            request.respond (result != null && !result.valid ? 422 : 200, "text/html; charset=utf-8",
-                form_page (result));
+            rendering.respond_page (request.message, "Formulaire", new ValaReborn.Mount (new FormPage (result)),
+                RenderMode.STATIC, result != null && !result.valid ? 422 : 200);
         });
         app.listen ((uint) port);
+        if (development != null)
+            development.await_publication ();
         print ("http://127.0.0.1:%d/\n", port);
         stdout.flush ();
         new MainLoop ().run ();
@@ -97,8 +159,9 @@ int main () {
     "README.md": """\
 # Application ValaReborn
 
-Application SSR en Vala : `/` affiche l’accueil, `/formulaire/` affiche et
-valide un formulaire HTML. Le serveur écoute uniquement en boucle locale.
+Application en Vala : `pages/home.vr` affiche l’accueil, `pages/counter.vr`
+associe HTML et Vala pour un compteur interactif. `main.vala` raccorde les
+pages et le formulaire. Le serveur écoute uniquement en boucle locale.
 
 Sur Debian 13, installez votre paquet local ValaReborn avec
 `sudo apt install ./<paquet>.deb`. Il fournit la bibliothèque et les outils
@@ -108,9 +171,13 @@ nécessaires pour compiler l’application.
 valareborn run
 ```
 
-Ouvrez l’adresse affichée (par défaut <http://127.0.0.1:8080/>).
-Arrêtez le serveur avec `Ctrl+C`, modifiez `Home.render()` dans `main.vala`,
-puis relancez `valareborn run`. Pour changer de port : `PORT=9000 valareborn run`.
+Ouvrez l’adresse affichée (par défaut <http://127.0.0.1:8080/>). Modifiez
+`pages/home.vr` et sauvegardez : le navigateur se recharge automatiquement.
+Une erreur de compilation conserve la dernière version valide. Un redémarrage
+remet à zéro l’état du compteur serveur.
+
+Arrêtez avec `Ctrl+C`. Pour changer de port : `PORT=9000 valareborn run`.
+Pour lancer sans rechargement : `valareborn run --no-reload`.
 
 Pour travailler avec les sources du framework, consultez le
 [guide d’installation avancé](https://valareborn.com/docs/installation/#developper-avec-un-sous-projet).
@@ -129,23 +196,46 @@ def create_project(destination):
         project = Path(directory) / "project"
         project.mkdir()
         for name, content in STARTER.items():
-            (project / name).write_text(content, encoding="utf-8")
+            file = project / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(content, encoding="utf-8")
         # The rename also refuses a destination that became nonempty while staging.
         project.rename(destination)
 
 
-def run_project():
+def run_project(no_reload):
     if not Path("meson.build").is_file():
         raise RuntimeError("lancez cette commande depuis le dossier du projet (avec meson.build)")
     build = Path("build")
     build.mkdir(exist_ok=True)
     with (build / ".valareborn.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("une autre commande valareborn run utilise déjà ce build") from None
         if not (build / "build.ninja").is_file() or not (build / "meson-private/coredata.dat").is_file():
             subprocess.run(["meson", "setup", build, "--wrap-mode=nodownload"], check=True)
+        if not no_reload and (build / "valareborn-reload").is_file():
+            return run_with_reload(build.resolve())
+        if not no_reload:
+            print("Ce projet utilise le démarrage sans rechargement de l’ancien modèle.", flush=True)
         subprocess.run(["meson", "compile", "-C", build], check=True)
     executable = str(build / "vr-app")
     os.execv(executable, [executable])
+
+
+def run_with_reload(build):
+    tools = Path(__file__).resolve().parent if TOOLS_DIR.startswith("@") else Path(TOOLS_DIR)
+    sys.path.insert(0, str(tools))
+    from dev import Supervisor, interrupt, stop
+
+    signal.signal(signal.SIGTERM, interrupt)
+    with tempfile.TemporaryDirectory(prefix=".valareborn-dev-", dir=build) as session:
+        supervisor = Supervisor(Path.cwd(), build, Path(session), target="vr-app")
+        try:
+            supervisor.run()
+        finally:
+            stop(supervisor.worker)
 
 
 def main():
@@ -157,11 +247,12 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     new = commands.add_parser("new", help="générer une application SSR")
     new.add_argument("dossier", type=Path)
-    commands.add_parser("run", help="compiler et lancer l’application SSR")
+    run = commands.add_parser("run", help="compiler et lancer l’application avec rechargement automatique")
+    run.add_argument("--no-reload", action="store_true", help="compiler et lancer sans surveiller les fichiers")
     args = parser.parse_args()
     try:
         if args.command == "run":
-            run_project()
+            run_project(args.no_reload)
         else:
             create_project(args.dossier.expanduser().absolute())
             print(f"Application créée dans {args.dossier}. Lancez valareborn run depuis ce dossier.")
