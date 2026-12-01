@@ -25,8 +25,8 @@ Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --v
 
 ### Pages ValaReborn (`.vr`)
 
-Pour ValaReborn 0.1.0-rc.8, téléchargez
-[ValaReborn Pages 0.1.7 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.8/valareborn-pages-0.1.7.vsix).
+Pour ValaReborn 0.1.0, téléchargez
+[ValaReborn Pages 0.1.7 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0/valareborn-pages-0.1.7.vsix).
 Pour une ancienne préversion, utilisez le VSIX indiqué dans les
 [fichiers de cette préversion](https://github.com/guyyannvectol/valareborn/releases).
 Dans VSCodium, ouvrez la vue **Extensions** → **…** → **Installer à partir

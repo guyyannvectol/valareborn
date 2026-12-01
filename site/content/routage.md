@@ -45,7 +45,7 @@ Avec `@page` seule, `NomDePage.register (app)` utilise le constructeur sans
 argument. À partir de la rc.8, ajoutez `@factory` dans l’en-tête pour fournir
 des arguments au constructeur. Cette directive ne prend pas de valeur et
 requiert `@page`. Le [guide du premier projet](/docs/application/) indique
-comment installer la rc.8. Avec une version antérieure, suivez
+comment installer la version stable. Avec une version antérieure à la rc.8, suivez
 [l’exemple d’enregistrement manuel](#enregistrement-manuel).
 
 Dans un projet créé avec `valareborn new`, créez `pages/board.vr` :
