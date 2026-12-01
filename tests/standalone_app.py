@@ -24,7 +24,8 @@ def request(port, method, path, expected=200, data=None):
         return body
 
 
-def check_http(app, env=os.environ, *, cli=None, port=None, title="Bienvenue dans ValaReborn"):
+def check_http(app, env=os.environ, *, cli=None, port=None, title="Bienvenue dans ValaReborn",
+               reload=False):
     if port is None:
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -59,10 +60,25 @@ def check_http(app, env=os.environ, *, cli=None, port=None, title="Bienvenue dan
             assert "<p>Bonjour, Élodie &lt;3 !</p>" in preview and "Élodie <3" not in preview
             request(port, "POST", "/formulaire/", 400, "nom=%GG")
             assert "Bonjour," not in request(port, "GET", "/formulaire/")
+            assert "<output>0</output>" in request(port, "GET", "/compteur/")
             if cli:
                 # The address is visible while the server is running, even on a pipe.
                 log.seek(0)
                 assert f"http://127.0.0.1:{port}/" in log.read().splitlines()
+            if reload:
+                page = app / "pages" / "home.vr"
+                original = page.read_text(encoding="utf-8")
+                page.write_text(original.replace("@rendermode Static", "@rendermode Invalid"), encoding="utf-8")
+                wait_for(lambda: "mode de rendu inconnu" in log_text(log))
+                assert f"<h1>{title}</h1>" in request(port, "GET", "/")
+                changed = "Accueil modifié sans relancer la CLI"
+                page.write_text(original.replace(title, changed), encoding="utf-8")
+                wait_for(lambda: f"<h1>{changed}</h1>" in request(port, "GET", "/"))
+                main = app / "main.vala"
+                main.write_text(main.read_text(encoding="utf-8").replace('"Nom", 80', '"Votre nom", 80'),
+                                encoding="utf-8")
+                wait_for(lambda: "Champ obligatoire : Votre nom" in request(port, "POST", "/formulaire/", 422, "nom="))
+                assert server.poll() is None
         except Exception:
             log.seek(0)
             print(log.read(), end="", flush=True)
@@ -75,6 +91,23 @@ def check_http(app, env=os.environ, *, cli=None, port=None, title="Bienvenue dan
                 except subprocess.TimeoutExpired:
                     os.killpg(server.pid, signal.SIGKILL)
                     server.wait()
+
+
+def log_text(log):
+    return os.pread(log.fileno(), os.fstat(log.fileno()).st_size, 0).decode(errors="replace")
+
+
+def wait_for(predicate):
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            if predicate():
+                return
+        except ConnectionRefusedError:
+            pass
+        if time.monotonic() >= deadline:
+            raise AssertionError("Le changement n’a pas été pris en compte")
+        time.sleep(0.1)
 
 
 def run(source, meson, directory):
@@ -95,14 +128,16 @@ def run(source, meson, directory):
     # Supply only the files required by the server library; no examples, tests or dev tools.
     framework = app / "subprojects" / "valareborn"
     (framework / "web").mkdir(parents=True)
-    for name in ("VERSION", "meson.build", "meson_options.txt", "web/runtime.xml", "web/runtime.js", "web/style.css"):
+    (framework / "tools").mkdir()
+    for name in ("VERSION", "meson.build", "meson_options.txt", "web/runtime.xml", "web/runtime.js",
+                 "web/style.css", "tools/pages.py"):
         shutil.copyfile(source / name, framework / name)
     shutil.copytree(source / "src", framework / "src")
 
     subprocess.run([meson, "setup", "build", "--wrap-mode=nodownload",
                     "-Dvalareborn:wasi_sysroot=/nonexistent"], cwd=app, check=True)
     subprocess.run([meson, "compile", "-C", "build"], cwd=app, check=True)
-    check_http(app)
+    check_http(app, cli=source / "tools" / "valareborn", reload=True)
 
 
 if __name__ == "__main__":

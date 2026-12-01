@@ -27,8 +27,25 @@ le formulaire. L’application utilise la bibliothèque installée et ne requier
 ni Clang, ni `wasm-ld`, ni sysroot WASI.
 
 Pour modifier l’accueil, arrêtez le serveur avec `Ctrl+C`, éditez
-`Home.render()` dans `mon-app/main.vala`, puis relancez `valareborn run`.
-Le build est réutilisé. Si le port est occupé : `PORT=9000 valareborn run`.
+`Home.render()` dans `mon-app/main.vala`, puis relancez `valareborn run`
+si vous utilisez le paquet `0.1.0-rc.2`. Si le port est occupé :
+`PORT=9000 valareborn run`.
+
+### Pages `.vr` et rechargement dans la version de développement
+
+Avec une CLI construite depuis cette révision, `valareborn new` place les
+pages dans `pages/`. Par exemple, `pages/counter.vr` associe des directives
+`@page`, `@title` et `@rendermode`, du HTML et un bloc `@code` en Vala.
+`main.vala` raccorde les pages et les traitements HTTP. Meson transforme
+les pages `.vr` en composants Vala pendant la compilation.
+
+Laissez `valareborn run` ouvert et modifiez `pages/home.vr` ou un fichier
+Vala. La CLI recompile, redémarre le serveur et recharge les onglets
+par WebSocket. En cas d’erreur, la dernière version valide reste active.
+Le redémarrage réinitialise l’état des composants serveur ;
+`valareborn run --no-reload` lance l’application sans surveillance.
+Les projets générés par l’ancien modèle continuent à démarrer sans cette
+surveillance et leurs sources ne sont jamais réécrites par la CLI.
 
 Voir le [guide du premier projet](site/content/application.md) ou, si vous
 n’avez pas de paquet local, [les instructions pour le construire](#construire-le-paquet-debian)

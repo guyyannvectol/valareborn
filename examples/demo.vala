@@ -200,17 +200,6 @@ private void dev_file (ValaReborn.Application app, string path, string file, str
     });
 }
 
-private void await_publication (string directory) throws Error {
-    string published = Path.build_filename (directory, "published");
-    FileUtils.set_contents (Path.build_filename (directory, "ready"), "");
-    int64 deadline = get_monotonic_time () + 12 * TimeSpan.SECOND;
-    while (!FileUtils.test (published, FileTest.EXISTS)) {
-        if (get_monotonic_time () >= deadline)
-            throw new IOError.TIMED_OUT ("La nouvelle version n’a pas été publiée");
-        Thread.usleep (20 * 1000);
-    }
-}
-
 private Database open_database () throws DatabaseError {
     string? connection = Environment.get_variable ("VR_DATABASE_URL");
     return connection == null || connection == ""
@@ -338,10 +327,10 @@ public int main (string[] args) {
             stderr.printf ("Usage : %s [serve | dev | migrate | export DOSSIER | account …]\n", args[0]);
             return 2;
         }
+        Development? dev = null;
         if (development) {
-            app.development_revision = args[3];
+            dev = new Development (app, args[2], args[3]);
             dev_file (app, "/_vr/style.css", Path.build_filename (args[2], "style.css"), "text/css; charset=utf-8");
-            new DevUpdates (app, args[2]);
         }
         int port;
         if (!int.try_parse (Environment.get_variable ("PORT") ?? "8080", out port) || port < 1 || port > 65535)
@@ -356,8 +345,8 @@ public int main (string[] args) {
         app.add_channel ("/ws/annonces", new ChannelGroup ("annonces", redis));
         app.listen ((uint) port, !development && Environment.get_variable ("VR_BIND_ALL") == "1",
             development ? null : Environment.get_variable ("VR_ORIGIN"));
-        if (development)
-            await_publication (Path.build_filename (args[2], args[3]));
+        if (dev != null)
+            dev.await_publication ();
         stdout.printf ("ValaReborn : http://localhost:%d\n", port);
         new MainLoop ().run ();
         return 0;

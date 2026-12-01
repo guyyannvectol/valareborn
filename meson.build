@@ -17,6 +17,7 @@ runtime_resources = gnome.compile_resources('valareborn-runtime', 'web/runtime.x
 framework = static_library('valareborn',
   'src/render.vala', 'src/application.vala', 'src/http_router.vala', 'src/database.vala', 'src/auth.vala',
   'src/admin_auth.vala', 'src/admin.vala', 'src/channels.vala', 'src/database_executor.vala', 'src/forms.vala',
+  'src/development.vala',
   runtime_resources,
   dependencies: core_dependencies,
   include_directories: include_directories('.'),
@@ -70,7 +71,7 @@ if build_demo
   )
 
   demo = executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala',
-    'examples/local_list_logic.vala', 'examples/dev_updates.vala', 'examples/form_demo.vala',
+    'examples/local_list_logic.vala', 'examples/form_demo.vala',
     resources,
     dependencies: valareborn_dep,
     vala_args: ['--pkg=posix'],
@@ -80,20 +81,26 @@ if build_demo
   configure_file(input: 'tools/dev.py', output: 'valareborn-dev.py', copy: true)
 endif
 
+valareborn_page_compiler = files('tools/pages.py')
 if not meson.is_subproject()
   # The installed library is static: consumers always need these link dependencies.
   pkgconfig = import('pkgconfig')
   pkgconfig.generate(framework,
     description: 'Framework web ValaReborn',
     requires: core_dependencies,
-    variables: {'vapidir': '${datadir}/vala/vapi'},
+    variables: {
+      'vapidir': '${datadir}/vala/vapi',
+      'pagecompiler': '${datadir}/valareborn/pages.py',
+    },
   )
   install_data('src/valareborn.deps', install_dir: get_option('datadir') / 'vala/vapi')
 
+  tools_dir = get_option('prefix') / get_option('datadir') / 'valareborn'
+  install_data('tools/dev.py', 'tools/pages.py', install_dir: tools_dir)
   configure_file(
     input: 'tools/valareborn',
     output: 'valareborn',
-    configuration: {'VR_VERSION': meson.project_version()},
+    configuration: {'VR_VERSION': meson.project_version(), 'VR_TOOLS_DIR': tools_dir},
     install_dir: get_option('bindir'),
     install_mode: 'rwxr-xr-x',
   )
