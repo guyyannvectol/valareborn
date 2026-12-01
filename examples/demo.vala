@@ -240,8 +240,10 @@ private void migrate_database (Database database) throws DatabaseError {
 private void admin (ValaReborn.Application app) throws Error {
     var database = open_database ();
     int workers = 0, queue_capacity = 0;
-    if (!int.try_parse (Environment.get_variable ("VR_DB_WORKERS") ?? "2", out workers)
-        || !int.try_parse (Environment.get_variable ("VR_DB_QUEUE") ?? "16", out queue_capacity))
+    if (!int.try_parse (Environment.get_variable ("VR_DB_WORKERS") ?? DatabaseExecutor.DEFAULT_WORKERS.to_string (),
+                        out workers)
+        || !int.try_parse (Environment.get_variable ("VR_DB_QUEUE")
+                           ?? DatabaseExecutor.DEFAULT_QUEUE_CAPACITY.to_string (), out queue_capacity))
         throw new IOError.INVALID_ARGUMENT ("VR_DB_WORKERS ou VR_DB_QUEUE invalide");
     var executor = new DatabaseExecutor (workers, queue_capacity);
     migrate_database (database);
@@ -257,6 +259,11 @@ private void admin (ValaReborn.Application app) throws Error {
     mount_admin_with_relation (app, "/admin/", database, task_tags, "Étiquettes", auth);
     mount_admin (app, "/admin/projects/", database, projects, auth);
     mount_admin (app, "/admin/tags/", database, tags, auth);
+    if (Environment.get_variable ("VR_DB_METRICS") == "1") {
+        app.add_route ("/_demo/db-metrics", { "GET" }, request => {
+            request.respond (200, "text/plain; version=0.0.4; charset=utf-8", executor.format_metrics ());
+        });
+    }
 }
 
 private string read_account_password () throws IOError {

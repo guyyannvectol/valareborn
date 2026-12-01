@@ -645,15 +645,15 @@ de l’administration à ce préfixe : c’est la destination après connexion.
 
 La connexion admin (y compris PBKDF2) et les listes admin `GET`/`HEAD`, dont
 les tâches avec leurs projets et étiquettes, utilisent un `DatabaseExecutor`
-commun dans la démo. Chaque travail ouvre et ferme sa propre connexion sur un
-thread de travail. Les objets libsoup, cookies et réponses restent sur le
+commun dans la démo. Chaque thread du pool ouvre une connexion à la demande
+et la réutilise pour la même base. Les objets libsoup, cookies et réponses restent sur le
 contexte serveur. Les écritures des formulaires, la déconnexion admin, les
 migrations et la CLI utilisent les API synchrones.
 
 | Configuration de `serve` / `dev` | Défaut | Plage |
 | --- | --- | --- |
-| `VR_DB_WORKERS` : travaux simultanés | 2 | 1–64 |
-| `VR_DB_QUEUE` : places en attente (FIFO) | 16 | 0–4096 |
+| `VR_DB_WORKERS` : threads du pool et travaux simultanés | 4 | 1–64 |
+| `VR_DB_QUEUE` : places en attente (FIFO) | 64 | 0–4096 |
 
 Une file pleine renvoie `503 Service Unavailable` avec `Retry-After: 1`.
 Quand une fermeture est détectée, un travail encore en file est retiré et
@@ -665,21 +665,56 @@ HTTP/1 mises en pause, le serveur surveille aussi le socket : un EOF TCP
 visible (y compris une demi-fermeture d’écriture) vaut abandon. Derrière un
 proxy, la détection dépend de la fermeture de sa connexion au serveur.
 
-La file borne le nombre de travaux et de connexions de l’exécuteur, sans
-fixer de délai d’exécution. SQLite conserve son attente de verrou de trois
-secondes ; pour PostgreSQL, configurer au besoin `connect_timeout` dans le
-DSN et `statement_timeout` ou `lock_timeout` côté serveur. Utiliser un fichier
-SQLite ordinaire ; une base en mémoire, temporaire ou ouverte via URI ne
-convient pas à ce mécanisme.
+La file borne le nombre de travaux, sans fixer de délai d’exécution. Une file
+plus grande absorbe un pic court, mais augmente l’attente si la surcharge
+dure. Surveiller les `503`, l’attente et la durée des travaux avant de
+modifier la concurrence ; limiter le débit en amont et espacer les
+nouvelles tentatives sûres selon `Retry-After`.
+
+Compter au plus une connexion persistante par thread (quatre par défaut),
+plus les connexions synchrones de l’application, les migrations et la CLI.
+Un thread ferme son ancienne connexion quand on lui attribue un autre
+objet `Database`. Multiplier le budget par processus et par exécuteur ;
+dimensionner `max_connections` PostgreSQL en laissant de la marge pour les
+autres clients. Configurer au besoin `connect_timeout` dans le DSN et
+`statement_timeout` ou `lock_timeout` côté serveur.
+
+SQLite conserve le mode journal du fichier, l’attente de verrou de trois
+secondes et `BEGIN IMMEDIATE` pour les écritures transactionnelles de l’ORM.
+Le pool ne sérialise pas les écritures au-delà des verrous natifs.
+Utiliser un fichier SQLite ordinaire ; une base en mémoire, temporaire ou
+ouverte via URI reste utilisable avec les API synchrones, mais n’est pas
+partageable avec le pool. Pour plusieurs processus qui écrivent dans la
+même base, privilégier PostgreSQL.
 
 Pour réutiliser le mécanisme, créer un `DatabaseExecutor` sur le contexte
 principal du serveur et appeler `Application.run_database` depuis un
 handler. Copier d’abord les données de la requête ; le travail ne doit
-capturer ni le message libsoup ni une connexion existante, et doit utiliser
-la connexion reçue en argument. Le callback de réponse est appelé sur le
+capturer ni le message libsoup ni une connexion existante, et ne doit utiliser
+la connexion reçue que pendant le callback. Une transaction laissée ouverte est
+annulée. PostgreSQL exécute aussi `DISCARD ALL` entre les travaux ; SQLite
+remplace une connexion dont l’état local a pu changer (`PRAGMA`, tables
+temporaires, `ATTACH`, par exemple). Après une erreur de connexion, le
+travail échoue et le suivant ouvre une nouvelle connexion ; aucune écriture
+n’est rejouée automatiquement. Le callback de réponse est appelé sur le
 contexte serveur si la requête est toujours active. `AdminAuth.with_executor`
 active la connexion asynchrone et les lectures des modèles montés avec le
 même objet `Database` que l’`AuthStore`.
+
+`DatabaseExecutor.close()` refuse les nouveaux travaux, termine ceux déjà
+lancés et renvoie `IOError.CLOSED` aux callbacks des travaux encore en file.
+Garder le contexte serveur actif pour remettre ces réponses ; les connexions
+sont libérées par les threads à leur sortie.
+
+`DatabaseExecutor.format_metrics()` donne un instantané au format Prometheus
+sur le contexte serveur : profondeur actuelle et maximale de la file,
+travailleurs occupés, compteur de rejets et histogrammes en microsecondes.
+L’attente va de l’admission au démarrage sur le travailleur ; la durée inclut
+l’ouverture éventuelle de la connexion, le callback et le nettoyage, sans
+compter le callback de réponse ni l’envoi HTTP. La démo expose ces compteurs sur
+`/_demo/db-metrics` avec `VR_DB_METRICS=1` ; garder ce point de collecte sur
+un réseau de supervision. Les mesures ne contiennent ni SQL, ni DSN, ni
+données applicatives.
 
 ### ORM relationnel
 
@@ -849,6 +884,12 @@ PostgreSQL et Redis restent sur le réseau Compose. Pour une terminaison TLS
 externe, transmettre le `Host` public et configurer `VR_ORIGIN` avec l’origine
 HTTPS exacte dans `.env` afin que les formulaires valident cette origine et que
 les cookies portent l’attribut `Secure`. Utiliser HTTPS hors du poste local.
+HTTP/2 peut être négocié entre le client et le Nginx public ; conserver
+`proxy_http_version 1.1` et les en-têtes d’upgrade vers ValaReborn. Les
+limites d’en-têtes du proxy se règlent avec `client_header_buffer_size` et
+`large_client_header_buffers` ; `client_max_body_size` vise le corps. Le
+serveur libsoup n’expose pas de réglage public équivalent pour les
+en-têtes. Voir le [guide de déploiement](site/content/deploiement.md).
 
 ## Périmètre de cette version
 

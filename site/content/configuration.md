@@ -24,8 +24,9 @@ Les commandes ci-dessous appartiennent à `./build/valareborn-demo`. Une applica
 | `VR_DATABASE_URL` | DSN libpq non vide : sélectionne PostgreSQL au lieu de SQLite. |
 | `VR_REDIS_HOST` | Hôte Redis ; absent ou vide, la démo diffuse les messages localement. |
 | `VR_REDIS_PORT` | Port Redis (6379 par défaut). |
-| `VR_DB_WORKERS` | Travaux SQL simultanés pour les lectures et la connexion admin (2 par défaut, de 1 à 64). |
-| `VR_DB_QUEUE` | Places dans la file des travaux SQL (16 par défaut, de 0 à 4 096). |
+| `VR_DB_WORKERS` | Threads SQL et connexions persistantes au maximum pour les listes et la connexion admin (4 par défaut, de 1 à 64, par processus de démo). |
+| `VR_DB_QUEUE` | Places en attente des travaux SQL (64 par défaut, de 0 à 4 096). File pleine : `503` et `Retry-After: 1`. |
+| `VR_DB_METRICS` | `1` expose les compteurs agrégés du pool de la démo sur `/_demo/db-metrics` ; réserver l’accès à la supervision. |
 
 ## Variables Docker Compose et option Meson
 
