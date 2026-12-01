@@ -104,8 +104,24 @@ namespace ValaReborn {
          */
         public void run_database (Soup.ServerMessage message, DatabaseExecutor executor, Database database,
                                   owned DatabaseWork work, owned DatabaseReply reply) {
+            run_database_with_rejection (message, executor, database, (owned) work, (owned) reply, null);
+        }
+
+        internal void run_database_with_rejection (Soup.ServerMessage message, DatabaseExecutor executor,
+                                                  Database database, owned DatabaseWork work, owned DatabaseReply reply,
+                                                  owned DatabaseRejectionPage? rejection_page) {
             return_if_fail (executor.context.is_owner ());
-            new DatabaseRequest (server, message, executor, (owned) reply).start (database, (owned) work);
+            var admission = new DatabaseRequest (server, message, executor, (owned) reply).start (database, (owned) work);
+            if (admission == DatabaseAdmission.ACCEPTED)
+                return;
+            const int retry_after = 1;
+            message.get_response_headers ().replace ("Retry-After", retry_after.to_string ());
+            string? html = admission == DatabaseAdmission.FULL && rejection_page != null
+                ? rejection_page (retry_after) : null;
+            if (html != null)
+                respond (message, 503, "text/html; charset=utf-8", html);
+            else
+                respond (message, 503, "text/plain; charset=utf-8", "Serveur occupé");
         }
 
         public void add_channel (string path, ChannelGroup group) {

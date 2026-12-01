@@ -1,7 +1,14 @@
 namespace ValaReborn {
     public delegate Object? DatabaseWork (Database connection) throws Error;
     public delegate void DatabaseReply (Soup.ServerMessage message, Object? result, Error? error);
+    internal delegate string? DatabaseRejectionPage (int retry_after);
     internal delegate void DatabaseCompletion (Object? result, Error? error);
+
+    internal enum DatabaseAdmission {
+        ACCEPTED,
+        FULL,
+        CLOSED
+    }
 
     internal class DatabaseJob : Object {
         public DatabaseExecutor executor;
@@ -203,16 +210,16 @@ namespace ValaReborn {
             return output.str;
         }
 
-        internal bool submit (DatabaseJob job) {
+        internal DatabaseAdmission submit (DatabaseJob job) {
             if (closing || (idle.is_empty () && waiting.length >= queue_capacity)) {
                 rejected++;
-                return false;
+                return closing ? DatabaseAdmission.CLOSED : DatabaseAdmission.FULL;
             }
             job.submitted_at = get_monotonic_time ();
             waiting.push_tail (job);
             dispatch ();
             queue_peak = uint.max (queue_peak, waiting.length);
-            return true;
+            return DatabaseAdmission.ACCEPTED;
         }
 
         internal void cancel (DatabaseJob job) {
@@ -279,14 +286,13 @@ namespace ValaReborn {
             this.reply = (owned) reply;
         }
 
-        public void start (Database database, owned DatabaseWork work) {
+        public DatabaseAdmission start (Database database, owned DatabaseWork work) {
             job = new DatabaseJob (executor, database, (owned) work, completed);
-            if (!executor.submit (job)) {
+            var admission = executor.submit (job);
+            if (admission != DatabaseAdmission.ACCEPTED) {
                 executor.cancel (job);
                 job = null;
-                message.get_response_headers ().replace ("Retry-After", "1");
-                Application.respond (message, 503, "text/plain; charset=utf-8", "Serveur occupé");
-                return;
+                return admission;
             }
             server.pause_message (message);
             disconnected = message.disconnected.connect (cancel);
@@ -295,6 +301,7 @@ namespace ValaReborn {
             watch = new TimeoutSource (50);
             watch.set_callback (() => peer_closed () ? Source.REMOVE : Source.CONTINUE);
             watch.attach (executor.context);
+            return admission;
         }
 
         private bool peer_closed () {
