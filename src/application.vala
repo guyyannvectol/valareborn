@@ -99,6 +99,7 @@ namespace ValaReborn {
 
         /**
          * Pause a request for one job. The worker must capture only detached, thread-safe inputs.
+         * The connection belongs to the worker and must only be used within the callback.
          * The reply sets the response; this method manages pausing, resuming and overload.
          */
         public void run_database (Soup.ServerMessage message, DatabaseExecutor executor, Database database,
