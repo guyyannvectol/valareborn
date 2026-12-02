@@ -39,9 +39,9 @@ foreach (var row in rows)
 
 ## Projeter, filtrer et trier des relations
 
-`list_related` suit les clés étrangères déclarées par les modèles. `project_id.name` lit le nom du projet ; `project_id.organization_id.name` passe par le projet pour lire le nom de son organisation. Chaque segment avant le dernier doit être une clé étrangère ; le dernier doit être un champ déclaré ou `id`. Un chemin invalide lève `DatabaseError.INVALID_VALUE` avant l’exécution SQL.
+Depuis ValaReborn 0.5.0, `Model.list_related` peut suivre plusieurs clés étrangères déclarées par les modèles. `project_id.name` lit le nom du projet ; `project_id.organization_id.name` passe par le projet pour lire le nom de son organisation. Chaque segment avant le dernier doit être une clé étrangère ; le dernier doit être un champ déclaré ou `id`. Un chemin invalide lève `DatabaseError.INVALID_VALUE` avant l’exécution SQL.
 
-Cet exemple autonome crée une base SQLite en mémoire, puis lit une page de tâches en sélectionnant le nom de l’organisation, en filtrant dessus et en le triant par ordre croissant :
+Cet exemple autonome crée une base SQLite en mémoire, puis lit deux pages contenant chacune une tâche. Chaque appel sélectionne le nom de l’organisation, filtre sur `Atelier` et trie par nom d’organisation croissant dans une seule requête SQL :
 
 ```vala
 using ValaReborn;
@@ -67,16 +67,22 @@ int main () {
         string project = projects.insert (db, { "Refonte", organization }).to_string ();
         string independent = projects.insert (db, { "Prototype", null }).to_string ();
         tasks.insert (db, { "Maquette", project });
+        tasks.insert (db, { "Plan", project });
         tasks.insert (db, { "À rattacher", independent });
         tasks.insert (db, { "À planifier", null });
 
         const string organization_name = "project_id.organization_id.name";
-        var page = tasks.list_related (db, { organization_name }, 20, 0, {
+        EqualFilter[] filters = {
             new EqualFilter (organization_name, "Atelier")
-        }, organization_name, false);
+        };
+        const int page_size = 1;
+        for (int offset = 0; offset < 2 * page_size; offset += page_size) {
+            var page = tasks.list_related (db, { organization_name },
+                page_size, offset, filters, organization_name, false);
 
-        foreach (var row in page)
-            stdout.printf ("%s — %s\n", row.get (1) ?? "", row.get (3) ?? "Sans organisation");
+            foreach (var row in page)
+                stdout.printf ("%s — %s\n", row.get (1) ?? "", row.get (3) ?? "Sans organisation");
+        }
         return 0;
     } catch (DatabaseError error) {
         stderr.printf ("%s\n", error.message);
@@ -94,11 +100,13 @@ valac --vapidir=build --pkg=valareborn --pkg=gio-2.0 --pkg=libsoup-3.0 \
 ./relations
 ```
 
-Le résultat est `Maquette — Atelier`. La projection, les filtres et le tri réutilisent les jointures de leurs préfixes communs dans une seule requête SQL. Le résultat commence par l’identifiant et les champs de la tâche, puis les colonnes projetées dans l’ordre demandé. Un champ utilisé pour filtrer ou trier peut être omis de la projection. Les valeurs des filtres sont liées comme paramètres.
+La première page affiche `Plan — Atelier` et la deuxième `Maquette — Atelier`. Les noms d’organisation sont identiques : `Plan`, insérée après `Maquette`, a l’identifiant le plus élevé et passe en premier.
 
-Avec `{}` à la place du tableau de filtres, les trois tâches sont visibles ; le nom de l’organisation vaut `null` pour les tâches sans projet ou dont le projet est sans organisation. `new EqualFilter (organization_name, null)` teste le résultat du chemin avec `IS NULL` : il sélectionne ces deux cas, ainsi que tout cas où la colonne finale vaut elle-même `NULL`.
+La projection, les filtres et le tri réutilisent les jointures de leurs préfixes communs. Chaque ligne commence par l’identifiant et les champs de la tâche, suivis des colonnes projetées dans l’ordre demandé. Un champ utilisé pour filtrer ou trier peut être omis de la projection. Les valeurs des filtres sont liées comme paramètres.
 
-Le tri place `NULL` en dernier et départage les égalités par identifiant de tâche décroissant. Pour passer à la page suivante, gardez le filtre et le tri et augmentez l’offset de la taille de page. La limite de `list` et `list_related` est comprise entre 1 et 1 000, l’offset doit être positif ou nul.
+Avec `{}` à la place de `filters` et une limite de 20 à l’offset 0, les quatre tâches sont visibles grâce aux jointures externes (`LEFT JOIN`). Le nom de l’organisation vaut `null` pour `À planifier` (pas de projet) et `À rattacher` (projet sans organisation). `new EqualFilter (organization_name, null)` teste le résultat du chemin avec `IS NULL` : il sélectionne ces deux cas, ainsi que tout cas où la colonne finale vaut elle-même `NULL`.
+
+En tri croissant comme décroissant, `NULL` vient en dernier et les égalités sont départagées par identifiant de tâche décroissant. Pour passer à la page suivante, gardez le filtre et le tri et augmentez l’offset de la taille de page. La limite de `list` et `list_related` est comprise entre 1 et 1 000, l’offset doit être positif ou nul.
 
 ## Relations plusieurs-à-plusieurs
 
