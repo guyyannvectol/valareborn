@@ -90,7 +90,8 @@ jobs:
           test_dir="$RUNNER_TEMP/valareborn-deb-test"
           mkdir -p "$test_dir/tools" "$test_dir/tests"
           cp tools/validate-release.py "$test_dir/tools/"
-          cp tests/standalone_app.py tests/installed-starter.cjs "$test_dir/tests/"
+           cp tests/standalone_app.py tests/installed-starter.cjs "$test_dir/tests/"
+           cp examples/declarative_list.vr "$test_dir/tests/"
           legacy=valareborn_0.1.0-rc.2_amd64.deb
           curl -fsSL "https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.2/$legacy" \
             -o "$test_dir/$legacy"
@@ -122,9 +123,16 @@ jobs:
               apt-get install -y /packages/*.deb
               PYTHONPATH=/validation/tests python3 -c \
                 "from pathlib import Path; from standalone_app import check_http; check_http(Path(\"projet-rc2\"), cli=\"valareborn\", counter=False)"
-              diff -r --exclude=build original projet-rc2
-              echo "Projet créé avec rc.2 : démarrage, SSR et formulaire sans modification des sources"
-            '
+               diff -r --exclude=build original projet-rc2
+               echo "Projet créé avec rc.2 : démarrage, SSR et formulaire sans modification des sources"
+
+               apt-get install -y --no-install-recommends clang lld wasi-libc
+               cd "$(mktemp -d)"
+               valareborn new listes
+               cd listes
+               NODE_PATH=/tmp/browser/node_modules node /validation/tests/installed-starter.cjs \
+                 /validation/tests/declarative_list.vr
+             '
 
       - name: Mettre le paquet testé et sa somme à disposition
         uses: actions/upload-artifact@v7
