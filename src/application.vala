@@ -34,6 +34,7 @@ namespace ValaReborn {
             new GenericSet<Soup.WebsocketConnection> (direct_hash, direct_equal);
         private Soup.Server server;
         private string? origin;
+        private string ticket_prefix = "";
         private DocumentHead? document_head;
 
         public RenderMode render_mode { get; set; default = RenderMode.STATIC; }
@@ -149,6 +150,17 @@ namespace ValaReborn {
                 && !path.contains ("//") && !path.has_suffix ("/"));
             return_if_fail (!router.has_exact (path));
             assets.insert (path, new Asset (bytes, content_type));
+        }
+
+        /** Set an optional, unique routing identifier for new circuit tickets. */
+        public void set_circuit_instance (string? instance) throws IOError {
+            if (instance == null || instance == "") {
+                ticket_prefix = "";
+                return;
+            }
+            if (!Regex.match_simple ("^[a-z0-9][a-z0-9_-]{0,31}\\z", instance))
+                throw new IOError.INVALID_ARGUMENT ("Identifiant d’instance de rendu invalide");
+            ticket_prefix = instance + ".";
         }
 
         public void listen (uint port, bool public_bind = false, string? public_origin = null) throws Error {
@@ -284,7 +296,7 @@ namespace ValaReborn {
                         }
                         evict_oldest_ticket ();
                     }
-                    ticket = make_ticket ();
+                    ticket = ticket_prefix + make_ticket ();
                     page.expires_at = get_monotonic_time () + 30 * TimeSpan.SECOND;
                     pending.insert (ticket, page);
                 }
