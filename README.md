@@ -96,7 +96,7 @@ Avec l’archive et son fichier `.sha256` dans le dossier courant (ajustez le
 nom du fichier au besoin) :
 
 ```sh
-archive=valareborn-0.1.0-rc.1.tar.gz
+archive=valareborn-0.1.0.tar.gz
 sha256sum -c "$archive.sha256"
 work=$(mktemp -d)
 tar -xzf "$archive" -C "$work"
@@ -133,9 +133,10 @@ Depuis le checkout du commit à distribuer, avec Bash, Git, gzip et
 `sha256sum` :
 
 ```sh
+archive="valareborn-$(git show HEAD:VERSION).tar.gz"
 bash tools/package-release.sh dist
-(cd dist && sha256sum -c valareborn-0.1.0-rc.1.tar.gz.sha256)
-python3 tools/validate-release.py --archive dist/valareborn-0.1.0-rc.1.tar.gz
+(cd dist && sha256sum -c "$archive.sha256")
+python3 tools/validate-release.py --archive "dist/$archive"
 ```
 
 L’empaquetage utilise uniquement les fichiers suivis de `HEAD`, avec les

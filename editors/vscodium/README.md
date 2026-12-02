@@ -5,6 +5,8 @@ des directives, du HTML et du Vala, des suggestions et des diagnostics
 sur le texte en cours d’édition.
 La directive `@factory` est proposée dans l’en-tête ; elle s’utilise avec
 `@page` et ne prend pas de valeur.
+L’extension propose aussi `@state` dans l’en-tête et `@foreach` dans le
+balisage des pages qui déclarent une collection.
 Dans le balisage, tapez `div` et acceptez la suggestion Emmet pour insérer
 `<div></div>`. La complétion HTML inclut les attributs `data-vr-*`.
 Dans `@code`, l’éditeur ferme les accolades, parenthèses, crochets et
@@ -22,8 +24,8 @@ Les cas `valac` utilisent la VAPI du paquet ValaReborn si elle est installée.
 Pour tester le `.vsix` dans un VSCodium graphique avec ce paquet installé :
 
 ```sh
-npm run test:codium -- /chemin/vers/valareborn-pages-0.1.7.vsix
-VR_TEST_VLS=1 npm run test:codium -- /chemin/vers/valareborn-pages-0.1.7.vsix
+npm run test:codium -- /chemin/vers/valareborn-pages-0.1.8.vsix
+VR_TEST_VLS=1 npm run test:codium -- /chemin/vers/valareborn-pages-0.1.8.vsix
 ```
 
 Le deuxième test vérifie aussi la complétion Vala et requiert
