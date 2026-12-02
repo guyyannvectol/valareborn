@@ -78,7 +78,37 @@ Utilisez `list` pour lire les cibles d’une seule source ou `list_batch` pour l
 
 `Database.migrate` attend tout l’historique, numéroté de 1 à N sans trou et dans l’ordre. Il applique les migrations manquantes dans une transaction et enregistre leurs versions dans `vr_migrations`. Déclarez la table parente avant la table qui la référence.
 
-`Model.create_table(version)` produit une migration pratique au démarrage d’un projet. Une fois publiée, figez son SQL ; une modification du modèle doit faire l’objet d’une nouvelle `Migration`, avec une liste de commandes distincte pour PostgreSQL lorsqu’elle diffère de SQLite.
+`Model.create_table(version)` produit une migration pratique au démarrage d’un projet. Figez chaque migration publiée et ajoutez une nouvelle version pour faire évoluer le schéma.
+
+### Faire évoluer le schéma en Vala
+
+La démo ajoute cette version à la suite de ses six migrations existantes, qui restent inchangées :
+
+```vala
+new Migration.schema (7, {
+    new SchemaOperation.add_nullable_column ("tasks", "notes", SchemaColumnType.TEXT),
+    new SchemaOperation.rename_column ("projects", "name", "title"),
+    new SchemaOperation.create_index ("projects", "projects_title_idx", { "title" })
+})
+```
+
+Les opérations sont exécutées dans l’ordre déclaré. Sur une base déjà peuplée, un projet « Refonte » garde son identifiant et son nom passe de `name` à `title`. Sa tâche « Maquette » conserve son `project_id` et reçoit `NULL` dans `notes`. L’index porte sur la colonne renommée. Le modèle `projects` de la démo utilise désormais `title` ; la colonne `notes` sert d’exemple de schéma et n’est pas éditée par l’admin.
+
+Avec le nouveau binaire, pointez `valareborn-demo migrate` vers cette même base :
+
+```sh
+# SQLite : chemin du fichier existant, sans VR_DATABASE_URL
+VR_SQLITE=projets.db valareborn-demo migrate
+
+# PostgreSQL : DSN libpq de la base existante
+VR_DATABASE_URL='dbname=projets' valareborn-demo migrate
+```
+
+Depuis un build source, utilisez `./build/valareborn-demo` à la place du binaire installé. Sur une base neuve, la même commande applique tout l’historique ; sur une base en version 6, elle applique seulement la version 7. Relancer la commande après succès ne réapplique aucune version. Si une opération échoue, l’appel annule les changements de schéma et les versions qu’il venait d’enregistrer ; une nouvelle tentative peut appliquer la migration corrigée.
+
+Les noms de tables, colonnes et index commencent par une lettre ASCII minuscule, suivie de lettres minuscules, de chiffres ou de `_` (63 caractères au total au maximum). Les opérations les valident avant de générer le SQL. L’ajout accepte `SchemaColumnType.TEXT` et `SchemaColumnType.BIGINT` (entier signé sur 64 bits), sans valeur par défaut ; l’index est un index ordinaire sur une ou plusieurs colonnes.
+
+Pour remplir des données existantes, ajouter une colonne obligatoire ou une contrainte, ou créer un index partiel ou d’expression, utilisez `new Migration (version, sqlite_sql, postgres_sql)`. Omettez la liste PostgreSQL si le SQL est commun aux deux moteurs. Les migrations SQL et déclaratives peuvent se suivre dans le même historique.
 
 ## SQL direct
 
