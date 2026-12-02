@@ -37,22 +37,68 @@ foreach (var row in rows)
 
 `insert` et `update` reçoivent les valeurs dans l’ordre des champs, sans l’identifiant. Les résultats de `list` commencent par `id` à l’index 0. `Row.get_integer` et `Row.get_boolean` donnent des résultats typés et nullables. `list` combine les `EqualFilter` par `AND` ; un filtre à `null` recherche `IS NULL`. `remove` échoue si une clé étrangère référence la ligne.
 
-## Projeter, filtrer et trier une relation
+## Projeter, filtrer et trier des relations
 
-Utilisez `list_related` pour lire une colonne du modèle cible sans faire une requête par ligne. Un chemin comme `project_id.name` désigne le champ `name` de la table à laquelle `project_id` fait référence.
+`list_related` suit les clés étrangères déclarées par les modèles. `project_id.name` lit le nom du projet ; `project_id.organization_id.name` passe par le projet pour lire le nom de son organisation. Chaque segment avant le dernier doit être une clé étrangère ; le dernier doit être un champ déclaré ou `id`. Un chemin invalide lève `DatabaseError.INVALID_VALUE` avant l’exécution SQL.
+
+Cet exemple autonome crée une base SQLite en mémoire, puis lit une page de tâches en sélectionnant le nom de l’organisation, en filtrant dessus et en le triant par ordre croissant :
 
 ```vala
-var page = tasks.list_related (db, { "project_id.name" }, 20, 0, {
-    new EqualFilter ("done", "0")
-}, "project_id.name", false);
+using ValaReborn;
 
-foreach (var row in page)
-    stdout.printf ("%s — %s\n", row.get (1) ?? "", row.get (4) ?? "Sans projet");
+int main () {
+    try {
+        var db = new Database.sqlite (":memory:");
+        var organizations = new Model ("organizations", "Organisations", {
+            new TextField ("name", "Nom")
+        });
+        var projects = new Model.with_fields ("projects", "Projets", {
+            new TextField ("name", "Nom"),
+            new ForeignKey ("organization_id", "Organisation", organizations, true)
+        });
+        var tasks = new Model.with_fields ("tasks", "Tâches", {
+            new TextField ("title", "Titre"),
+            new ForeignKey ("project_id", "Projet", projects, true)
+        });
+        db.migrate ({ organizations.create_table (1), projects.create_table (2),
+            tasks.create_table (3) });
+
+        string organization = organizations.insert (db, { "Atelier" }).to_string ();
+        string project = projects.insert (db, { "Refonte", organization }).to_string ();
+        string independent = projects.insert (db, { "Prototype", null }).to_string ();
+        tasks.insert (db, { "Maquette", project });
+        tasks.insert (db, { "À rattacher", independent });
+        tasks.insert (db, { "À planifier", null });
+
+        const string organization_name = "project_id.organization_id.name";
+        var page = tasks.list_related (db, { organization_name }, 20, 0, {
+            new EqualFilter (organization_name, "Atelier")
+        }, organization_name, false);
+
+        foreach (var row in page)
+            stdout.printf ("%s — %s\n", row.get (1) ?? "", row.get (3) ?? "Sans organisation");
+        return 0;
+    } catch (DatabaseError error) {
+        stderr.printf ("%s\n", error.message);
+        return 1;
+    }
+}
 ```
 
-Le résultat contient l’identifiant et les champs du modèle de départ, suivis des colonnes projetées, dans l’ordre demandé. Une relation absente produit `null`. Utilisez `new EqualFilter ("project_id.name", "Refonte")` pour limiter les résultats ; une colonne utilisée pour filtrer ou trier n’a pas besoin d’être projetée.
+Enregistrez le code sous `relations.vala`. Depuis la racine du dépôt, après avoir compilé ValaReborn dans `build`, exécutez :
 
-Seuls les champs déclarés, `id` et les chemins directs `clé_étrangère.colonne` sont acceptés. Le tri place toujours `NULL` en dernier et départage les égalités par identifiant décroissant. Pour passer à la page suivante, gardez le filtre et le tri et augmentez l’offset de la taille de page. La limite de `list` et `list_related` est comprise entre 1 et 1 000, l’offset doit être positif ou nul.
+```sh
+valac --vapidir=build --pkg=valareborn --pkg=gio-2.0 --pkg=libsoup-3.0 \
+    -X -Ibuild -X -Lbuild -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto \
+    -o relations relations.vala
+./relations
+```
+
+Le résultat est `Maquette — Atelier`. La projection, les filtres et le tri réutilisent les jointures de leurs préfixes communs dans une seule requête SQL. Le résultat commence par l’identifiant et les champs de la tâche, puis les colonnes projetées dans l’ordre demandé. Un champ utilisé pour filtrer ou trier peut être omis de la projection. Les valeurs des filtres sont liées comme paramètres.
+
+Avec `{}` à la place du tableau de filtres, les trois tâches sont visibles ; le nom de l’organisation vaut `null` pour les tâches sans projet ou dont le projet est sans organisation. `new EqualFilter (organization_name, null)` teste le résultat du chemin avec `IS NULL` : il sélectionne ces deux cas, ainsi que tout cas où la colonne finale vaut elle-même `NULL`.
+
+Le tri place `NULL` en dernier et départage les égalités par identifiant de tâche décroissant. Pour passer à la page suivante, gardez le filtre et le tri et augmentez l’offset de la taille de page. La limite de `list` et `list_related` est comprise entre 1 et 1 000, l’offset doit être positif ou nul.
 
 ## Relations plusieurs-à-plusieurs
 
@@ -137,4 +183,4 @@ Après application de la migration 7, revenir au binaire 0.3.0 ne restaure pas l
 
 ## SQL direct
 
-Pour une jointure à plusieurs niveaux ou un rapport, utilisez `db.query (sql, values)`. Paramétrez les valeurs (`?` dans SQLite, `$1`, `$2`, etc. dans PostgreSQL) au lieu de les concaténer. Ces appels sont synchrones. Pour exécuter un travail SQL hors de la boucle serveur, utilisez `Application.run_database` avec un `DatabaseExecutor` et la connexion fournie au travail. Copiez les entrées avant de lancer le travail ; ne transférez ni le message libsoup ni une connexion ouverte au thread.
+Pour une requête qui traverse une relation plusieurs-à-plusieurs ou fait des agrégations, utilisez `db.query (sql, values)`. Paramétrez les valeurs (`?` dans SQLite, `$1`, `$2`, etc. dans PostgreSQL) au lieu de les concaténer. Ces appels sont synchrones. Pour exécuter un travail SQL hors de la boucle serveur, utilisez `Application.run_database` avec un `DatabaseExecutor` et la connexion fournie au travail. Copiez les entrées avant de lancer le travail ; ne transférez ni le message libsoup ni une connexion ouverte au thread.

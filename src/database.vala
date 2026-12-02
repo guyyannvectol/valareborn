@@ -644,7 +644,7 @@ namespace ValaReborn {
 
         /**
          * Lists base rows followed by the requested columns, in projection order.
-         * Use foreign_key.column for a direct relation. Missing targets yield NULL.
+         * Dotted paths follow foreign keys to a field or id. Missing targets yield NULL.
          */
         public GenericArray<Row> list_related (Database db, string[] projection = {},
                                                 int limit = 100, int offset = 0,
@@ -709,31 +709,30 @@ namespace ValaReborn {
 
         private string resolve_column (string path, HashTable<string, string> aliases, StringBuilder joins,
                                        out unowned Field? field) throws DatabaseError {
-            var parts = path.split (".", 2);
-            string column = path;
+            var parts = path.split (".");
             unowned Model source = this;
-            unowned ForeignKey? relation = null;
-            if (parts.length == 2) {
-                relation = field_by_name.lookup (parts[0]) as ForeignKey;
+            string alias = "t0";
+            string prefix = "";
+            for (int i = 0; i < parts.length - 1; i++) {
+                unowned ForeignKey? relation = source.field_by_name.lookup (parts[i]) as ForeignKey;
                 if (relation == null)
                     throw new DatabaseError.INVALID_VALUE ("Relation inconnue : " + path);
                 source = relation.target;
-                column = parts[1];
+                prefix += i == 0 ? relation.name : "." + relation.name;
+                string? target_alias = aliases.lookup (prefix);
+                if (target_alias == null) {
+                    target_alias = "t%u".printf (aliases.size () + 1);
+                    aliases.insert (prefix, target_alias);
+                    joins.append (" LEFT JOIN " + source.table + " AS " + target_alias + " ON "
+                        + target_alias + ".id = " + alias + "." + relation.quoted_name ());
+                }
+                alias = target_alias;
             }
+
+            string column = parts.length == 0 ? path : parts[parts.length - 1];
             field = source.field_by_name.lookup (column);
             if (field == null && column != "id")
                 throw new DatabaseError.INVALID_VALUE ("Colonne inconnue : " + path);
-
-            string alias = "t0";
-            if (relation != null) {
-                alias = aliases.lookup (relation.name) ?? "";
-                if (alias == "") {
-                    alias = "t%u".printf (aliases.size () + 1);
-                    aliases.insert (relation.name, alias);
-                    joins.append (" LEFT JOIN " + source.table + " AS " + alias + " ON "
-                        + alias + ".id = t0." + relation.quoted_name ());
-                }
-            }
             return alias + "." + quote (column);
         }
 
