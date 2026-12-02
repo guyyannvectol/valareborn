@@ -1,18 +1,19 @@
-# ValaReborn 0.3.0
+# ValaReborn 0.4.0
 
-La démonstration peut tourner avec une ou deux instances derrière Nginx.
-Le déploiement à deux instances partage PostgreSQL et Redis.
+`Migration.schema` permet de déclarer en Vala trois changements de schéma
+communs à SQLite et PostgreSQL : ajouter une colonne nullable, renommer une
+colonne et créer un index. Les migrations SQL restent utilisables dans le même
+historique.
 
-- Le ticket de rendu dirige le WebSocket vers l’instance qui a produit la
-  page, en HTTP comme derrière un proxy HTTPS, y compris pour Auto monté
-  côté serveur.
-- Les groupes WebSocket (Channels) diffusent les messages entre instances via
-  Redis Pub/Sub. Chaque instance garde ses circuits de rendu en mémoire :
-  après l’arrêt d’une instance, recharger la page ouvre un nouveau circuit
-  sur l’instance restante et réinitialise l’état interactif local.
-- Le [guide de déploiement](https://valareborn.com/docs/deploiement/) explique
-  les parcours mono et multi-instance, la terminaison TLS et la limite de
-  circuits par processus.
+La migration 7 de la démo ajoute `tasks.notes` (initialement `NULL`), renomme
+`projects.name` en `projects.title` et crée l’index `projects_title_idx`.
+Les identifiants, les données existantes et les liens entre tâches et projets
+sont conservés.
+
+Avant le premier démarrage de la démo 0.4.0 ou la commande `migrate`,
+[sauvegardez la base SQLite ou PostgreSQL](https://valareborn.com/docs/donnees/#mettre-a-niveau-la-demo-vers-0-4-0).
+Après application de la migration 7, réinstaller 0.3.0 ne restaure pas l’ancien
+schéma : le retour à 0.3.0 nécessite de restaurer la sauvegarde d’avant migration.
 
 Le paquet Debian permet toujours de lancer un projet SSR avec
 `valareborn new` et `valareborn run`, sans clone du framework ni chaîne
@@ -22,8 +23,8 @@ Fichiers préparés pour cette version :
 
 | Fichier | Usage |
 | --- | --- |
-| `valareborn_0.3.0_amd64.deb` | Installation sur Debian 13 amd64 (version APT `0.3.0`) |
-| `valareborn-0.3.0.tar.gz` | Compilation depuis les sources |
+| `valareborn_0.4.0_amd64.deb` | Installation sur Debian 13 amd64 (version APT `0.4.0`) |
+| `valareborn-0.4.0.tar.gz` | Compilation depuis les sources |
 
 Chaque fichier est accompagné de sa somme SHA-256 (`.sha256`).
 

@@ -270,7 +270,7 @@ def run(binary, env, port):
         visitor.request(LOGIN, 401, {**credentials, "password": "incorrect"})
         admin.login("admin")
         admin.request(LOGIN, 303)
-        admin.submit(PROJECTS, "create", field_name="Projet verrou")
+        admin.submit(PROJECTS, "create", field_title="Projet verrou")
         project, = ids(admin.request(PROJECTS))
         admin.submit(TAGS, "create", field_name="Étiquette verrou")
         tag, = ids(admin.request(TAGS))

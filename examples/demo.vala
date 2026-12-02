@@ -252,6 +252,11 @@ private void migrate_database (Database database) throws DatabaseError {
                 + " target_id BIGINT NOT NULL REFERENCES tags (id) ON DELETE CASCADE,"
                 + " PRIMARY KEY (source_id, target_id))",
             "CREATE INDEX task_tags_target_idx ON task_tags (target_id)"
+        }),
+        new Migration.schema (7, {
+            new SchemaOperation.add_nullable_column ("tasks", "notes", SchemaColumnType.TEXT),
+            new SchemaOperation.rename_column ("projects", "name", "title"),
+            new SchemaOperation.create_index ("projects", "projects_title_idx", { "title" })
         })
     });
 }
@@ -267,7 +272,7 @@ private void admin (ValaReborn.Application app) throws Error {
     var executor = new DatabaseExecutor (workers, queue_capacity);
     migrate_database (database);
     var auth = new AdminAuth.with_executor (app, new AuthStore (database), "/admin/", executor);
-    var projects = new Model ("projects", "Projets", { new TextField ("name", "Nom") });
+    var projects = new Model ("projects", "Projets", { new TextField ("title", "Nom") });
     var tasks = new Model.with_fields ("tasks", "Tâches", {
         new TextField ("title", "Titre"),
         new BooleanField ("done", "Terminée"),

@@ -125,7 +125,7 @@ def run(previous, current, env, port):
     command(current, "migrate")
     with serve(current, env, admin):
         # The session, project link, title and status survive the upgrade.
-        old = admin.request(TASKS + "?column=project_id.name&value=Refonte&order=project_id.name")
+        old = admin.request(TASKS + "?column=project_id.title&value=Refonte&order=project_id.title")
         assert ids(old) == [legacy] and "Tâche existante" in old and 'value="1" selected' in old
         assert selected(old, legacy) == set()
         admin.submit(TAGS, "create", field_name="Urgent <équipe>")
@@ -165,11 +165,11 @@ def run(previous, current, env, port):
             admin.submit(TASKS, "create", **task_fields, **tagged)
         admin.submit(TASKS, "create", **task_fields)
         untagged = ids(admin.request(TASKS))[0]
-        first = admin.request(TASKS + f"?related_id={urgent}&column=project_id.name&value=Refonte"
-                              "&order=project_id.name&direction=asc")
+        first = admin.request(TASKS + f"?related_id={urgent}&column=project_id.title&value=Refonte"
+                              "&order=project_id.title&direction=asc")
         next_url = unescape(re.search(r'href="(\?offset=20[^"]*)">Suivant', first)[1])
         assert f"related_id={urgent}" in next_url
-        assert "column=project_id.name" in next_url and "order=project_id.name&direction=asc" in next_url
+        assert "column=project_id.title" in next_url and "order=project_id.title&direction=asc" in next_url
         second = admin.request(TASKS + next_url)
         first_ids = ids(first)
         assert len(first_ids) == len(set(first_ids)) == 20
