@@ -441,6 +441,134 @@ private void database () {
     }
 }
 
+private void check_schema_migrations (Database db, bool postgres, bool upgrade) throws DatabaseError {
+    Migration[] previous = {
+        new Migration (1, { "CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT NOT NULL)" }),
+        new Migration (2, { "CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL,"
+            + " project_id INTEGER NOT NULL REFERENCES projects (id) ON DELETE RESTRICT)" })
+    };
+    var add_notes = new SchemaOperation.add_nullable_column ("tasks", "notes", SchemaColumnType.TEXT);
+    var add_budget = new SchemaOperation.add_nullable_column ("projects", "budget", SchemaColumnType.BIGINT);
+    var rename_title = new SchemaOperation.rename_column ("projects", "name", "title");
+    var title_index = new SchemaOperation.create_index ("projects", "projects_title_idx", { "title", "id" });
+    if (upgrade) {
+        db.migrate (previous);
+        db.query ("INSERT INTO projects VALUES (17, 'Refonte')");
+        db.query ("INSERT INTO tasks VALUES (42, 'Maquette', 17)");
+
+        var invalid_index = new SchemaOperation.create_index ("projects", "projects_title_idx", { "missing" });
+        try {
+            db.migrate ({ previous[0], previous[1], new Migration.schema (3, { add_notes, rename_title, invalid_index }) });
+            assert_not_reached ();
+        } catch (DatabaseError.QUERY expected) {
+        }
+        var applied = db.query ("SELECT version FROM vr_migrations ORDER BY version");
+        assert (applied.length == 2 && applied[0].get_integer (0) == 1 && applied[1].get_integer (0) == 2);
+        assert (db.query ("SELECT name FROM projects WHERE id = 17")[0].get (0) == "Refonte");
+        try {
+            db.query ("SELECT notes FROM tasks");
+            assert_not_reached ();
+        } catch (DatabaseError.QUERY expected) {
+        }
+    }
+
+    Migration[] changes = {
+        previous[0], previous[1], new Migration.schema (3, { add_notes, add_budget, rename_title, title_index })
+    };
+    db.migrate (changes);
+    db.migrate (changes);
+    var versions = db.query ("SELECT version FROM vr_migrations ORDER BY version");
+    assert (versions.length == 3 && versions[0].get_integer (0) == 1
+        && versions[1].get_integer (0) == 2 && versions[2].get_integer (0) == 3);
+
+    if (postgres) {
+        var indexes = db.query ("SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema()"
+            + " AND tablename = 'projects' AND indexname = 'projects_title_idx'");
+        assert (indexes.length == 1 && indexes[0].get (0).has_suffix (" USING btree (title, id)"));
+    } else {
+        var indexes = db.query ("PRAGMA index_list(projects)");
+        assert (indexes.length == 1 && indexes[0].get (1) == "projects_title_idx");
+        var columns = db.query ("PRAGMA index_info(projects_title_idx)");
+        assert (columns.length == 2 && columns[0].get (2) == "title" && columns[1].get (2) == "id");
+    }
+
+    if (!upgrade) {
+        db.query ("INSERT INTO projects (id, title) VALUES (17, 'Refonte')");
+        db.query ("INSERT INTO tasks (id, title, project_id) VALUES (42, 'Maquette', 17)");
+    }
+    var tasks = db.query ("SELECT tasks.id, tasks.title, projects.id, projects.title, tasks.notes, projects.budget"
+        + " FROM tasks JOIN projects ON projects.id = tasks.project_id");
+    assert (tasks.length == 1 && tasks[0].get_integer (0) == 42 && tasks[0].get (1) == "Maquette"
+        && tasks[0].get_integer (2) == 17 && tasks[0].get (3) == "Refonte"
+        && tasks[0].get (4) == null && tasks[0].get (5) == null);
+    db.query ("UPDATE projects SET budget = $1 WHERE id = 17", { int64.MAX.to_string () });
+    assert (db.query ("SELECT budget FROM projects WHERE id = 17")[0].get_integer (0) == int64.MAX);
+    try {
+        db.query ("DELETE FROM projects WHERE id = 17");
+        assert_not_reached ();
+    } catch (DatabaseError.CONSTRAINT expected) {
+    }
+}
+
+private void schema_migrations (bool upgrade) {
+    try {
+        string? uri = Environment.get_variable ("VR_TEST_POSTGRES");
+        if (uri == null) {
+            check_schema_migrations (new Database.sqlite (":memory:"), false, upgrade);
+            return;
+        }
+        var db = new Database.postgres (uri);
+        string schema = "schema_migration_" + Uuid.string_random ().replace ("-", "");
+        db.query ("CREATE SCHEMA " + schema);
+        try {
+            db.query ("SET search_path TO " + schema);
+            check_schema_migrations (db, true, upgrade);
+        } finally {
+            try { db.query ("DROP SCHEMA " + schema + " CASCADE"); }
+            catch (DatabaseError error) { Test.fail_printf ("%s", error.message); }
+        }
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+}
+
+private void schema_migration_identifiers () {
+    try {
+        try {
+            new SchemaOperation.add_nullable_column ("main.tasks", "notes", SchemaColumnType.TEXT);
+            assert_not_reached ();
+        } catch (DatabaseError.MIGRATION expected) {
+        }
+        try {
+            new SchemaOperation.rename_column ("projects", "name", "title\n");
+            assert_not_reached ();
+        } catch (DatabaseError.MIGRATION expected) {
+        }
+        try {
+            new SchemaOperation.create_index ("projects", string.nfill (64, 'x'), { "title" });
+            assert_not_reached ();
+        } catch (DatabaseError.MIGRATION expected) {
+        }
+        try {
+            new SchemaOperation.create_index ("projects", "projects_title_idx", { "lower(title)" });
+            assert_not_reached ();
+        } catch (DatabaseError.MIGRATION expected) {
+        }
+        try {
+            new SchemaOperation.create_index ("projects", "projects_title_idx", {});
+            assert_not_reached ();
+        } catch (DatabaseError.MIGRATION expected) {
+        }
+        try {
+            new SchemaOperation.rename_column ("vr_migrations", "version", "title");
+            assert_not_reached ();
+        } catch (DatabaseError.MIGRATION expected) {
+        }
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+}
+
 private void relational_queries (Database db, Model records, Model items, int64 first_unassigned,
                                  int64 second_unassigned) throws DatabaseError {
     const string title_path = "record_id.title";
@@ -651,6 +779,9 @@ public int main (string[] args) {
     Test.add_func ("/render/local-list", local_list);
     Test.add_func ("/http/router", http_router);
     Test.add_func ("/database/crud-and-migrations", database);
+    Test.add_func ("/database/schema-migrations/fresh", () => schema_migrations (false));
+    Test.add_func ("/database/schema-migrations/upgrade", () => schema_migrations (true));
+    Test.add_func ("/database/schema-migrations/identifiers", schema_migration_identifiers);
     Test.add_func ("/database/worker-pool", database_pool);
     Test.add_func ("/redis/cache-round-trip", redis_cache);
     return Test.run ();

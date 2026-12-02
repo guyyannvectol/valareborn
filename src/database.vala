@@ -36,6 +36,83 @@ namespace ValaReborn {
         }
     }
 
+    public enum SchemaColumnType {
+        TEXT,
+        BIGINT
+    }
+
+    public sealed class SchemaOperation : Object {
+        private string sqlite;
+        private string postgres;
+
+        private SchemaOperation () {}
+
+        public SchemaOperation.add_nullable_column (string table, string column, SchemaColumnType type)
+                                                    throws DatabaseError {
+            string quoted_table = quote_table (table);
+            string quoted_column = quote_identifier (column);
+            string prefix = "ALTER TABLE %s ADD COLUMN %s ".printf (quoted_table, quoted_column);
+            string sql_type;
+            switch (type) {
+                case SchemaColumnType.TEXT:
+                    sql_type = "TEXT";
+                    break;
+                case SchemaColumnType.BIGINT:
+                    sql_type = "BIGINT";
+                    break;
+                default:
+                    throw new DatabaseError.MIGRATION ("Type de colonne invalide");
+            }
+            // SQLite INTEGER is signed 64-bit and also works with STRICT tables.
+            sqlite = prefix + (type == SchemaColumnType.BIGINT ? "INTEGER" : sql_type);
+            postgres = prefix + sql_type;
+        }
+
+        public SchemaOperation.rename_column (string table, string old_column, string new_column)
+                                              throws DatabaseError {
+            sqlite = "ALTER TABLE %s RENAME COLUMN %s TO %s".printf (
+                quote_table (table), quote_identifier (old_column), quote_identifier (new_column));
+            postgres = sqlite;
+        }
+
+        public SchemaOperation.create_index (string table, string index_name, string[] columns)
+                                             throws DatabaseError {
+            string quoted_table = quote_table (table);
+            string quoted_index = quote_identifier (index_name);
+            if (index_name == "vr_migrations")
+                throw new DatabaseError.MIGRATION ("Nom d’index réservé");
+            if (columns.length == 0)
+                throw new DatabaseError.MIGRATION ("Un index doit comporter au moins une colonne");
+
+            var sqlite_columns = new string[columns.length];
+            var postgres_columns = new string[columns.length];
+            for (int i = 0; i < columns.length; i++) {
+                postgres_columns[i] = quote_identifier (columns[i]);
+                // SQLite can interpret an unknown double-quoted column as a string literal.
+                sqlite_columns[i] = "[" + columns[i] + "]";
+            }
+            string prefix = "CREATE INDEX %s ON %s (".printf (quoted_index, quoted_table);
+            sqlite = prefix + string.joinv (", ", sqlite_columns) + ")";
+            postgres = prefix + string.joinv (", ", postgres_columns) + ")";
+        }
+
+        internal unowned string statement (bool for_sqlite) {
+            return for_sqlite ? sqlite : postgres;
+        }
+
+        private static string quote_table (string table) throws DatabaseError {
+            if (table == "vr_migrations")
+                throw new DatabaseError.MIGRATION ("Table de migrations réservée");
+            return quote_identifier (table);
+        }
+
+        private static string quote_identifier (string identifier) throws DatabaseError {
+            if (!Model.is_identifier (identifier))
+                throw new DatabaseError.MIGRATION ("Identifiant invalide : " + identifier);
+            return Model.quote (identifier);
+        }
+    }
+
     public class Migration : Object {
         public int version { get; private set; }
         public string[] sqlite;
@@ -45,6 +122,16 @@ namespace ValaReborn {
             this.version = version;
             this.sqlite = sqlite;
             this.postgres = postgres ?? sqlite;
+        }
+
+        public Migration.schema (int version, SchemaOperation[] operations) {
+            this.version = version;
+            sqlite = new string[operations.length];
+            postgres = new string[operations.length];
+            for (int i = 0; i < operations.length; i++) {
+                sqlite[i] = operations[i].statement (true);
+                postgres[i] = operations[i].statement (false);
+            }
         }
     }
 
