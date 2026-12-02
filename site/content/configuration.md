@@ -20,6 +20,7 @@ Les commandes ci-dessous appartiennent à `./build/valareborn-demo`. Une applica
 | `PORT` | Port de l’application, 8080 par défaut pour `serve`, 8082 pour `dev`. |
 | `VR_BIND_ALL` | `1` pour écouter sur toutes les interfaces en `serve`. |
 | `VR_ORIGIN` | Origine publique exacte quand un proxy relaie les requêtes. Ignorée en `dev`. |
+| `VR_INSTANCE_ID` | Identifiant facultatif préfixant les tickets de rendu en `serve` ; 1 à 32 caractères parmi `a-z`, `0-9`, `_`, `-`, dont le premier alphanumérique. `compose.multi.yaml` le fixe pour chaque instance. |
 | `VR_SQLITE` | Chemin du fichier SQLite (par défaut `valareborn.db`). |
 | `VR_DATABASE_URL` | DSN libpq non vide : sélectionne PostgreSQL au lieu de SQLite. |
 | `VR_REDIS_HOST` | Hôte Redis ; absent ou vide, la démo diffuse les messages localement. |

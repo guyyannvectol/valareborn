@@ -47,6 +47,82 @@ printf '%s\n' "$password" | docker compose run --rm -T app account bootstrap adm
 unset password
 ```
 
+## Démarrer deux instances de la démonstration
+
+Utilisez le même `.env` et ajoutez `compose.multi.yaml` aux commandes Compose :
+
+```sh
+docker compose -f compose.yaml -f compose.multi.yaml up -d --build
+docker compose -f compose.yaml -f compose.multi.yaml ps
+docker compose -f compose.yaml -f compose.multi.yaml exec nginx nginx -t
+```
+
+`app` et `app2` utilisent une seule base PostgreSQL, persistée dans `pgdata`,
+et un seul Redis. Seul Nginx publie un port, sur la boucle locale. Les visites
+sans cookie sont réparties à tour de rôle. Le cookie de session `vr_instance`
+sert ensuite à orienter HTTP et `/ws/annonces` sans dépendre de l’IP du
+visiteur. Chaque page interactive contient un ticket à usage unique dont le
+préfixe identifie son instance ; Nginx envoie `/_vr/socket` à cette instance,
+même si un autre onglet a entre-temps changé le cookie. Pour une application
+propre, configurez l’équivalent avec `Application.set_circuit_instance` et
+les mêmes identifiants dans le proxy. La configuration fournie utilise Nginx
+Open Source 1.28 et le DNS interne de Docker ; les noms sont résolus de
+nouveau quand des conteneurs sont recréés.
+
+Gardez les deux `-f` pour les commandes d’administration et d’arrêt de cette
+pile. Pour revenir à une instance avec la même base, utilisez
+`docker compose up -d --build --remove-orphans`.
+
+### Vérifier les deux instances
+
+Le test automatisé démarre des piles Compose isolées (mono puis multi),
+lance Chromium et arrête une instance pendant que les circuits sont actifs.
+Il utilise un terminateur TLS local de test et vérifie aussi le rejet des
+origines non autorisées :
+
+```sh
+python3 tools/validate-release.py --compose-only
+```
+
+Le test requiert Node.js/npm et OpenSSL. Si les dépendances système de
+Chromium manquent, ajoutez `--install-browser-deps`.
+
+Pour vérifier manuellement :
+
+1. Ouvrez `http://localhost:8080/` dans deux profils Chromium indépendants,
+   avec l’onglet Réseau déjà ouvert. Cherchez deux documents dont les
+   en-têtes `X-VR-Upstream` diffèrent ; utilisez un autre profil vierge si
+   nécessaire. Dans chaque profil, vérifiez que le `101` de `/_vr/socket`
+   indique la même instance que le document. Cliquez sur le compteur du
+   premier : le second garde sa valeur. Dans le premier profil, suivez le
+   lien **Modes mixtes**, vérifiez le nouveau document et le nouvel upgrade,
+   puis cliquez sur le compteur **Serveur interactif**.
+2. Dans un profil vierge, bloquez `*/_vr/counter.wasm*` dans l’onglet Réseau
+   (pour empêcher son préchargement), puis ouvrez `/auto/`. Vérifiez que le
+   compteur répond après le `101` de `/_vr/socket` et que l’en-tête du
+   WebSocket correspond à celui du document.
+3. Dans les deux profils routés vers des instances différentes, ouvrez le
+   salon depuis les consoles :
+
+   ```js
+   const channel = new WebSocket(new URL("/ws/annonces", location.href));
+   channel.onmessage = event => console.log(event.data);
+   ```
+
+   Dans l’onglet Réseau, comparez les `X-VR-Upstream` des deux handshakes
+   `101`. Quand les deux connexions sont ouvertes, exécutez
+   `channel.send("Bonjour de l’autre instance")` dans une console et vérifiez
+   sa réception dans l’autre : la diffusion traverse Redis.
+4. Après avoir incrémenté le compteur sur le profil routé vers `app2`,
+   exécutez `docker compose -f compose.yaml -f compose.multi.yaml stop app2`.
+   Le WebSocket de ce profil se ferme. Rechargez `/` sans effacer le cookie :
+   le document et son `101` doivent maintenant indiquer `app`, et le compteur
+   repart de son état initial. Nginx remplace le cookie par `app` lors de la
+   réponse HTTP. PostgreSQL conserve ses données ; Redis diffuse les
+   messages des groupes et peut servir de cache, mais aucun des deux ne
+   restaure les circuits ni leur état en mémoire. Pour rétablir `app2`,
+   utilisez `docker compose -f compose.yaml -f compose.multi.yaml start app2`.
+
 ## Relayer HTTPS et WebSocket avec Nginx
 
 Le proxy public termine TLS et transmet le `Host` du visiteur. Définissez `VR_ORIGIN=https://app.example.com` (sans barre finale) dans `.env` et redémarrez le conteneur applicatif avec cette configuration. C’est l’origine utilisée pour les WebSockets et les formulaires ainsi que pour marquer les cookies d’administration `Secure`.
@@ -70,11 +146,13 @@ Dans le `server` HTTPS du domaine, transmettez l’upgrade et conservez le chemi
 ```nginx
 proxy_http_version 1.1;
 proxy_set_header Host $http_host;
+proxy_set_header X-Forwarded-Proto $scheme;
 proxy_set_header Upgrade $http_upgrade;
 proxy_set_header Connection $vr_connection;
 
 location = /_vr/socket {
     access_log off;
+    error_log stderr crit;
     proxy_read_timeout 75s;
     proxy_pass http://127.0.0.1:8080;
 }
@@ -87,7 +165,16 @@ location / {
 }
 ```
 
-Le ticket de rendu apparaît dans l’URL de `/_vr/socket`, d’où la désactivation du journal d’accès à cet emplacement. Validez avec `nginx -t`, rechargez la configuration, puis vérifiez la page, un clic interactif, l’admin et les groupes que vous utilisez.
+Le ticket de rendu apparaît dans l’URL de `/_vr/socket`, d’où la désactivation
+du journal d’accès et la limitation du journal d’erreurs à cet emplacement.
+Validez avec `nginx -t`, rechargez la configuration, puis vérifiez la page,
+un clic interactif, l’admin et les groupes que vous utilisez.
+
+Conservez l’en-tête `Origin` envoyé par le navigateur : une origine
+différente de `VR_ORIGIN` doit recevoir `403` sur l’upgrade. Le proxy TLS fixe
+`X-Forwarded-Proto` à `https`, ce qui ajoute `Secure` au cookie d’affinité
+de `compose.multi.yaml`. Si `VR_HTTP_PORT` a changé, adaptez les
+`proxy_pass` de l’exemple en conséquence.
 
 `client_header_buffer_size` et `large_client_header_buffers` contrôlent
 la lecture des en-têtes côté Nginx ; en HTTP/1.1, un champ doit tenir dans

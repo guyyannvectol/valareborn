@@ -361,6 +361,8 @@ public int main (string[] args) {
         int port;
         if (!int.try_parse (Environment.get_variable ("PORT") ?? "8080", out port) || port < 1 || port > 65535)
             throw new IOError.INVALID_ARGUMENT ("PORT invalide");
+        if (!development)
+            app.set_circuit_instance (Environment.get_variable ("VR_INSTANCE_ID"));
         admin (app);
         string? redis_host = Environment.get_variable ("VR_REDIS_HOST");
         int redis_port;

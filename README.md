@@ -992,6 +992,22 @@ limites d’en-têtes du proxy se règlent avec `client_header_buffer_size` et
 serveur libsoup n’expose pas de réglage public équivalent pour les
 en-têtes. Voir le [guide de déploiement](site/content/deploiement.md).
 
+Pour démarrer **deux instances** de la démo derrière le même Nginx, avec un
+PostgreSQL et un Redis partagés, utiliser le fichier complémentaire :
+
+```sh
+docker compose -f compose.yaml -f compose.multi.yaml up -d --build
+docker compose -f compose.yaml -f compose.multi.yaml ps
+```
+
+Le port public reste le même. Dans l’onglet Réseau du navigateur,
+`X-VR-Upstream: app` ou `app2` identifie l’instance qui répond, y compris pour
+l’upgrade WebSocket. Le ticket de rendu renvoie cet upgrade vers l’instance
+qui a produit la page. Si elle s’arrête, recharger la page ouvre un nouveau
+circuit sur l’instance disponible ; l’état interactif en mémoire est perdu.
+Le [guide de déploiement](site/content/deploiement.md#vérifier-les-deux-instances)
+détaille le test d’affinité, d’Auto, de diffusion Redis et de panne.
+
 ## Périmètre de cette version
 
 Le moteur serveur garde les circuits en mémoire ; Redis diffuse les messages
