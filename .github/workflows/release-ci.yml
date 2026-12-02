@@ -173,8 +173,8 @@ jobs:
           npm ci
           npm test
           framework_version=$(cat ../../VERSION)
-          if [[ "$GITHUB_REF" != refs/tags/pages-v* && ( "$framework_version" == 0.3.0 || "$framework_version" == 0.4.0 ) ]]; then
-            # ValaReborn 0.3.0 et 0.4.0 conservent l’extension publiée avec ValaReborn 0.2.0.
+          if [[ "$GITHUB_REF" != refs/tags/pages-v* && ( "$framework_version" == 0.3.0 || "$framework_version" == 0.4.0 || "$framework_version" == 0.5.0 ) ]]; then
+            # Ces versions conservent l’extension publiée avec ValaReborn 0.2.0.
             test "$version" = 0.1.8
             curl --fail --silent --show-error --location \
               "https://github.com/guyyannvectol/valareborn/releases/download/v0.2.0/$editor" \

@@ -875,9 +875,12 @@ Sans filtre sur le projet, les tâches sans projet restent visibles, avec
 la colonne concernée. Les valeurs `NULL` sont triées en dernier et les
 égalités sont départagées par l’identifiant de la tâche décroissant.
 Pour la page suivante, garder les mêmes filtres et le même tri et passer
-`20` comme offset. Seules les colonnes déclarées, `id` et les chemins
-directs `clé_étrangère.colonne` sont acceptés. Les migrations existantes
-suffisent pour utiliser cette API.
+`20` comme offset. Un chemin peut suivre plusieurs clés étrangères déclarées
+et se termine par un champ déclaré ou par `id`. Le
+[guide des données](site/content/donnees.md#projeter-filtrer-et-trier-des-relations)
+montre comment projeter, filtrer et trier sur
+`project_id.organization_id.name` dans une seule requête. Les migrations
+existantes suffisent si le schéma contient déjà les clés étrangères utilisées.
 
 ### Relations plusieurs-à-plusieurs
 
@@ -1017,9 +1020,9 @@ détaille le test d’affinité, d’Auto, de diffusion Redis et de panne.
 
 Le moteur serveur garde les circuits en mémoire ; Redis diffuse les messages
 des groupes, pas l’état de rendu des circuits. Sur SQLite et PostgreSQL,
-`Model.list_related` permet les jointures par clé étrangère directe et
-`ManyToMany` gère les relations plusieurs-à-plusieurs. Les jointures à
-plusieurs niveaux et les évolutions de schéma avancées passent par SQL.
+`Model.list_related` permet de suivre plusieurs clés étrangères et
+`ManyToMany` gère les relations plusieurs-à-plusieurs. Les évolutions de
+schéma avancées passent par SQL.
 Les accès SQL et la vérification des mots de passe sont synchrones ; utilisez
 `Application.run_database` pour exécuter un travail de base de données hors
 de la boucle serveur.
