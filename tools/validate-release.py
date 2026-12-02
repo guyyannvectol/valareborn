@@ -3,7 +3,7 @@
 
 import argparse
 from contextlib import contextmanager
-from functools import partial
+from functools import cache, partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -246,13 +246,19 @@ def redis(build_dir, work):
             server.wait(timeout=5)
 
 
-def browser(source, demo, work, *, install_deps):
-    from admin import Admin, serve
-
+@cache
+def install_chromium(work, *, install_deps):
     npm = work / "browser"
     run("npm", "install", "--prefix", npm, "--no-save", "--no-audit", "--no-fund", "playwright-core@1.65.1")
     options = ["--with-deps"] if install_deps else []
     run(npm / "node_modules/.bin/playwright-core", "install", *options, "chromium", timeout=900)
+    return {"NODE_PATH": str(npm / "node_modules")}
+
+
+def browser(source, demo, work, *, install_deps):
+    from admin import Admin, serve
+
+    chromium = install_chromium(work, install_deps=install_deps)
     exported = work / "export"
     run(demo, "export", exported, cwd=work)
     port = free_port()
@@ -264,7 +270,7 @@ def browser(source, demo, work, *, install_deps):
         try:
             run("node", source / "tests/browser.cjs", f"http://localhost:{port}",
                 f"http://127.0.0.1:{static.server_port}",
-                env={**ENV, "NODE_PATH": str(npm / "node_modules")})
+                env={**ENV, **chromium})
         finally:
             static.shutdown()
             thread.join()
@@ -274,10 +280,8 @@ class NoEngine(Exception):
     pass
 
 
-def compose(source):
-    from admin import Admin, PASSWORD, TASKS
-    from async_admin import increment, render_socket
-
+@contextmanager
+def compose_project(source, *overrides, origin=""):
     for engine in ("docker", "podman"):
         if shutil.which(engine) and subprocess.run([engine, "info"], env=ENV, timeout=30,
                                                    stdout=subprocess.DEVNULL).returncode == 0:
@@ -286,14 +290,29 @@ def compose(source):
         raise NoEngine("aucun moteur Docker ou Podman opérationnel")
 
     project = f"vr-release-{secrets.token_hex(6)}"
-    env = {**ENV, "POSTGRES_PASSWORD": secrets.token_hex(24), "VR_HTTP_PORT": "0", "VR_ORIGIN": ""}
+    env = {**ENV, "POSTGRES_PASSWORD": secrets.token_hex(24), "VR_HTTP_PORT": "0", "VR_ORIGIN": origin}
     command = [engine, "compose", "-p", project, "-f", "compose.yaml"]
+    for override in overrides:
+        command.extend(("-f", override))
     execute = partial(run, *command, cwd=source, env=env)
+    read = partial(output, *command, cwd=source, env=env)
     execute("version")
     try:
         execute("up", "-d", "--build", timeout=900)
-        address = output(*command, "port", "nginx", "80", cwd=source, env=env)
-        port = int(address.rsplit(":", 1)[1])
+        address = read("port", "nginx", "80")
+        yield int(address.rsplit(":", 1)[1]), command, env, execute, read
+    except Exception:
+        subprocess.run([*command, "logs", "--no-color"], cwd=source, env=env, timeout=30)
+        raise
+    finally:
+        execute("down", "-v", "--remove-orphans", timeout=120)
+
+
+def compose(source):
+    from admin import Admin, PASSWORD, TASKS
+    from async_admin import increment, render_socket
+
+    with compose_project(source) as (port, _, _, execute, read):
         admin = Admin(port)
         assert "ValaReborn" in admin.wait(timeout=30)
         execute("exec", "-T", "app", "valareborn-demo", "account", "bootstrap", "admin",
@@ -302,16 +321,45 @@ def compose(source):
         title = "Validation via Nginx"
         admin.submit(TASKS, "create", field_title=title, field_done="0")
         assert title in admin.request(TASKS)
-        stored = output(*command, "exec", "-T", "db", "psql", "-XAt", "-U", "valareborn",
-                        "-d", "valareborn", "-c", "SELECT title FROM tasks", cwd=source, env=env)
+        stored = read("exec", "-T", "db", "psql", "-XAt", "-U", "valareborn",
+                      "-d", "valareborn", "-c", "SELECT title FROM tasks")
         assert stored == title
         with render_socket(admin, port) as circuit:
             increment(circuit)
-    except Exception:
-        subprocess.run([*command, "logs", "--no-color"], cwd=source, env=env, timeout=30)
-        raise
-    finally:
-        execute("down", "-v", "--remove-orphans", timeout=120)
+
+
+def compose_multi_http(source, work, *, install_deps):
+    from admin import Admin
+
+    with compose_project(source, "compose.multi.yaml") as (port, _, env, _, _):
+        chromium = install_chromium(work, install_deps=install_deps)
+        assert "ValaReborn" in Admin(port).wait(timeout=30)
+        run("node", source / "tests/multi-instance.cjs", str(port),
+            cwd=source, env={**env, **chromium}, timeout=120)
+
+
+def compose_multi_https(source, work, *, install_deps):
+    from admin import Admin
+
+    tls_port = free_port()
+    with compose_project(source, "compose.multi.yaml", origin=f"https://127.0.0.1:{tls_port}") as (
+            port, command, env, _, read):
+        chromium = install_chromium(work, install_deps=install_deps)
+        key, cert = work / "server.key", work / "server.crt"
+        run("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+            "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1", "-keyout", key, "-out", cert)
+        assert "ValaReborn" in Admin(port).wait(timeout=30)
+        deadline = time.monotonic() + 30
+        while True:
+            subscribers = read("exec", "-T", "redis", "redis-cli", "--raw",
+                               "PUBSUB", "NUMSUB", "vr:channels:annonces")
+            if subscribers.splitlines() == ["vr:channels:annonces", "2"]:
+                break
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"Deux abonnements Redis attendus, réponse : {subscribers}")
+            time.sleep(0.5)
+        run("node", source / "tests/multi-instance.cjs", str(port), str(tls_port), key, cert,
+            *command, "stop", cwd=source, env={**env, **chromium}, timeout=120)
 
 
 def main():
@@ -321,6 +369,8 @@ def main():
                           help="tester uniquement l’installation et l’application SSR depuis cette archive")
     artifact.add_argument("--deb", type=Path,
                           help="installer et tester le paquet dans une instance Debian 13 propre")
+    artifact.add_argument("--compose-only", action="store_true",
+                          help="tester uniquement les déploiements Compose du répertoire courant")
     parser.add_argument("--allow-missing-compose", action="store_true",
                         help="ne pas échouer si aucun moteur de conteneurs n’est opérationnel")
     parser.add_argument("--install-browser-deps", action="store_true",
@@ -360,8 +410,14 @@ def main():
                       lambda: validate_deb(args.deb.resolve(), Path(directory)))
         return int(not ok)
 
-    with tempfile.TemporaryDirectory(prefix="vr-release-") as directory:
-        work = Path(directory)
+    def compose_tests(source, work):
+        step("Compose / Nginx : une instance", lambda: compose(source))
+        step("Compose / Nginx : affinité HTTP sur deux instances", lambda: compose_multi_http(
+            source, work, install_deps=args.install_browser_deps))
+        step("Compose / Nginx : affinité HTTPS, Redis et arrêt sur deux instances", lambda: compose_multi_https(
+            source, work, install_deps=args.install_browser_deps))
+
+    def full_validation(work):
         source = snapshot(work, output("git", "-C", ROOT, "rev-parse", "HEAD"))
         sys.path.insert(0, str(source / "tests"))
         build_dir = work / "build"
@@ -401,13 +457,21 @@ def main():
         step("Chromium : rendu interactif, export et hors-ligne",
              lambda: browser(source, demo, work, install_deps=args.install_browser_deps), blocked=not built)
         step("Construction et vérification du site de documentation", site)
-        step("Compose / Nginx", lambda: compose(source))
+        compose_tests(source, work)
+
+    with tempfile.TemporaryDirectory(prefix="vr-release-") as directory:
+        work = Path(directory)
+        if args.compose_only:
+            sys.path.insert(0, str(ROOT / "tests"))
+            compose_tests(ROOT, work)
+        else:
+            full_validation(work)
 
     print("\nRésultats :", flush=True)
     failed = False
     for status, name, detail in results:
         print(f"  {status:7} {name}" + (f" — {detail}" if detail else ""))
-        allowed = args.allow_missing_compose and status == "IGNORÉ" and name == "Compose / Nginx"
+        allowed = args.allow_missing_compose and status == "IGNORÉ" and name.startswith("Compose / Nginx")
         failed |= status != "RÉUSSI" and not allowed
     return int(failed)
 
