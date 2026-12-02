@@ -510,19 +510,21 @@ private void check_schema_migrations (Database db, bool postgres, bool upgrade) 
     }
 }
 
-private void schema_migrations (bool upgrade) {
+private delegate void DatabaseCheck (Database db, bool postgres) throws DatabaseError;
+
+private void check_database_in_isolation (DatabaseCheck check) {
     try {
         string? uri = Environment.get_variable ("VR_TEST_POSTGRES");
         if (uri == null) {
-            check_schema_migrations (new Database.sqlite (":memory:"), false, upgrade);
+            check (new Database.sqlite (":memory:"), false);
             return;
         }
         var db = new Database.postgres (uri);
-        string schema = "schema_migration_" + Uuid.string_random ().replace ("-", "");
+        string schema = "core_test_" + Uuid.string_random ().replace ("-", "");
         db.query ("CREATE SCHEMA " + schema);
         try {
             db.query ("SET search_path TO " + schema);
-            check_schema_migrations (db, true, upgrade);
+            check (db, true);
         } finally {
             try { db.query ("DROP SCHEMA " + schema + " CASCADE"); }
             catch (DatabaseError error) { Test.fail_printf ("%s", error.message); }
@@ -530,6 +532,10 @@ private void schema_migrations (bool upgrade) {
     } catch (Error error) {
         Test.fail_printf ("%s", error.message);
     }
+}
+
+private void schema_migrations (bool upgrade) {
+    check_database_in_isolation ((db, postgres) => check_schema_migrations (db, postgres, upgrade));
 }
 
 private void schema_migration_identifiers () {
@@ -625,6 +631,86 @@ private void relational_queries (Database db, Model records, Model items, int64 
         Test.fail ();
     } catch (DatabaseError.INVALID_VALUE expected) {
     }
+}
+
+private void check_nested_relations (Database db) throws DatabaseError {
+    var organizations = new Model ("organizations", "Organisations", { new TextField ("name", "Nom") });
+    var projects = new Model.with_fields ("projects", "Projets", {
+        new TextField ("name", "Nom"),
+        new ForeignKey ("organization_id", "Organisation", organizations, true)
+    });
+    var tasks = new Model.with_fields ("tasks", "Tâches", {
+        new TextField ("title", "Titre"),
+        new ForeignKey ("project_id", "Projet", projects, true),
+        new ForeignKey ("backup_project_id", "Projet de secours", projects, true)
+    });
+    const string name_path = "project_id.organization_id.name";
+    const string project_path = "project_id.name";
+    const string organization_id_path = "project_id.organization_id.id";
+    const string organization_name = "O'Reilly & fils";
+
+    // With no tables yet, even a query that returned no rows would fail in SQL.
+    foreach (string invalid in new string[] { ".organization_id.name", "project_id..name",
+                                             "project_id.organization_id.", "project_id.missing.name",
+                                             "project_id.organization_id.missing", "project_id.name.id",
+                                             "project_id.organization_id.id.name" }) {
+        try {
+            tasks.list_related (db, { name_path, invalid });
+            assert_not_reached ();
+        } catch (DatabaseError.INVALID_VALUE expected) {
+        }
+        try {
+            tasks.list_related (db, { name_path }, 5, 0, { new EqualFilter (invalid, organization_name) });
+            assert_not_reached ();
+        } catch (DatabaseError.INVALID_VALUE expected) {
+        }
+        try {
+            tasks.list_related (db, { project_path }, 5, 0, {}, invalid);
+            assert_not_reached ();
+        } catch (DatabaseError.INVALID_VALUE expected) {
+        }
+    }
+
+    db.migrate ({ organizations.create_table (1), projects.create_table (2), tasks.create_table (3) });
+    string first_org = organizations.insert (db, { organization_name }).to_string ();
+    string second_org = organizations.insert (db, { organization_name }).to_string ();
+    string other_org = organizations.insert (db, { "Atelier" }).to_string ();
+    string first_project = projects.insert (db, { "Refonte", first_org }).to_string ();
+    string second_project = projects.insert (db, { "Catalogue", second_org }).to_string ();
+    string other_project = projects.insert (db, { "Prototype", other_org }).to_string ();
+    string independent = projects.insert (db, { "Projet indépendant", null }).to_string ();
+    int64 first = tasks.insert (db, { "Maquette", first_project, other_project });
+    int64 second = tasks.insert (db, { "Plan", second_project, null });
+    int64 other = tasks.insert (db, { "Essai", other_project, first_project });
+    int64 no_project = tasks.insert (db, { "À planifier", null, first_project });
+    int64 no_org = tasks.insert (db, { "À rattacher", independent, null });
+
+    var all = tasks.list_related (db, { name_path, project_path, organization_id_path,
+                                      "backup_project_id.organization_id.name" }, 5, 0, {}, name_path, false);
+    assert (all.length == 5 && all[0].get_integer (0) == other && all[0].get (4) == "Atelier");
+    assert (all[1].get_integer (0) == second && all[1].get (4) == organization_name);
+    assert (all[1].get (5) == "Catalogue" && all[1].get (6) == second_org && all[1].get (7) == null);
+    assert (all[2].get_integer (0) == first && all[2].get (6) == first_org && all[2].get (7) == "Atelier");
+    assert (all[3].get_integer (0) == no_org && all[3].get (4) == null);
+    assert (all[3].get (5) == "Projet indépendant" && all[3].get (6) == null);
+    assert (all[4].get_integer (0) == no_project && all[4].get (4) == null);
+    assert (all[4].get (5) == null && all[4].get (6) == null && all[4].get (7) == organization_name);
+
+    EqualFilter[] matches = { new EqualFilter (name_path, organization_name) };
+    var page_one = tasks.list_related (db, { name_path }, 1, 0, matches, name_path, false);
+    var page_two = tasks.list_related (db, { name_path }, 1, 1, matches, name_path, false);
+    assert (page_one.length == 1 && page_one[0].get_integer (0) == second);
+    assert (page_two.length == 1 && page_two[0].get_integer (0) == first);
+    assert (tasks.list_related (db, { name_path }, 1, 2, matches, name_path, false).length == 0);
+
+    var missing = tasks.list_related (db, {}, 5, 0, { new EqualFilter (name_path, null) });
+    assert (missing.length == 2 && missing[0].get_integer (0) == no_org && missing[1].get_integer (0) == no_project);
+    var by_id = tasks.list_related (db, {}, 5, 0, { new EqualFilter (organization_id_path, first_org) });
+    assert (by_id.length == 1 && by_id[0].get_integer (0) == first);
+    var sorted = tasks.list_related (db, {}, 5, 0, {}, name_path);
+    assert (sorted.length == 5 && sorted[0].get_integer (0) == second && sorted[1].get_integer (0) == first);
+    assert (sorted[2].get_integer (0) == other && sorted[3].get_integer (0) == no_org
+        && sorted[4].get_integer (0) == no_project);
 }
 
 private void many_to_many (Database db, Model items, Migration[] previous, int64 first, int64 second)
@@ -779,6 +865,7 @@ public int main (string[] args) {
     Test.add_func ("/render/local-list", local_list);
     Test.add_func ("/http/router", http_router);
     Test.add_func ("/database/crud-and-migrations", database);
+    Test.add_func ("/database/nested-relations", () => check_database_in_isolation ((db) => check_nested_relations (db)));
     Test.add_func ("/database/schema-migrations/fresh", () => schema_migrations (false));
     Test.add_func ("/database/schema-migrations/upgrade", () => schema_migrations (true));
     Test.add_func ("/database/schema-migrations/identifiers", schema_migration_identifiers);
