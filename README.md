@@ -730,7 +730,10 @@ et sessions sans modifier les tâches, les projets ni leurs liens. Les
 migrations 5 et 6 ajoutent `tags` et `task_tags` ; les tâches existantes
 conservent leurs données et démarrent sans étiquette. La migration 7 ajoute
 `tasks.notes` (initialement `NULL`), renomme `projects.name` en `projects.title`
-et indexe ce titre. Voir [les migrations déclaratives](site/content/donnees.md#migrations-versionnées).
+et indexe ce titre. Avant de lancer la démo 0.4.0 sur une base existante,
+suivre le [guide de sauvegarde et de mise à niveau](site/content/donnees.md#mettre-à-niveau-la-démo-vers-040).
+Après la migration 7, un retour à la démo 0.3.0 nécessite de restaurer la
+sauvegarde d’avant migration.
 Pour une base antérieure aux relations, les anciennes tâches reçoivent le statut « non
 terminée » et restent sans projet. Si l’admin utilisait `VR_ADMIN_PASSWORD`,
 créer le compte persistant avec `account bootstrap` après la mise à niveau.

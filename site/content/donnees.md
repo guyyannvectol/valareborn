@@ -92,23 +92,48 @@ new Migration.schema (7, {
 })
 ```
 
-Les opérations sont exécutées dans l’ordre déclaré. Sur une base déjà peuplée, un projet « Refonte » garde son identifiant et son nom passe de `name` à `title`. Sa tâche « Maquette » conserve son `project_id` et reçoit `NULL` dans `notes`. L’index porte sur la colonne renommée. Le modèle `projects` de la démo utilise désormais `title` ; la colonne `notes` sert d’exemple de schéma et n’est pas éditée par l’admin.
+Les opérations sont exécutées dans l’ordre déclaré :
 
-Avec le nouveau binaire, pointez `valareborn-demo migrate` vers cette même base :
+- `add_nullable_column` ajoute `tasks.notes`, sans valeur par défaut. Les tâches existantes reçoivent `NULL`. Cette colonne n’est pas éditée par l’administration de la démo.
+- `rename_column` renomme `projects.name` en `projects.title`. Un projet « Refonte » garde son nom et son identifiant ; sa tâche « Maquette » conserve le même `project_id`. Le modèle `projects` de la démo utilise désormais `title`.
+- `create_index` crée l’index ordinaire `projects_title_idx` sur le titre, une fois la colonne renommée. Un index peut porter sur plusieurs colonnes.
 
-```sh
-# SQLite : chemin du fichier existant, sans VR_DATABASE_URL
-VR_SQLITE=projets.db valareborn-demo migrate
-
-# PostgreSQL : DSN libpq de la base existante
-VR_DATABASE_URL='dbname=projets' valareborn-demo migrate
-```
-
-Depuis un build source, utilisez `./build/valareborn-demo` à la place du binaire installé. Sur une base neuve, la même commande applique tout l’historique ; sur une base en version 6, elle applique seulement la version 7. Relancer la commande après succès ne réapplique aucune version. Si une opération échoue, l’appel annule les changements de schéma et les versions qu’il venait d’enregistrer ; une nouvelle tentative peut appliquer la migration corrigée.
-
-Les noms de tables, colonnes et index commencent par une lettre ASCII minuscule, suivie de lettres minuscules, de chiffres ou de `_` (63 caractères au total au maximum). Les opérations les valident avant de générer le SQL. L’ajout accepte `SchemaColumnType.TEXT` et `SchemaColumnType.BIGINT` (entier signé sur 64 bits), sans valeur par défaut ; l’index est un index ordinaire sur une ou plusieurs colonnes.
+Les noms de tables, colonnes et index commencent par une lettre ASCII minuscule, suivie de lettres minuscules, de chiffres ou de `_` (63 caractères au total au maximum). Les opérations les valident avant de générer le SQL. L’ajout accepte `SchemaColumnType.TEXT` et `SchemaColumnType.BIGINT` (entier signé sur 64 bits).
 
 Pour remplir des données existantes, ajouter une colonne obligatoire ou une contrainte, ou créer un index partiel ou d’expression, utilisez `new Migration (version, sqlite_sql, postgres_sql)`. Omettez la liste PostgreSQL si le SQL est commun aux deux moteurs. Les migrations SQL et déclaratives peuvent se suivre dans le même historique.
+
+### Mettre à niveau la démo vers 0.4.0
+
+Arrêtez toutes les instances de la démo et suspendez les écritures. Avant la commande `migrate` **ou le premier démarrage en 0.4.0** (qui applique aussi les migrations), sauvegardez la base utilisée par la démo. Adaptez les chemins ou le DSN ci-dessous à votre configuration et conservez la sauvegarde dans un emplacement protégé, sous un nom encore inutilisé.
+
+Pour SQLite, utilisez la commande de sauvegarde de `sqlite3`, qui inclut les écritures validées présentes dans le journal WAL :
+
+```sh
+sqlite3 -readonly projets.db ".backup 'projets-avant-0.4.0.db'"
+sqlite3 -readonly projets-avant-0.4.0.db 'PRAGMA integrity_check;'
+```
+
+Vérifiez que le contrôle renvoie `ok`. Pour PostgreSQL, utilisez le même DSN libpq que la démo et vérifiez que le catalogue de l’archive est lisible :
+
+```sh
+export VR_DATABASE_URL='dbname=projets'
+pg_dump --format=custom --file=projets-avant-0.4.0.dump --dbname="$VR_DATABASE_URL"
+pg_restore --list projets-avant-0.4.0.dump
+```
+
+Une fois la sauvegarde vérifiée, appliquez la migration avec le binaire 0.4.0 compilé depuis les sources, en choisissant la commande du moteur utilisé :
+
+```sh
+# SQLite : supprime la sélection de PostgreSQL pour cette commande
+env -u VR_DATABASE_URL VR_SQLITE=projets.db ./build/valareborn-demo migrate
+
+# PostgreSQL : réutilise le DSN exporté lors de la sauvegarde
+./build/valareborn-demo migrate
+```
+
+Le paquet Debian fournit la CLI `valareborn` et la bibliothèque, sans le binaire de la démo. Sur une base neuve, la commande `migrate` de la démo applique tout l’historique ; sur une base en version 6, elle applique seulement la version 7. Relancer la commande après succès ne réapplique aucune version. Si une opération échoue, l’appel annule les changements de schéma et les versions qu’il venait d’enregistrer ; une nouvelle tentative peut appliquer la migration corrigée.
+
+Après application de la migration 7, revenir au binaire 0.3.0 ne restaure pas l’ancien schéma : la démo 0.3.0 refuse une base dont l’historique est plus récent. Pour revenir en arrière, arrêtez la démo, restaurez la sauvegarde d’avant migration dans un nouveau fichier SQLite ou dans une base PostgreSQL vide (`pg_restore --exit-on-error --dbname=projets_restaure projets-avant-0.4.0.dump`), puis configurez la démo 0.3.0 pour utiliser cette base restaurée. Les écritures postérieures à la sauvegarde ne seront pas présentes dans la base restaurée.
 
 ## SQL direct
 
