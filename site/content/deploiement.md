@@ -24,7 +24,7 @@ transmettez l’origine publique exacte à `Application.listen` via
 gardez le deuxième argument (`public_bind`) à `false` pour n’écouter que sur
 la boucle locale.
 
-## Lancer la démonstration avec Docker Compose
+## Lancer la démonstration en mono-instance
 
 Ce parcours déploie la démo fournie par ValaReborn. Pour installer la CLI et
 créer votre propre application, suivez le [guide du premier projet](/docs/application/).
@@ -36,7 +36,13 @@ docker compose ps
 docker compose logs app
 ```
 
-La stack démarre l’application, PostgreSQL 17 et Redis 7. Le Nginx inclus sert HTTP et WebSocket sur `127.0.0.1:8080` (`VR_HTTP_PORT` modifie le port publié) ; PostgreSQL et Redis restent sur le réseau des conteneurs. Le volume `pgdata` contient les données. Les migrations s’appliquent au démarrage.
+La pile démarre une instance de l’application (`app`), PostgreSQL 17 et
+Redis 7. `compose.yaml` monte `deploy/nginx.conf` dans Nginx. Ouvrez
+<http://localhost:8080/> et cliquez sur **Incrémenter** : Nginx relaie la
+page et son WebSocket vers `app`. `VR_HTTP_PORT` modifie le port publié sur
+la boucle locale ; PostgreSQL et Redis restent sur le réseau des conteneurs.
+Le volume `pgdata` contient les données. Les migrations s’appliquent au
+démarrage.
 
 Créez un compte admin avec la configuration Compose :
 
@@ -47,7 +53,7 @@ printf '%s\n' "$password" | docker compose run --rm -T app account bootstrap adm
 unset password
 ```
 
-## Démarrer deux instances de la démonstration
+## Lancer la démonstration en multi-instance
 
 Utilisez le même `.env` et ajoutez `compose.multi.yaml` aux commandes Compose :
 
@@ -57,12 +63,14 @@ docker compose -f compose.yaml -f compose.multi.yaml ps
 docker compose -f compose.yaml -f compose.multi.yaml exec nginx nginx -t
 ```
 
-`app` et `app2` utilisent une seule base PostgreSQL, persistée dans `pgdata`,
-et un seul Redis. Seul Nginx publie un port, sur la boucle locale. Les visites
-sans cookie sont réparties à tour de rôle. Le cookie de session `vr_instance`
-sert ensuite à orienter HTTP et `/ws/annonces` sans dépendre de l’IP du
-visiteur. Chaque page interactive contient un ticket à usage unique dont le
-préfixe identifie son instance ; Nginx envoie `/_vr/socket` à cette instance,
+La surcharge `compose.multi.yaml` monte `deploy/nginx.multi.conf` à la place
+de `deploy/nginx.conf`. `app` et `app2` utilisent une seule base PostgreSQL,
+persistée dans `pgdata`, et un seul Redis. Seul Nginx publie un port, sur la
+boucle locale. Les visites sans cookie sont réparties à tour de rôle.
+Le cookie de session `vr_instance` sert ensuite à orienter HTTP et
+`/ws/annonces` sans dépendre de l’IP du visiteur. Chaque page interactive
+contient un ticket à usage unique dont le préfixe identifie son instance ;
+Nginx envoie `/_vr/socket` à cette instance,
 même si un autre onglet a entre-temps changé le cookie. Pour une application
 propre, configurez l’équivalent avec `Application.set_circuit_instance` et
 les mêmes identifiants dans le proxy. La configuration fournie utilise Nginx
@@ -75,10 +83,12 @@ pile. Pour revenir à une instance avec la même base, utilisez
 
 ### Vérifier les deux instances
 
-Le test automatisé démarre des piles Compose isolées (mono puis multi),
-lance Chromium et arrête une instance pendant que les circuits sont actifs.
-Il utilise un terminateur TLS local de test et vérifie aussi le rejet des
-origines non autorisées :
+Le test automatisé démarre des piles Compose isolées. Il vérifie d’abord
+le déploiement mono-instance, puis Chromium vérifie l’affinité des pages et
+des WebSockets sur `app` et `app2`, en HTTP direct et derrière un terminateur
+TLS local. Il vérifie aussi la diffusion Redis entre instances, le rejet
+des origines non autorisées et l’ouverture d’un nouveau circuit après
+l’arrêt d’une instance :
 
 ```sh
 python3 tools/validate-release.py --compose-only
@@ -122,6 +132,10 @@ Pour vérifier manuellement :
    messages des groupes et peut servir de cache, mais aucun des deux ne
    restaure les circuits ni leur état en mémoire. Pour rétablir `app2`,
    utilisez `docker compose -f compose.yaml -f compose.multi.yaml start app2`.
+5. Pour vérifier aussi le parcours HTTPS, configurez le proxy TLS ci-dessous,
+   puis reprenez la première vérification depuis l’origine HTTPS dans deux
+   profils vierges. Comparez chaque document à son upgrade `wss://` et
+   vérifiez que le cookie `vr_instance` porte l’attribut `Secure`.
 
 ## Relayer HTTPS et WebSocket avec Nginx
 
@@ -187,7 +201,17 @@ déployés sur le trajet entier (HTTP/1.1 et HTTP/2 côté client si activés).
 
 Pour une installation native, lancez le binaire avec un superviseur de services et un compte de service. Configurez la base, le port et l’origine via [l’environnement](/docs/configuration/). Sauvegardez la base avant une mise à niveau, et n’utilisez pas l’effacement des volumes Compose comme méthode de redémarrage.
 
-Une instance conserve en mémoire les tickets et circuits de rendu. Derrière un répartiteur, la requête HTTP et son upgrade WebSocket doivent atteindre la même instance. Un redémarrage coupe les circuits actifs ; Redis ne les transfère pas. Redis sert à la diffusion de groupes et au cache.
+Une instance conserve en mémoire ses tickets et ses circuits de rendu.
+Elle peut garder jusqu’à **256 circuits actifs et tickets en attente au
+total**. Un ticket est valable 30 secondes et ne sert qu’une fois. À la
+limite, un nouveau rendu interactif évince le ticket inutilisé le plus
+ancien ; si les 256 places sont prises par des circuits actifs, l’instance
+répond `503 Serveur occupé`.
+
+Derrière un répartiteur, la requête HTTP et son upgrade WebSocket doivent
+atteindre la même instance. Un redémarrage coupe les circuits actifs de cette
+instance. Le rechargement ouvre un nouveau circuit avec son état initial ;
+Redis sert à la diffusion de groupes et au cache.
 
 Pour plusieurs processus qui écrivent dans une base commune, privilégiez
 PostgreSQL. Le pool ne coordonne pas les écritures SQLite entre processus.

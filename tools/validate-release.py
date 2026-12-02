@@ -328,7 +328,17 @@ def compose(source):
             increment(circuit)
 
 
-def compose_multi(source, work, *, install_deps):
+def compose_multi_http(source, work, *, install_deps):
+    from admin import Admin
+
+    with compose_project(source, "compose.multi.yaml") as (port, _, env, _, _):
+        chromium = install_chromium(work, install_deps=install_deps)
+        assert "ValaReborn" in Admin(port).wait(timeout=30)
+        run("node", source / "tests/multi-instance.cjs", str(port),
+            cwd=source, env={**env, **chromium}, timeout=120)
+
+
+def compose_multi_https(source, work, *, install_deps):
     from admin import Admin
 
     tls_port = free_port()
@@ -401,8 +411,10 @@ def main():
         return int(not ok)
 
     def compose_tests(source, work):
-        step("Compose / Nginx", lambda: compose(source))
-        step("Compose / Nginx : deux instances avec Chromium", lambda: compose_multi(
+        step("Compose / Nginx : une instance", lambda: compose(source))
+        step("Compose / Nginx : affinité HTTP sur deux instances", lambda: compose_multi_http(
+            source, work, install_deps=args.install_browser_deps))
+        step("Compose / Nginx : affinité HTTPS, Redis et arrêt sur deux instances", lambda: compose_multi_https(
             source, work, install_deps=args.install_browser_deps))
 
     def full_validation(work):

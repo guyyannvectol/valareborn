@@ -55,7 +55,7 @@ async function circuit(response, handshake, expectedInstance) {
     const ticket = (await response.text()).match(/data-vr-ticket="([^"]+)"/)?.[1];
     assert(ticket, "Ticket absent du rendu HTTP");
     const socket = await handshake(url => url.pathname === "/_vr/socket" && url.search.slice(1) === ticket);
-    assert.equal(socket.url.protocol, "wss:");
+    assert.equal(socket.url.protocol, new URL(response.url()).protocol === "https:" ? "wss:" : "ws:");
     assert.equal(socket.status, 101);
     assert.equal(socket.instance, instance, "Le WebSocket doit atteindre l’instance du rendu HTTP");
     return socket;
@@ -132,28 +132,35 @@ async function checkChannels(sender, receiver) {
     await receiver.waitForFunction(text => window.received.includes(text), text);
 }
 
-async function validate(browser) {
+async function openVisitors(browser, address) {
     // Both contexts start with an empty cookie jar and use the same local proxy address.
-    const options = { ignoreHTTPSErrors: true, serviceWorkers: "block" };
-    const first = await browser.newContext(options);
-    const second = await browser.newContext(options);
+    const secure = new URL(address).protocol === "https:";
     const visitors = [];
-    for (const context of [first, second]) {
+    for (let i = 0; i < 2; i++) {
+        const context = await browser.newContext({ ignoreHTTPSErrors: secure, serviceWorkers: "block" });
         assert.deepEqual(await context.cookies(), []);
         const page = await context.newPage();
         page.setDefaultTimeout(10000);
         const handshake = await observeSockets(page);
-        const response = await page.goto(origin);
+        const response = await page.goto(address);
         await click(counter(page), 1);
         const initial = await circuit(response, handshake);
-        assert((await context.cookies(origin)).some(cookie => cookie.name === routeCookie && cookie.secure));
-        visitors.push({ page, handshake, instance: initial.instance });
+        const cookie = (await context.cookies(address)).find(cookie => cookie.name === routeCookie);
+        assert(cookie, `Cookie ${routeCookie} absent après le rendu HTTP`);
+        assert.equal(cookie.value, initial.instance);
+        assert.equal(cookie.secure, secure);
+        visitors.push({ context, page, handshake, instance: initial.instance });
     }
+    assert.deepEqual(visitors.map(({ instance }) => instance).sort(), ["app", "app2"]);
+    console.log(`Affinité page/WebSocket validée sur app et app2 en ${secure ? "HTTPS" : "HTTP"}.`);
+    return visitors;
+}
+
+async function validate(browser) {
+    const visitors = await openVisitors(browser, origin);
     const [a, b] = visitors;
-    assert.notEqual(a.instance, b.instance, "Les deux premières visites doivent atteindre deux instances distinctes");
     await click(counter(a.page), 2);
     assert.equal(await counter(b.page).locator("output").textContent(), "1");
-    console.log(`Premières visites HTTPS sans cookie, même IP : HTTP et WSS sur ${a.instance} et ${b.instance}.`);
 
     for (const visitor of visitors) {
         const { page, handshake, instance } = visitor;
@@ -173,7 +180,7 @@ async function validate(browser) {
         assert(visitor.active.frames.includes(`${autoId}:1`), "Auto doit envoyer l’événement au serveur");
         await openChannel(page, handshake, instance);
     }
-    await checkOrigin(first, a.instance, b.instance);
+    await checkOrigin(a.context, a.instance, b.instance);
     await checkChannels(a.page, b.page);
     console.log("Navigation améliorée, Auto côté serveur, états indépendants, origines HTTPS et Redis validés.");
 
@@ -188,7 +195,7 @@ async function validate(browser) {
     await counter(a.page).locator("output").getByText("0", { exact: true }).waitFor();
     await click(counter(a.page), 1);
     await circuit(reloaded, a.handshake, b.instance);
-    assert((await first.cookies(origin)).some(cookie => cookie.name === routeCookie && cookie.value === b.instance));
+    assert((await a.context.cookies(origin)).some(cookie => cookie.name === routeCookie && cookie.value === b.instance));
     assert.equal(await counter(b.page).locator("output").textContent(), "2");
     await click(counter(b.page), 3);
     console.log("Arrêt d’une instance : circuit survivant intact, nouveau circuit après rechargement, état perdu.");
@@ -203,7 +210,21 @@ function forward(request) {
     });
 }
 
+async function withBrowser(test) {
+    const browser = await chromium.launch();
+    try {
+        await test(browser);
+    } finally {
+        await browser.close();
+    }
+}
+
 (async () => {
+    if (!tlsPort) {
+        await withBrowser(browser => openVisitors(browser, `http://127.0.0.1:${httpPort}`));
+        return;
+    }
+
     const proxy = https.createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (request, response) => {
         const upstream = forward(request);
         upstream.on("response", reply => {
@@ -242,12 +263,7 @@ function forward(request) {
         proxy.listen(Number(tlsPort), "127.0.0.1", resolve);
     });
     try {
-        const browser = await chromium.launch();
-        try {
-            await validate(browser);
-        } finally {
-            await browser.close();
-        }
+        await withBrowser(validate);
     } finally {
         proxy.close();
     }
