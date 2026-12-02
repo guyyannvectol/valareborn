@@ -43,7 +43,10 @@ jobs:
           release_dir="$RUNNER_TEMP/valareborn-release"
           bash tools/package-release.sh "$release_dir"
           (cd "$release_dir" && sha256sum --check --strict -- *.tar.gz.sha256)
-          tar -xOzf "$release_dir"/*.tar.gz "valareborn-$(cat VERSION)/LICENSE" | cmp LICENSE
+          prefix="valareborn-$(cat VERSION)"
+          for file in LICENSE compose.multi.yaml deploy/nginx.multi.conf; do
+            tar -xOzf "$release_dir"/*.tar.gz "$prefix/$file" | cmp "$file"
+          done
           python3 tools/validate-release.py --archive "$release_dir"/*.tar.gz
 
       - name: Mettre l’archive et sa somme à disposition
@@ -157,7 +160,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Tester et contrôler le VSIX construit
+      - name: Tester et contrôler le VSIX à distribuer
         working-directory: editors/vscodium
         run: |
           version=$(node -p "require('./package.json').version")
@@ -169,7 +172,17 @@ jobs:
           mkdir -p "$output"
           npm ci
           npm test
-          npm run package -- --out "$output/$editor"
+          if [[ "$GITHUB_REF" != refs/tags/pages-v* && "$(cat ../../VERSION)" == 0.3.0 ]]; then
+            # ValaReborn 0.3.0 conserve l’extension publiée avec ValaReborn 0.2.0.
+            test "$version" = 0.1.8
+            curl --fail --silent --show-error --location \
+              "https://github.com/guyyannvectol/valareborn/releases/download/v0.2.0/$editor" \
+              --output "$output/$editor"
+            printf '%s  %s\n' bb517b32bc6cd7a43bd7d3bb035b39bc7efb0d9a7bfce0f097f4ac11ddda942c "$editor" \
+              | (cd "$output" && sha256sum --check --strict)
+          else
+            npm run package -- --out "$output/$editor"
+          fi
           python3 -B test/test_vsix.py "$output/$editor"
           (cd "$output" && sha256sum -- "$editor" > "$editor.sha256")
 
