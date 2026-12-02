@@ -1,0 +1,62 @@
+@component DeclarativeList
+@page "/liste-declarative/auto/"
+@title "Liste déclarative en mode Auto — ValaReborn"
+@rendermode InteractiveAuto
+@state items v1
+
+<form @onsubmit="add_item">
+    <label>Élément <input type="text" name="vr-payload" data-vr-focus="entry" maxlength="160" required></label>
+    <button type="submit">Ajouter</button>
+</form>
+<ul>
+    @foreach item in items
+    <li><span>{{ item.text }}</span>
+        <button type="button" @onclick="remove_item" data-vr-payload="{{ item.id }}">Supprimer</button>
+    </li>
+    @endforeach
+</ul>
+
+@code {
+    private bool add_item (string text) {
+        if (items.length >= 16 || text.length == 0 || text.length > 512)
+            return false;
+        bool has_content = false;
+        for (int i = 0; i < text.length; i++) {
+            uint8 byte = ((uint8*) text)[i];
+            if (byte < 32 || byte == 127)
+                return false;
+            has_content = has_content || byte != ' ';
+        }
+        if (!has_content)
+            return false;
+        string[] ids = { "0", "1", "2", "3", "4", "5", "6", "7",
+                         "8", "9", "a", "b", "c", "d", "e", "f" };
+        foreach (var id in ids) {
+            if (!has_item (id)) {
+                items += VrListItem () { id = id, text = text };
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool has_item (string id) {
+        foreach (var item in items) {
+            if (item.id == id)
+                return true;
+        }
+        return false;
+    }
+
+    private bool remove_item (string id) {
+        if (!has_item (id))
+            return false;
+        VrListItem[] remaining = {};
+        foreach (var item in items) {
+            if (item.id != id)
+                remaining += item;
+        }
+        items = (owned) remaining;
+        return true;
+    }
+}

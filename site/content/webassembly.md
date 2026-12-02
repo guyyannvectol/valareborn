@@ -1,8 +1,118 @@
-Pour une page `.vr` avec un bouton et un état entier, la chaîne de build
-peut [générer le module automatiquement](/docs/premier-composant/#executer-le-compteur-dans-le-navigateur).
-Ce guide décrit le branchement d’un module personnalisé.
+ValaReborn peut générer un module WebAssembly à partir d’une page `.vr`.
+Le [compteur](/docs/premier-composant/#executer-le-compteur-dans-le-navigateur)
+et la liste éditable utilisent cette chaîne. Les composants qui ont besoin
+d’un autre contrat peuvent toujours fournir leur propre module.
 
-## Du Vala au module
+## Essayer la liste éditable
+
+Depuis le dépôt, compilez la démo avec les outils WebAssembly installés
+(`clang`, `lld` et `wasi-libc` sur Debian), puis démarrez le serveur :
+
+```sh
+meson setup build
+meson compile -C build
+./build/valareborn-demo serve
+```
+
+Ouvrez <http://localhost:8080/liste-declarative/>. Les quatre montages
+utilisent le [même fichier `.vr` complet][list-source] : un serveur, deux
+WebAssembly et un Auto.
+
+Le formulaire transmet la valeur du champ au composant quand vous appuyez
+sur Entrée ou cliquez sur **Ajouter**. Le bouton **Supprimer** transmet
+l’identifiant de la ligne, ce qui distingue deux éléments portant le même
+texte. Comparez les trois modes dans le même onglet, puis ouvrez la même page
+dans un second onglet : chaque montage démarre avec son propre état. Les
+textes saisis restent en mémoire le temps du montage.
+
+La démo limite chaque liste à 16 éléments. Elle refuse les saisies vides
+ou faites seulement d’espaces ASCII, les caractères de contrôle ASCII
+et les textes de plus de 512 octets UTF‑8. Le champ HTML limite la saisie
+à 160 unités UTF‑16. Un identifiant absent est ignoré ; une suppression
+ne renumérote pas les éléments restants.
+
+## Utiliser le fichier dans une application
+
+Copiez [le fichier `declarative_list.vr` complet][list-source] dans `pages/`
+d’un projet généré par `valareborn new` qui utilise le compilateur de ces
+sources (sous-projet ou paquet construit localement). Ajoutez
+`'declarative_list'` à la liste `foreach page` dans `meson.build` et appelez
+`DeclarativeList.register (app);` avec les autres enregistrements de routes
+dans `main.vala`. Lancez `valareborn run`, puis ouvrez
+`/liste-declarative/auto/`.
+
+Le build compile le bloc Vala et le HTML pour les deux hôtes. Le code
+généré par `register` installe le module sur
+`/_vr/pages/DeclarativeList.wasm`. Pour choisir un autre hôte, remplacez
+uniquement la valeur de `@rendermode` par
+`InteractiveWebAssembly` ou `InteractiveServer`. Dans ce dernier cas le
+build de cette page n’utilise aucun outil WebAssembly.
+
+## Sous-ensemble de compilation automatique
+
+- Sans `@state`, le chemin du compteur accepte au plus un champ `int`,
+  une interpolation `{{ champ.to_string () }}` et des clics sans donnée.
+- `@state items v1` déclare un unique tableau mutable `VrListItem[] items`,
+  initialement vide. Le type généré a deux champs `string`, `id` et `text`.
+  Le nom de collection est un identifiant Vala ; la version comporte 1 à
+  32 caractères parmi `A–Z`, `a–z`, `0–9`, `_` et `-`. Ne déclarez pas
+  d’autre champ dans le bloc `@code` qui doit être compilé pour le navigateur.
+- Placez `@foreach item in items` et `@endforeach` sur des lignes
+  séparées pour répéter du HTML. Les interpolations de chaînes sont
+  échappées pour du texte HTML et des attributs entre guillemets. Dans
+  la liste, `{{ item.text }}` affiche le libellé et `{{ item.id }}` forme
+  la donnée du bouton. Les interpolations ne constituent pas un
+  échappement JavaScript, CSS ou URL.
+- Avec `@state`, `@onsubmit` transmet le champ `input` ou `textarea`
+  nommé `vr-payload`. Un bouton `@onclick` transmet `data-vr-payload`
+  si l’attribut est présent. Déclarez une méthode `bool (string)` pour
+  ces événements : `true` accepte la transition, `false` la refuse.
+  Un clic sans donnée appelle une méthode sans argument.
+- Le bloc `@code` utilise des méthodes Vala compilables avec les profils
+  GLib et POSIX : par exemple, variables locales, chaînes UTF‑8, tableaux,
+  boucles et méthodes auxiliaires. Une déclaration de méthode prend la
+  forme `[private|public] Type méthode (paramètres) { … }` : la visibilité
+  est facultative et le type de retour est un nom simple, éventuellement
+  suivi de `?`. Les API GObject, réseau, DOM ou réservées au serveur et
+  les appels qui introduisent des imports WASI ne font pas partie du
+  contrat. Un constructeur éventuel reste natif : le navigateur reçoit
+  l’état initial au lieu de l’appeler.
+- L’état transféré et restauré accepte au plus 64 éléments. Les identifiants
+  sont uniques, de 1 à 64 caractères parmi `A–Z`, `a–z`, `0–9`, `_` et
+  `-`. Les textes contiennent 1 à 4 096 octets UTF‑8, sans NUL, CR ni LF.
+  Un état vide est valide. Le constructeur ou la fabrique doit fournir un
+  état initial conforme. Après un événement, un retour `false` ou un état
+  hors de ces limites conserve la collection précédente sur les deux hôtes.
+  La démo applique des limites plus strictes.
+
+[list-source]: https://github.com/guyyannvectol/valareborn/blob/main/examples/declarative_list.vr
+
+## Rechargement en développement
+
+Dans le mode `dev` de la démo, une modification de `web/style.css` remplace
+la feuille de style sans remonter les composants. Une modification `.vr` ou
+Vala valide reconstruit le binaire, redémarre le serveur et déclenche un
+rechargement du navigateur via WebSocket. En cas d’erreur de compilation,
+la dernière version valide continue de servir et l’onglet affiche le
+diagnostic.
+
+Les éléments ajoutés à un montage WebAssembly peuvent être restaurés sur la
+même URL si le montage a une clé de développement unique et inchangée, si
+son mode et le chemin du module correspondent, et si le nouveau module accepte
+l’état sauvegardé. Une clé modifiée, un état refusé ou un stockage de session
+indisponible font repartir le montage de son état initial. Seul l’état du
+composant est sauvegardé : une saisie non soumise ne l’est pas. Les montages
+serveur, y compris Auto quand il a choisi le serveur, repartent de l’état
+initial après redémarrage. Cette restauration ne s’applique ni à la navigation
+normale ni à l’actualisation manuelle.
+
+Sur `/liste-declarative/`, modifiez le HTML de la page pour observer la
+restauration des deux listes WebAssembly. Remplacez ensuite `v1` par `v2`
+dans `@state items v1` : le module refuse les données de l’ancienne version,
+et les deux listes repartent vides. Les clés `dev_state_key` sont définies
+sur les montages du comparatif ; un montage sans clé repart de l’état initial.
+
+## Compiler un module personnalisé
 
 Le navigateur exécute un module freestanding chargé sans imports, pas un `Component` GObject compilé tel quel. Isolez la vue et les transitions portables dans un fichier compilable avec le profil POSIX de Vala. Le serveur peut compiler le même fichier et l’appeler depuis `render()` et `dispatch` ou `dispatch_payload`.
 
@@ -37,4 +147,14 @@ Sur `/listes/`, ajoutez un élément au clavier, supprimez-le et comparez les tr
 
 ## Cache et diagnostic
 
-En production, l’URL comprend la révision du module. Auto peut réutiliser une réponse déjà présente dans Cache Storage. Le mode WebAssembly direct peut fonctionner sans stockage persistant ; un module absent ou invalide empêche toutefois le montage. En développement, les modules sont chargés depuis le réseau et versionnés avec la révision du worker.
+En production, l’URL comprend la révision du module. En l’absence du module
+dans Cache Storage, Auto monte le composant sur le serveur et télécharge
+le module en arrière-plan. Une visite suivante peut monter le composant
+dans le navigateur avec le module mis en cache. Le cache contient le binaire ;
+les données d’une instance ne passent pas d’un hôte à l’autre au remontage.
+Auto conserve l’hôte choisi pendant toute la durée du montage.
+
+Le mode WebAssembly direct peut fonctionner sans stockage persistant ; un
+module absent ou invalide empêche toutefois le montage. En développement,
+les modules sont chargés depuis le réseau et versionnés avec la révision
+du worker.

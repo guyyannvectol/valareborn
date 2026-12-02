@@ -66,7 +66,12 @@ private ValaReborn.Mount browser_counter (string key, RenderMode? mode = null) {
 
 private ValaReborn.Mount list_section (string title, string key, RenderMode mode,
                                      string initial = "", bool prerender = true) {
-    var mount = new ValaReborn.Mount (new LocalList (initial), mode, prerender);
+    return component_section (title, key, new LocalList (initial), mode, prerender);
+}
+
+private ValaReborn.Mount component_section (string title, string key, Component component,
+                                           RenderMode mode, bool prerender = true) {
+    var mount = new ValaReborn.Mount (component, mode, prerender);
     mount.dev_state_key = key + ":v1";
     return new ValaReborn.Mount (new Html ("<h2>%s</h2>".printf (Markup.escape_text (title))),
         RenderMode.STATIC, null, { mount });
@@ -115,6 +120,7 @@ private ValaReborn.Application demo (bool development) throws Error {
     app.pwa = !development;
     add_resource (app, "/_vr/counter.wasm", "counter.wasm", "application/wasm");
     add_resource (app, "/_vr/local_list.wasm", "local_list.wasm", "application/wasm");
+    DeclarativeList.register (app);
     if (!development) {
         add_resource (app, "/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json");
         add_resource (app, "/sw.js", "sw.js", "text/javascript; charset=utf-8");
@@ -123,6 +129,7 @@ private ValaReborn.Application demo (bool development) throws Error {
 
     string nav = "<nav><a href=\"/\">Accueil</a><a href=\"/mix/\">Modes mixtes</a>"
         + "<a href=\"/listes/\">Listes locales</a>"
+        + "<a href=\"/liste-declarative/\">Liste déclarative</a>"
         + "<a href=\"/demo/projets/atlas/\">Projet Atlas</a>"
         + "<a href=\"/demo/projets/boreal/\">Projet Boréal</a>"
         + "<a href=\"/demo/formulaire/\" data-vr-full-load>Formulaire</a>"
@@ -151,6 +158,18 @@ private ValaReborn.Application demo (bool development) throws Error {
             list_section ("Serveur interactif", "list-server", RenderMode.INTERACTIVE_SERVER),
             list_section ("WebAssembly interactif", "list-wasm", RenderMode.INTERACTIVE_WEBASSEMBLY),
             list_section ("Auto interactif", "list-auto", RenderMode.INTERACTIVE_AUTO)
+        }));
+    app.add_page ("/liste-declarative/", "Liste déclarative — ValaReborn", () => new ValaReborn.Mount (
+        new Html (nav + "<h1>Liste déclarative</h1><p>Le même composant .vr dans trois modes de rendu.</p>"),
+        RenderMode.STATIC, null, {
+            component_section ("Serveur interactif", "declarative-server", new DeclarativeList (),
+                RenderMode.INTERACTIVE_SERVER),
+            component_section ("WebAssembly interactif", "declarative-wasm", new DeclarativeList (),
+                RenderMode.INTERACTIVE_WEBASSEMBLY),
+            component_section ("Deuxième instance WebAssembly", "declarative-wasm-2", new DeclarativeList (),
+                RenderMode.INTERACTIVE_WEBASSEMBLY),
+            component_section ("Auto interactif", "declarative-auto", new DeclarativeList (),
+                RenderMode.INTERACTIVE_AUTO)
         }));
     app.add_page ("/sans-prerendu/", "Sans prérendu — ValaReborn", () =>
         new ValaReborn.Mount (new Counter (), RenderMode.INTERACTIVE_SERVER, false));

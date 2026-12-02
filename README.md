@@ -96,7 +96,7 @@ Avec l’archive et son fichier `.sha256` dans le dossier courant (ajustez le
 nom du fichier au besoin) :
 
 ```sh
-archive=valareborn-0.1.0-rc.1.tar.gz
+archive=valareborn-0.1.0.tar.gz
 sha256sum -c "$archive.sha256"
 work=$(mktemp -d)
 tar -xzf "$archive" -C "$work"
@@ -133,9 +133,10 @@ Depuis le checkout du commit à distribuer, avec Bash, Git, gzip et
 `sha256sum` :
 
 ```sh
+archive="valareborn-$(git show HEAD:VERSION).tar.gz"
 bash tools/package-release.sh dist
-(cd dist && sha256sum -c valareborn-0.1.0-rc.1.tar.gz.sha256)
-python3 tools/validate-release.py --archive dist/valareborn-0.1.0-rc.1.tar.gz
+(cd dist && sha256sum -c "$archive.sha256")
+python3 tools/validate-release.py --archive "dist/$archive"
 ```
 
 L’empaquetage utilise uniquement les fichiers suivis de `HEAD`, avec les
@@ -587,6 +588,10 @@ sinon il choisit le serveur et télécharge le module en arrière-plan.
 
 ## Écrire un composant WebAssembly
 
+Pour générer le module directement depuis une page `.vr`, voir
+[la liste éditable et le sous-ensemble Vala portable](site/content/webassembly.md).
+Le contrat ci-dessous permet aussi de fournir un module personnalisé.
+
 [`examples/local_list_logic.vala`](examples/local_list_logic.vala) définit la
 vue, la validation de l’état et les transitions de la liste. Meson compile le
 même fichier dans le binaire serveur et, avec le profil POSIX de Vala, vers C
@@ -649,6 +654,18 @@ npm install --prefix /tmp/vr-browser playwright-core
 NODE_PATH=/tmp/vr-browser/node_modules node tests/browser.cjs \
   http://localhost:8080 http://localhost:8081
 ```
+
+Le test couvre aussi la liste déclarative dans les trois modes, avec deux
+visiteurs et plusieurs instances. Pour la vérification du rechargement,
+lancer `PORT=8082 ./build/valareborn-demo dev`, puis exécuter depuis la racine :
+
+```sh
+NODE_PATH=/tmp/vr-browser/node_modules node tests/browser.cjs \
+  http://localhost:8080 http://localhost:8081 \
+  http://localhost:8082 examples/declarative_list.vr
+```
+
+Le test modifie temporairement la page et la feuille de style, puis les rétablit.
 
 ## Administration, base de données et Channels
 

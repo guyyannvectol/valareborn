@@ -175,6 +175,12 @@ async function run() {
     await suggest(at('button @on', true), '@onclick');
     await setSource(original.replace('<h1>Compteur</h1>', '<form @on'));
     await suggest(at('form @on', true), '@onsubmit');
+    await setSource('@component Items\n@sta\n\n<ul></ul>\n');
+    await suggest(at('@sta', true), '@state');
+    await setSource('@component Items\n@state items v1\n\n<ul>\n    @fore\n</ul>\n');
+    await suggest(at('@fore', true), '@foreach');
+    await setSource('@component Items\n@state items v1\n\n<ul>\n    @foreach item in\n    <li><sec\n</ul>\n');
+    await suggest(at('<sec', true), 'section');
     await setSource(original.replace('<h1>Compteur</h1>', '<p>&am</p>'));
     await suggest(at('&am', true), '&amp;', '&');
     await setSource(original.replace('<h1>Compteur</h1>', '<input type="">'));
@@ -203,6 +209,9 @@ async function run() {
     await diagnostics();
 
     if (process.env.VR_TEST_VLS) {
+        await setSource('@component Items\n@state items v1\n\n<ul>\n    @foreach item in items\n' +
+            '    <li>{{ item.te }}</li>\n</ul>\n');
+        await suggest(at('item.te', true), 'text');
         await setSource(method + '{}\n}\n');
         const afterBrace = await vscode.commands.executeCommand(
             'vscode.executeCompletionItemProvider', document.uri, at('do_something () {', true), '{',

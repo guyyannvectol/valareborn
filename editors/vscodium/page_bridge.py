@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from pages import CODE_MARKER, DIRECTIVES, INTERPOLATION, MODES, PRERENDER_VALUES, PageError, generate_page
+from pages import CODE_MARKER, DIRECTIVES, INTERPOLATION, LOOP_LINE, MODES, PRERENDER_VALUES, PageError, generate_page
 
 
 def utf16(text):
@@ -114,7 +114,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--metadata"]:
         result = {
             "directives": DIRECTIVES, "modes": list(MODES), "prerender": PRERENDER_VALUES,
-            "codeMarker": CODE_MARKER, "interpolation": INTERPOLATION,
+            "codeMarker": CODE_MARKER, "interpolation": INTERPOLATION, "loopLine": LOOP_LINE,
         }
     else:
         source = json.load(sys.stdin)

@@ -14,10 +14,10 @@
   "repository": {
     "header": {
       "name": "meta.header.valareborn",
-      "begin": "\\A(?=@(?!code\\b))",
-      "end": "^(?!@(?!code\\b))",
+      "begin": "\\A(?=@(?!code\\b|foreach\\b|endforeach\\b))",
+      "end": "^(?!@(?!code\\b|foreach\\b|endforeach\\b))",
       "patterns": [
-        { "match": "^@(?:component|page|title|rendermode|prerender|factory)\\b", "name": "keyword.control.directive.valareborn" },
+        { "match": "^@(?:component|page|title|rendermode|prerender|factory|state)\\b", "name": "keyword.control.directive.valareborn" },
         { "match": "\\b(?:true|false)\\b", "name": "constant.language.boolean.valareborn" },
         { "match": "\\b(?:Static|InteractiveServer|InteractiveWebAssembly|InteractiveAuto)\\b", "name": "constant.language.rendermode.valareborn" },
         { "include": "#string" }
@@ -26,9 +26,12 @@
     "markup": {
       "name": "meta.markup.valareborn",
       "contentName": "text.html.basic",
-      "begin": "^(?!@)",
+      "begin": "^(?!@)|(?=^@(?:foreach|endforeach)\\b)",
       "end": "(?=^@code[ \\t]*\\{[ \\t]*$)",
-      "patterns": [{ "include": "text.html.basic" }]
+      "patterns": [
+        { "match": "^[ \\t]*(@(?:foreach|endforeach))\\b", "captures": { "1": { "name": "keyword.control.directive.valareborn" } } },
+        { "include": "text.html.basic" }
+      ]
     },
     "interpolation": {
       "name": "meta.interpolation.valareborn",

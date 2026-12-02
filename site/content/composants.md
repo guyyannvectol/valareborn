@@ -8,7 +8,7 @@ Le HTML retourné est inséré comme du balisage. Échappez le texte dynamique a
 
 ## Clics et formulaires dans les pages `.vr`
 
-Sur un bouton, `@onclick` appelle une méthode Vala sans argument. Sur un
+Sans `@state`, `@onclick` appelle une méthode Vala sans argument. Sur un
 formulaire interactif, `@onsubmit` appelle une méthode qui reçoit la valeur
 du champ `input` ou `textarea` nommé `vr-payload`, même si elle est vide.
 Le composant est rendu de nouveau après l’appel.
@@ -26,11 +26,17 @@ pseudo)` dans le bloc `@code`. Le formulaire interactif transmet son champ au
 composant ; un formulaire HTML `method="post" action="…"` soumet toujours une
 requête HTTP classique lorsqu’il n’a pas de liaison `@onsubmit`.
 
-Ces liaisons compilent vers le répartiteur serveur. Elles n’ont pas d’effet en
-mode statique. Un composant WebAssembly s’appuie sur [son propre module](/docs/webassembly/).
+Ces liaisons compilent vers le répartiteur serveur et n’ont pas d’effet en
+mode statique. Pour exécuter des événements dans le navigateur, voir
+[la compilation déclarative et les modules personnalisés](/docs/webassembly/).
 Dans une même page, choisissez les liaisons déclaratives ou les événements
 manuels ci-dessous. Avec les liaisons déclaratives, le compilateur génère
 l’implémentation de `dispatch_payload`.
+
+Avec `@state`, un bouton peut prendre sa donnée dans `data-vr-payload`.
+Pour un clic avec donnée ou un `@onsubmit`, la méthode reçoit une `string`
+et retourne `true` pour accepter l’événement ou `false` pour le refuser.
+Voir [la liste éditable](/docs/webassembly/#essayer-la-liste-editable).
 
 ## API bas niveau des événements
 
