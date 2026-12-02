@@ -17,7 +17,7 @@ const html = getLanguageService({
         ],
         tags: [
             { name: 'button', attributes: [
-                { name: '@onclick', description: 'Méthode Vala appelée au clic, sans argument.' },
+                { name: '@onclick', description: 'Méthode Vala appelée au clic. Avec @state et data-vr-payload, retourne bool et reçoit la valeur de cet attribut.' },
                 { name: 'data-vr-event', description: 'Identifiant entier de l’événement ValaReborn.' },
                 { name: 'data-vr-payload', description: 'Valeur transmise avec l’événement.' },
             ] },
@@ -33,6 +33,8 @@ const html = getLanguageService({
 });
 const codeMarker = new RegExp(metadata.codeMarker + '(?:\\n|$)', 'm');
 const expressions = new RegExp(metadata.interpolation, 'g');
+const loopLines = new RegExp(metadata.loopLine, 'gm');
+const headerPattern = /^(?:@(?!code\b|foreach\b|endforeach\b)[^\n]*(?:\n|$))*/;
 
 function snapshotFor(document) {
     const source = document.getText().replace(/\r\n?/g, '\n');
@@ -102,6 +104,7 @@ function completeDirective(snapshot, lineStart, offset, header, inHeader, hasCod
             ['title', [['"Titre"', '"${1:Titre}"']]],
             ['rendermode', metadata.modes],
             ['prerender', metadata.prerender],
+            ['state', [['collection v1', '${1:collection} ${2:v1}']]],
         ]).get(directive[1]);
         const valueStart = lineStart + /^@\w+[ \t]*/.exec(rawLine)[0].length;
         if (valueStart > offset) {
@@ -131,6 +134,7 @@ function completeDirective(snapshot, lineStart, offset, header, inHeader, hasCod
         title: '@title "${1:Titre}"',
         rendermode: '@rendermode ${1|' + metadata.modes.join(',') + '|}',
         prerender: '@prerender ${1|' + metadata.prerender.join(',') + '|}',
+        state: '@state ${1:collection} ${2:v1}',
     };
     const values = metadata.directives.filter(name => !used.has(name)).map(
         name => ['@' + name, hasValue ? undefined : snippets[name]],
@@ -141,7 +145,7 @@ function completeDirective(snapshot, lineStart, offset, header, inHeader, hasCod
 function completionContext(snapshot, offset) {
     const source = snapshot.getText();
     const lineStart = offset === 0 ? 0 : source.lastIndexOf('\n', offset - 1) + 1;
-    const header = /^(?:@(?!code\b)[^\n]*(?:\n|$))*/.exec(source)[0];
+    const header = headerPattern.exec(source)[0];
     const code = codeMarker.exec(source.slice(header.length));
     const markupEnd = code ? header.length + code.index : source.length;
     if (code?.[0].endsWith('\n') && offset >= markupEnd + code[0].length) {
@@ -163,6 +167,16 @@ function completionContext(snapshot, offset) {
     const inHeader = lineStart <= header.length;
     const directive = completeDirective(snapshot, lineStart, offset, previousHeader, inHeader,
         Boolean(code && markupEnd !== lineStart));
+    const state = /^@state[ \t]+([a-zA-Z_]\w*)/m.exec(header)?.[1];
+    const loopPrefix = /^([ \t]*)(@\w*)$/.exec(source.slice(lineStart, offset));
+    if (state && loopPrefix) {
+        const [, indent, prefix] = loopPrefix;
+        const end = offset + /^\w*/.exec(source.slice(offset))[0].length;
+        directive.push(...directiveItems(snapshot, lineStart + indent.length, end, [
+            ['@foreach', '@foreach ${1:item} in ' + state + '\n\t$0\n@endforeach'],
+            ['@endforeach'],
+        ].filter(([label]) => label.startsWith(prefix))));
+    }
     if (directive.length && offset !== lineStart) {
         return { directive };
     }
@@ -170,7 +184,8 @@ function completionContext(snapshot, offset) {
         return {};
     }
     const mask = text => text.replace(/[^\n]/g, ' ');
-    const masked = mask(header) + markup.replace(expressions, mask) + mask(source.slice(markupEnd));
+    const masked = mask(header) + markup.replace(expressions, mask).replace(loopLines, mask) +
+        mask(source.slice(markupEnd));
     return { directive, html: TextDocument.create(snapshot.uri, 'html', snapshot.version, masked) };
 }
 

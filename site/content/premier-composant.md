@@ -42,9 +42,10 @@ wasi-libc`, puis remplacez `@rendermode InteractiveServer` par
 `@code` restent identiques. `valareborn run` construit le module et le sert
 automatiquement ; le clic modifie le compteur dans le navigateur.
 
-La compilation automatique prend en charge les clics, les méthodes Vala
-portables et un état de type `int`. Les autres déclarations ou les appels
-à des API réservées au serveur peuvent provoquer une erreur de compilation.
+Le compteur utilise un clic sans donnée et un état de type `int`. Pour un
+exemple d’état structuré et d’événements avec données, voir
+[la liste éditable](/docs/webassembly/#essayer-la-liste-editable). Les appels
+à des API réservées au serveur ne sont pas portables vers WebAssembly.
 
 ## Désactiver l’interactivité
 

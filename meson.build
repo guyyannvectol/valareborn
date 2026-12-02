@@ -33,6 +33,7 @@ valareborn_dep = declare_dependency(
   dependencies: public_dependencies,
 )
 
+valareborn_page_compiler = files('tools/pages.py')
 build_demo = get_option('demo').disable_auto_if(meson.is_subproject()).allowed()
 if build_demo
   valac = find_program('valac')
@@ -70,8 +71,14 @@ if build_demo
     dependencies: wasm_bundles,
   )
 
+  declarative_list = custom_target('Declarative list',
+    input: 'examples/declarative_list.vr',
+    output: 'declarative_list.vala',
+    command: [find_program('env'), 'WASI_SYSROOT=' + get_option('wasi_sysroot'),
+              find_program('python3'), valareborn_page_compiler, '@INPUT@', '@OUTPUT@'],
+  )
   demo = executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala',
-    'examples/local_list_logic.vala', 'examples/form_demo.vala',
+    'examples/local_list_logic.vala', 'examples/form_demo.vala', declarative_list,
     resources,
     dependencies: valareborn_dep,
     vala_args: ['--pkg=posix'],
@@ -81,7 +88,6 @@ if build_demo
   configure_file(input: 'tools/dev.py', output: 'valareborn-dev.py', copy: true)
 endif
 
-valareborn_page_compiler = files('tools/pages.py')
 if not meson.is_subproject()
   # The installed library is static: consumers always need these link dependencies.
   pkgconfig = import('pkgconfig')

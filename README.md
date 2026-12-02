@@ -587,6 +587,10 @@ sinon il choisit le serveur et télécharge le module en arrière-plan.
 
 ## Écrire un composant WebAssembly
 
+Pour générer le module directement depuis une page `.vr`, voir
+[la liste éditable et le sous-ensemble Vala portable](site/content/webassembly.md).
+Le contrat ci-dessous permet aussi de fournir un module personnalisé.
+
 [`examples/local_list_logic.vala`](examples/local_list_logic.vala) définit la
 vue, la validation de l’état et les transitions de la liste. Meson compile le
 même fichier dans le binaire serveur et, avec le profil POSIX de Vala, vers C
@@ -649,6 +653,18 @@ npm install --prefix /tmp/vr-browser playwright-core
 NODE_PATH=/tmp/vr-browser/node_modules node tests/browser.cjs \
   http://localhost:8080 http://localhost:8081
 ```
+
+Le test couvre aussi la liste déclarative dans les trois modes, avec deux
+visiteurs et plusieurs instances. Pour la vérification du rechargement,
+lancer `PORT=8082 ./build/valareborn-demo dev`, puis exécuter depuis la racine :
+
+```sh
+NODE_PATH=/tmp/vr-browser/node_modules node tests/browser.cjs \
+  http://localhost:8080 http://localhost:8081 \
+  http://localhost:8082 examples/declarative_list.vr
+```
+
+Le test modifie temporairement la page et la feuille de style, puis les rétablit.
 
 ## Administration, base de données et Channels
 
