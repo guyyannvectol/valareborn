@@ -34,7 +34,7 @@ ne renumérote pas les éléments restants.
 
 ## Utiliser le fichier dans une application
 
-Sur Debian 13, [installez ValaReborn 0.2.0](/docs/application/) puis
+Sur Debian 13, [installez ValaReborn](/docs/application/) puis
 installez `clang`, `lld` et `wasi-libc` pour compiler le module. Dans un projet
 créé avec `valareborn new`, copiez [le fichier `declarative_list.vr`
 complet][list-source] dans `pages/`. Ajoutez `'declarative_list'` à la

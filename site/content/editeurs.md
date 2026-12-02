@@ -25,7 +25,7 @@ Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --v
 
 ### Pages ValaReborn (`.vr`)
 
-Pour ValaReborn 0.2.0, téléchargez
+ValaReborn 0.3.0 utilise la même extension que ValaReborn 0.2.0. Téléchargez
 [ValaReborn Pages 0.1.8 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.2.0/valareborn-pages-0.1.8.vsix).
 Pour une ancienne préversion, utilisez le VSIX indiqué dans les
 [fichiers de cette préversion](https://github.com/guyyannvectol/valareborn/releases).
