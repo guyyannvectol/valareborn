@@ -1,4 +1,5 @@
-ValaReborn peut générer un module WebAssembly à partir d’une page `.vr`.
+Depuis ValaReborn 0.2.0, une page `.vr` avec `@state` et `@foreach` peut
+générer automatiquement un module WebAssembly pour une liste éditable.
 Le [compteur](/docs/premier-composant/#executer-le-compteur-dans-le-navigateur)
 et la liste éditable utilisent cette chaîne. Les composants qui ont besoin
 d’un autre contrat peuvent toujours fournir leur propre module.
@@ -33,13 +34,13 @@ ne renumérote pas les éléments restants.
 
 ## Utiliser le fichier dans une application
 
-Copiez [le fichier `declarative_list.vr` complet][list-source] dans `pages/`
-d’un projet généré par `valareborn new` qui utilise le compilateur de ces
-sources (sous-projet ou paquet construit localement). Ajoutez
-`'declarative_list'` à la liste `foreach page` dans `meson.build` et appelez
-`DeclarativeList.register (app);` avec les autres enregistrements de routes
-dans `main.vala`. Lancez `valareborn run`, puis ouvrez
-`/liste-declarative/auto/`.
+Sur Debian 13, [installez ValaReborn 0.2.0](/docs/application/) puis
+installez `clang`, `lld` et `wasi-libc` pour compiler le module. Dans un projet
+créé avec `valareborn new`, copiez [le fichier `declarative_list.vr`
+complet][list-source] dans `pages/`. Ajoutez `'declarative_list'` à la
+liste `foreach page` dans `meson.build` et, dans `main.vala`, ajoutez
+`DeclarativeList.register (app);` après `CounterPage.register (app);`.
+Lancez `valareborn run`, puis ouvrez `/liste-declarative/auto/`.
 
 Le build compile le bloc Vala et le HTML pour les deux hôtes. Le code
 généré par `register` installe le module sur
@@ -85,7 +86,7 @@ build de cette page n’utilise aucun outil WebAssembly.
   hors de ces limites conserve la collection précédente sur les deux hôtes.
   La démo applique des limites plus strictes.
 
-[list-source]: https://github.com/guyyannvectol/valareborn/blob/main/examples/declarative_list.vr
+[list-source]: https://github.com/guyyannvectol/valareborn/blob/v0.2.0/examples/declarative_list.vr
 
 ## Rechargement en développement
 
