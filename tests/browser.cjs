@@ -1,10 +1,15 @@
 const assert = require("node:assert/strict");
+const { readFile, writeFile } = require("node:fs/promises");
+const { resolve } = require("node:path");
 const { chromium } = require("playwright-core");
 
-const [demo, exported] = process.argv.slice(2);
-assert(demo && exported, "Usage : node tests/browser.cjs URL_DEMO URL_EXPORT");
+const [demo, exported, dev, listFile] = process.argv.slice(2);
+assert(demo && exported && Boolean(dev) === Boolean(listFile),
+    "Usage : node tests/browser.cjs URL_DEMO URL_EXPORT [URL_DEV FICHIER_LISTE_VR]");
 
 const sample = 'Été : 東京 🌱 <img src=x onerror="window.vrInjected=1"> &amp;';
+const listSample = `${sample} \u0080 \u0085 \u009f`;
+const listPath = "/liste-declarative/";
 const mode = name => `[data-vr-mode="${name}"] > [data-vr-view]`;
 const label = "input[name=vr-payload]";
 const at = (base, path) => new URL(path, base).href;
@@ -103,6 +108,237 @@ async function hosted(browser) {
     }
 }
 
+async function rejectListEvents(view, text) {
+    const row = view.locator("li").filter({ hasText: text });
+    const remove = row.getByRole("button", { name: "Supprimer" });
+    const keep = view.locator("li").filter({ hasText: "À conserver" })
+        .getByRole("button", { name: "Supprimer" });
+    const id = await remove.getAttribute("data-vr-payload");
+    const keptId = await keep.getAttribute("data-vr-payload");
+    assert(id && keptId && id !== keptId);
+    await view.evaluate((element, invalidValues) => {
+        const form = element.querySelector("form");
+        const field = form.elements.namedItem("vr-payload");
+        for (const value of invalidValues) {
+            field.value = value;
+            form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        }
+    }, ["", "   ", "avec\tune tabulation", "🌱".repeat(200)]);
+    await remove.evaluate((button, id) => {
+        for (const value of ["", `${id}invalide`, "999999"]) {
+            button.dataset.vrPayload = value;
+            button.click();
+        }
+        button.dataset.vrPayload = id;
+    }, id);
+
+    // On the server events are processed in order over the socket. The valid
+    // addition is also a barrier for the rejected events on the browser host.
+    await add(view, "Témoin après les événements rejetés");
+    assert.deepEqual(await view.locator("li span").allTextContents(), [
+        text, "À conserver", "Témoin après les événements rejetés",
+    ]);
+    assert.equal(await remove.getAttribute("data-vr-payload"), id);
+    await remove.click();
+    await row.waitFor({ state: "detached" });
+    assert.equal(await keep.getAttribute("data-vr-payload"), keptId);
+    assert.deepEqual(await view.locator("li span").allTextContents(), [
+        "À conserver", "Témoin après les événements rejetés",
+    ]);
+}
+
+async function declarativeList(browser) {
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    const visitor = await browser.newContext({ serviceWorkers: "block" });
+    try {
+        const page = await context.newPage();
+        const frames = renderFrames(page);
+        const url = at(demo, listPath);
+        const server = page.locator(mode("server")).first();
+        const wasm = page.locator(mode("wasm")).first();
+        const sibling = page.locator(mode("wasm")).nth(1);
+        const auto = page.locator(mode("auto"));
+        let release;
+        const gate = new Promise(resolve => { release = resolve; });
+        const modulePath = "**/_vr/pages/*.wasm?*";
+        await page.route(modulePath, async route => {
+            await gate;
+            await route.continue();
+        });
+        let autoId;
+        try {
+            assert((await page.goto(url)).ok());
+            autoId = await auto.locator("..").getAttribute("data-vr-component");
+            await add(auto, listSample);
+            assert(frames.some(frame => frame.startsWith(`${autoId}:`) && frame.endsWith(listSample)));
+        } finally {
+            release();
+        }
+        await page.waitForFunction(async () => {
+            const { vrModule } = document.querySelector("[data-vr-mode=auto]").dataset;
+            return Boolean(await caches.match(vrModule));
+        });
+        const moduleUrl = await wasm.locator("..").getAttribute("data-vr-module");
+        assert.match(moduleUrl, /^\/_vr\/pages\/.+\.wasm\?/);
+        const module = await context.request.get(at(demo, moduleUrl));
+        assert(module.ok());
+        assert.match(module.headers()["content-type"], /^application\/wasm\b/);
+        assert.deepEqual(WebAssembly.Module.imports(await WebAssembly.compile(await module.body())), []);
+        await add(auto, "À conserver");
+        assert(frames.some(frame => frame.startsWith(`${autoId}:`) && frame.endsWith("À conserver")));
+
+        for (const view of [server, wasm]) {
+            await add(view, listSample);
+            await add(view, "À conserver");
+            assert.equal(await view.innerHTML(), await auto.innerHTML());
+        }
+        assert.equal(await sibling.locator("li").count(), 0);
+        await add(sibling, "Autre instance WebAssembly");
+        const duplicates = sibling.getByRole("button", { name: "Supprimer" });
+        const firstId = await duplicates.getAttribute("data-vr-payload");
+        await sibling.locator(label).fill("Autre instance WebAssembly");
+        await sibling.locator(label).press("Enter");
+        await duplicates.nth(1).waitFor();
+        assert.notEqual(await duplicates.nth(1).getAttribute("data-vr-payload"), firstId);
+        await duplicates.nth(1).click();
+        await duplicates.nth(1).waitFor({ state: "detached" });
+        assert.equal(await duplicates.getAttribute("data-vr-payload"), firstId);
+
+        const other = await visitor.newPage();
+        assert((await other.goto(url)).ok());
+        const otherViews = ["server", "wasm", "auto"].map(host => other.locator(mode(host)).first());
+        for (const view of otherViews) {
+            await add(view, "Autre visiteur");
+            assert.deepEqual(await view.locator("li span").allTextContents(), ["Autre visiteur"]);
+        }
+
+        for (const view of [server, wasm, auto]) await rejectListEvents(view, listSample);
+        assert.deepEqual(await sibling.locator("li span").allTextContents(), ["Autre instance WebAssembly"]);
+        for (const view of otherViews)
+            assert.deepEqual(await view.locator("li span").allTextContents(), ["Autre visiteur"]);
+        assert.equal(await page.evaluate(() => window.vrInjected), undefined);
+
+        await page.unroute(modulePath);
+        assert((await page.reload()).ok());
+        frames.length = 0;
+        autoId = await auto.locator("..").getAttribute("data-vr-component");
+        assert.equal(await auto.locator("li").count(), 0);
+        await add(auto, listSample);
+        await add(auto, "À conserver");
+        await rejectListEvents(auto, listSample);
+        assert(!frames.some(frame => frame.startsWith(`${autoId}:`)));
+
+        assert((await page.goto(at(demo, `${listPath}auto/`))).ok());
+        await add(auto, "Route enregistrée depuis la page .vr");
+    } finally {
+        await Promise.all([visitor.close(), context.close()]);
+    }
+}
+
+async function reloadDeclarativeList(browser) {
+    const page = await browser.newPage({ serviceWorkers: "block" });
+    const renderEvents = renderFrames(page);
+    const cssFile = resolve(__dirname, "../web/style.css");
+    const [original, css] = await Promise.all([
+        readFile(listFile, "utf8"), readFile(cssFile, "utf8"),
+    ]);
+    try {
+        assert((await page.goto(at(dev, listPath))).ok());
+        const server = page.locator(mode("server")).first();
+        const wasm = page.locator(mode("wasm")).first();
+        const sibling = page.locator(mode("wasm")).nth(1);
+        const auto = page.locator(mode("auto"));
+        await add(server, "État serveur");
+        await add(auto, "Auto initial côté serveur");
+        const autoId = await auto.locator("..").getAttribute("data-vr-component");
+        assert(renderEvents.some(frame => frame.startsWith(`${autoId}:`) &&
+            frame.endsWith("Auto initial côté serveur")));
+        await add(wasm, listSample);
+        await add(sibling, "Autre instance WebAssembly");
+
+        const revision = await page.locator("meta[name=vr-dev]").getAttribute("content");
+        const documentStart = await page.evaluate(() => performance.timeOrigin);
+        const property = "--vr-css-reload-check";
+        const draft = sibling.locator(label);
+        await draft.fill("Brouillon non soumis");
+        await writeFile(cssFile, `${css}\n:root { ${property}: ready; }\n`);
+        await page.waitForFunction(name =>
+            getComputedStyle(document.documentElement).getPropertyValue(name).trim() === "ready",
+        property);
+        assert.equal(await page.evaluate(() => performance.timeOrigin), documentStart);
+        assert.equal(await server.locator("li").count(), 1);
+        assert.equal(await wasm.locator("li").count(), 1);
+        assert.equal(await auto.locator("li").count(), 1);
+        assert.equal(await draft.inputValue(), "Brouillon non soumis");
+
+        const marker = "Rendu rechargé depuis le fichier .vr";
+        const changedLogic = original.replace("text.length > 512", "text.length > 256");
+        assert.notEqual(changedLogic, original);
+        const changed = changedLogic.replace(/^@code/m, `<p>${marker}</p>\n\n@code`)
+            .replace("private bool add_item (string text) {", `private bool add_item (string text) {
+        if (text == "État non conforme") {
+            items[0].id = " ";
+            return true;
+        }
+        if (text == "Transition refusée") {
+            items[0].text = "Modification partielle";
+            return false;
+        }`);
+        assert.notEqual(changed, changedLogic);
+        await writeFile(listFile, original.replace(/^@component.*$/m, "@component invalide"));
+        await page.locator("#vr-dev-error").waitFor();
+        assert.equal(await page.locator("meta[name=vr-dev]").getAttribute("content"), revision);
+        assert.equal(await server.locator("li").count(), 1);
+        assert((await page.request.get(at(dev, listPath))).ok());
+        await add(server, "Ancien serveur actif");
+        await add(wasm, "Dernière version valide");
+
+        await writeFile(listFile, changed);
+        await wasm.getByText(marker, { exact: true }).waitFor();
+        await wasm.locator("li span").getByText(listSample, { exact: true }).waitFor();
+        await sibling.getByText("Autre instance WebAssembly", { exact: true }).waitFor();
+        await page.locator("#vr-dev-error").waitFor({ state: "detached" });
+        assert.notEqual(await page.locator("meta[name=vr-dev]").getAttribute("content"), revision);
+        assert.deepEqual(await wasm.locator("li span").allTextContents(), [listSample, "Dernière version valide"]);
+        assert.deepEqual(await sibling.locator("li span").allTextContents(), ["Autre instance WebAssembly"]);
+        assert.equal(await draft.inputValue(), "");
+        assert.equal(await server.locator("li").count(), 0);
+        assert.equal(await auto.locator("li").count(), 0);
+
+        for (const view of [server, wasm]) {
+            const before = await view.locator("li span").allTextContents();
+            await view.locator(label).fill("é".repeat(140));
+            await view.locator(label).press("Enter");
+            await add(view, "Logique Vala rechargée");
+            const ids = await view.locator("button[data-vr-payload]").evaluateAll(
+                buttons => buttons.map(button => button.dataset.vrPayload));
+            for (const text of ["État non conforme", "Transition refusée"]) {
+                await view.locator(label).fill(text);
+                await view.locator(label).press("Enter");
+            }
+            await add(view, "État conservé après rejet");
+            assert.deepEqual(await view.locator("li span").allTextContents(),
+                [...before, "Logique Vala rechargée", "État conservé après rejet"]);
+            assert.deepEqual(await view.locator("button[data-vr-payload]").evaluateAll(
+                buttons => buttons.slice(0, -1).map(button => button.dataset.vrPayload)), ids);
+        }
+
+        const nextSchema = changed.replace(/^@state items v1$/m, "@state items v2");
+        assert.notEqual(nextSchema, changed);
+        const compatibleRevision = await page.locator("meta[name=vr-dev]").getAttribute("content");
+        await writeFile(listFile, nextSchema);
+        await page.waitForFunction(previous =>
+            document.querySelector("meta[name=vr-dev]").content !== previous, compatibleRevision);
+        for (const view of [wasm, sibling]) {
+            await add(view, "Nouvel état");
+            assert.deepEqual(await view.locator("li span").allTextContents(), ["Nouvel état"]);
+        }
+        console.log("Chromium : CSS sans remontage, dernière version valide, restauration WebAssembly compatible et réinitialisation serveur ou après changement de schéma.");
+    } finally {
+        await Promise.all([writeFile(listFile, original), writeFile(cssFile, css), page.close()]);
+    }
+}
+
 async function offline(browser) {
     const context = await browser.newContext();
     try {
@@ -151,8 +387,10 @@ async function offline(browser) {
     const browser = await chromium.launch();
     try {
         await hosted(browser);
+        await declarativeList(browser);
         await offline(browser);
-        console.log("Chromium : SSR dynamique, serveur, WebAssembly, Auto, export et hors ligne validés.");
+        console.log("Chromium : SSR dynamique, liste déclarative dans les trois modes, isolation, export et hors ligne validés.");
+        if (dev) await reloadDeclarativeList(browser);
     } finally {
         await browser.close();
     }

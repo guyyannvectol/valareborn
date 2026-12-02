@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import NamedTuple, Optional
 
 
 MODES = {
@@ -17,12 +18,17 @@ MODES = {
     "InteractiveWebAssembly": "INTERACTIVE_WEBASSEMBLY",
     "InteractiveAuto": "INTERACTIVE_AUTO",
 }
-VALUE_DIRECTIVES = ("component", "page", "title", "rendermode", "prerender")
+VALUE_DIRECTIVES = ("component", "page", "title", "rendermode", "prerender", "state")
 DIRECTIVES = (*VALUE_DIRECTIVES, "factory")
 PRERENDER_VALUES = ("true", "false")
 DIRECTIVE = re.compile(r"@(?:(?P<name>" + "|".join(VALUE_DIRECTIVES)
                        + r")[ \t]+(?P<value>.+)|(?P<flag>factory)[ \t]*)")
 CODE_MARKER = r"^@code[ \t]*\{[ \t]*(?=\n|$)"
+IDENTIFIER = r"[a-zA-Z_][a-zA-Z_0-9]*"
+LOOP_LINE = r"^[ \t]*@(?:foreach|endforeach)\b[^\n]*"
+LOOP_START = re.compile(rf"[ \t]*@foreach[ \t]+({IDENTIFIER})[ \t]+in[ \t]+({IDENTIFIER})[ \t]*")
+LOOP_END = re.compile(r"[ \t]*@endforeach[ \t]*")
+PARTIAL_LOOP = re.compile(rf"[ \t]*@foreach[ \t]+({IDENTIFIER})(?:[ \t]+[^\n]*)?")
 # Shared with the editor's HTML projection. Stop recovery at the next
 # interpolation or HTML tag so one incomplete expression does not hide others.
 INTERPOLATION = (
@@ -48,6 +54,20 @@ class PageError(ValueError):
         self.end = end
 
 
+class Binding(NamedTuple):
+    start: int
+    end: int
+    handler: str
+    handler_start: int
+    has_payload: bool
+
+
+class TemplatePart(NamedTuple):
+    kind: str
+    text: str
+    offset: Optional[int] = None
+
+
 def split_page(source, *, for_completion=False):
     directives = {}
     values = {}
@@ -57,7 +77,7 @@ def split_page(source, *, for_completion=False):
             break
         directive = line.rstrip("\r\n")
         match = DIRECTIVE.fullmatch(directive)
-        if re.fullmatch(CODE_MARKER, directive):
+        if re.fullmatch(CODE_MARKER, directive) or re.fullmatch(LOOP_LINE, directive):
             break
         name = (match["name"] or match["flag"]) if match else None
         if not name or name in directives:
@@ -95,28 +115,39 @@ def vala_string(value):
     return json.dumps(value, ensure_ascii=False)
 
 
-def event_bindings(markup, markup_start, interpolations, *, for_completion):
-    lower_markup = markup.lower()
-    if not any(event in lower_markup for event in EVENT_TAGS):
-        return []
-    # Treat interpolated Vala as opaque when looking for HTML attributes.
+def mask_interpolations(markup, interpolations):
     masked = []
     offset = 0
     for match in interpolations:
         masked.extend((markup[offset:match.start()], "x" * len(match[0])))
         offset = match.end()
     masked.append(markup[offset:])
-    html = "".join(masked)
-    bindings = []
-    manual = None
+    return "".join(masked)
+
+
+def html_tokens(html):
     offset = 0
     while token := HTML_TOKEN.search(html, offset):
         offset = token.end()
-        if token[1] is None:
+        tag = token[1].lower() if token[1] else None
+        if tag == "plaintext":
+            offset = len(html)
+        if tag in RAW_TEXT:
+            closing = re.compile(rf"</{tag}(?=[\s/>])[^>]*>", re.I)
+            match = closing.search(html, offset)
+            offset = match.end() if match else len(html)
+        yield token, tag, offset
+
+
+def event_bindings(markup, markup_start, html, tokens, state_field, *, for_completion):
+    bindings = []
+    manual = None
+    for token, tag, _ in tokens:
+        if tag is None:
             continue
-        tag = token[1].lower()
         attrs = list(ATTRIBUTE.finditer(html, *token.span("attrs")))
         events = [attr for attr in attrs if attr[1].lower() in EVENT_TAGS]
+        payload = next((attr for attr in attrs if attr[1].lower() == "data-vr-payload"), None)
         if tag in EVENT_TAGS.values() and manual is None:
             manual = next((attr for attr in attrs if attr[1].lower() == "data-vr-event"), None)
         for attr in events:
@@ -129,25 +160,137 @@ def event_bindings(markup, markup_start, interpolations, *, for_completion):
                 message = f"{event} s’utilise sur <{EVENT_TAGS[event]}>"
             elif len(events) > 1:
                 message = f"{event} est dupliqué"
-            elif not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", handler):
+            elif not re.fullmatch(IDENTIFIER, handler):
                 message = f'{event} attend un nom de méthode entre guillemets'
-            elif event == "@onclick" and any(a[1].lower() == "data-vr-payload" for a in attrs):
+            elif event == "@onclick" and payload is not None and not state_field:
                 message = "@onclick appelle une méthode sans argument"
             if message:
                 if for_completion:
                     continue
                 raise PageError(message, markup_start + attr.start(), markup_start + attr.end())
-            bindings.append((attr.start(), attr.end(), event, handler, markup_start + start))
-        if tag == "plaintext":
-            break
-        if tag in RAW_TEXT:
-            closing = re.compile(rf"</{tag}(?=[\s/>])[^>]*>", re.I)
-            match = closing.search(html, offset)
-            offset = match.end() if match else len(html)
+            bindings.append(Binding(attr.start(), attr.end(), handler, markup_start + start,
+                                    event == "@onsubmit" or payload is not None))
     if bindings and manual is not None and not for_completion:
         raise PageError("utilisez les liaisons déclaratives ou data-vr-event dans cette page",
                         markup_start + manual.start(), markup_start + manual.end())
     return bindings
+
+
+def loop_parts(markup, markup_start, html, tokens, state_field, *, for_completion):
+    stack = []
+    token_index = 0
+    for line in re.finditer(LOOP_LINE, html, re.M):
+        start, end = line.span()
+        while token_index < len(tokens) and tokens[token_index][2] <= start:
+            token_index += 1
+        if token_index < len(tokens) and tokens[token_index][0].start() <= start:
+            continue
+        offset = markup_start + start
+        message = None
+        match = LOOP_START.fullmatch(line[0])
+        if not match and for_completion:
+            match = PARTIAL_LOOP.fullmatch(line[0])
+        if match:
+            item = match[1]
+            collection = match[2] if match.lastindex == 2 else state_field
+            if not for_completion and collection != state_field:
+                message = "@foreach attend la collection déclarée avec @state"
+            elif state_field:
+                stack.append((offset, markup_start + end))
+                yield start, end, TemplatePart("loop", f"foreach (var {item} in this.{state_field}) {{")
+        elif LOOP_END.fullmatch(line[0]):
+            if stack:
+                stack.pop()
+                yield start, end, TemplatePart("loop", "}")
+            else:
+                message = "@endforeach sans @foreach"
+        else:
+            message = "utilisez @foreach élément in collection et @endforeach sur leurs propres lignes"
+        if message and not for_completion:
+            raise PageError(message, offset, markup_start + end)
+    if stack and not for_completion:
+        raise PageError("@foreach non fermé : ajoutez @endforeach", *stack[-1])
+    for _ in stack:
+        yield len(markup), len(markup), TemplatePart("loop", "}")
+
+
+def template_parts(markup, markup_start, state_field, *, for_completion):
+    interpolations = list(re.finditer(INTERPOLATION, markup))
+    replacements = []
+    for match in interpolations:
+        offset = markup_start + match.start()
+        text = markup[match.start() + 2:match.end() - (2 if match[1] else 0)]
+        if not for_completion:
+            if not match[1]:
+                raise PageError("expression {{ … }} non fermée", offset, offset + 2)
+            if not text.strip():
+                raise PageError("expression {{ … }} vide", offset, offset + len(match[0]))
+        if text or for_completion:
+            expression_start = offset + 2
+            if not for_completion:
+                expression_start += len(text) - len(text.lstrip())
+                text = text.strip()
+            replacements.append((*match.span(), TemplatePart("expression", text, expression_start)))
+    html = mask_interpolations(markup, interpolations)
+    tokens = list(html_tokens(html))
+    bindings = event_bindings(markup, markup_start, html, tokens, state_field, for_completion=for_completion)
+    replacements.extend((binding.start, binding.end, TemplatePart("literal", f'data-vr-event="{event_id}"'))
+                        for event_id, binding in enumerate(bindings, 1))
+    replacements.extend(loop_parts(markup, markup_start, html, tokens, state_field, for_completion=for_completion))
+    parts = []
+    offset = 0
+    for start, end, part in sorted(replacements, key=lambda replacement: replacement[:2]):
+        if start > offset:
+            parts.append(TemplatePart("literal", markup[offset:start]))
+        parts.append(part)
+        offset = end
+    if offset < len(markup):
+        parts.append(TemplatePart("literal", markup[offset:]))
+    return parts, bindings
+
+
+def render_statements(parts, escape, integer_field=None, *, integer_only=False):
+    has_loop = any(part.kind == "loop" for part in parts)
+    if has_loop:
+        yield '        string vr_html = "";\n', None, "", ""
+    else:
+        yield '        return ""', None, "", ""
+    indent = "        "
+    for kind, text, offset in parts:
+        if kind == "loop":
+            if text == "}":
+                indent = indent[:-4]
+            yield indent + text + "\n", None, "", ""
+            if text != "}":
+                indent += "    "
+            continue
+        prefix = indent + "vr_html += " if has_loop else " +\n            "
+        suffix = ";\n" if has_loop else ""
+        if kind == "literal":
+            yield prefix + vala_string(text) + suffix, None, "", ""
+        elif integer_only:
+            if not integer_field or not re.fullmatch(
+                    rf"(?:this\s*\.\s*)?{re.escape(integer_field)}\s*\.\s*to_string\s*\(\s*\)", text):
+                raise PageError("le WebAssembly automatique attend une interpolation de type "
+                                "{{ champ_entier.to_string () }}", offset, offset + len(text))
+            yield prefix + f"vr_decimal (this.{integer_field})" + suffix, offset, "", ""
+        else:
+            yield prefix + f"{escape} ((", offset, text, "))" + suffix
+    yield "        return vr_html;\n" if has_loop else ";\n", None, "", ""
+
+
+def dispatch_cases(bindings, *, list_state):
+    for event_id, binding in enumerate(bindings, 1):
+        prefix = f"        case {event_id}:\n"
+        if not binding.has_payload:
+            prefix += '            if (payload != "")\n                return false;\n'
+        return_result = list_state and binding.has_payload
+        prefix += "            return this." if return_result else "            this."
+        argument = "payload" if binding.has_payload else ""
+        suffix = f" ({argument});\n"
+        if not return_result:
+            suffix += "            return true;\n"
+        yield prefix, binding.handler_start, binding.handler, suffix
 
 
 def generate_page(source, filename, *, for_completion=False, build_browser=False):
@@ -159,7 +302,14 @@ def generate_page(source, filename, *, for_completion=False, build_browser=False
         if not for_completion:
             raise PageError("@component doit déclarer un nom de classe Vala", *values.get("component", (0, 0)))
         name = "EditorPage"
+    state_value = directives.get("state", "")
+    state = re.fullmatch(rf"({IDENTIFIER})[ \t]+([a-zA-Z0-9_-]{{1,32}})", state_value)
+    if "state" in directives and not state and not for_completion:
+        raise PageError("@state attend un nom de collection et une version : @state elements v1", *values["state"])
+    state_field, state_version = state.groups() if state else (None, None)
     if for_completion:
+        if not state_field and (field := re.match(IDENTIFIER, state_value)):
+            state_field = field[0]
         # Route registration is irrelevant to completion, even with an unfinished header.
         directives = {}
     route = None
@@ -188,68 +338,32 @@ def generate_page(source, filename, *, for_completion=False, build_browser=False
     if route is None:
         if use_factory:
             raise PageError("@factory s’utilise avec une route @page", *values["factory"])
-        route_setting = next((key for key in directives if key != "component"), None)
+        route_setting = next((key for key in directives if key in ("title", "rendermode", "prerender")), None)
         if route_setting:
             raise PageError("@title, @rendermode et @prerender configurent une route @page", *values[route_setting])
 
     prefix = f"""// Generated from {filename}.
 internal class {name} : ValaReborn.Component {{
-    public override string render () {{
-        return """
+"""
+    if state_field:
+        prefix += LIST_ITEM + f"    private VrListItem[] {state_field} = {{}};\n\n" + LIST_SUPPORT
+    prefix += "    public override string render () {\n"
     fragments = [prefix]
     length = len(prefix)
     mappings = []
-    separator = ""
-    parts = []
-    offset = 0
-    interpolations = list(re.finditer(INTERPOLATION, markup))
-    for match in interpolations:
-        if not match[1] and not for_completion:
-            start = markup_start + match.start()
-            raise PageError("expression {{ … }} non fermée", start, start + 2)
-    bindings = event_bindings(markup, markup_start, interpolations, for_completion=for_completion)
-    replacements = [
-        (match.start(), match.end(), markup[match.start() + 2:match.end() - (2 if match[1] else 0)],
-         markup_start + match.start() + 2)
-        for match in interpolations
-    ]
-    replacements.extend((start, end, f'data-vr-event="{event_id}"', None)
-                        for event_id, (start, end, _, _, _) in enumerate(bindings, 1))
-    literals = []
-    for start, end, text, expression_start in sorted(replacements):
-        literals.append(markup[offset:start])
-        if expression_start is None:
-            literals.append(text)
-        else:
-            parts.extend((("".join(literals), None), (text, expression_start)))
-            literals.clear()
-        offset = end
-    literals.append(markup[offset:])
-    parts.append(("".join(literals), None))
+    parts, bindings = template_parts(markup, markup_start, state_field, for_completion=for_completion)
     browser_properties = browser_asset = ""
     if build_browser and requested_mode in ("InteractiveWebAssembly", "InteractiveAuto"):
         browser_properties, browser_asset = build_wasm_page(
-            source, filename, name, values["rendermode"], parts, bindings, code, code_start, use_factory)
-    for part, expression_start in parts:
-        if expression_start is not None:
-            expression = part if for_completion else part.strip()
-            if not for_completion and not expression:
-                raise PageError("expression {{ … }} vide", expression_start - 2, expression_start + len(part) + 2)
-            if not for_completion:
-                expression_start += len(part) - len(part.lstrip())
-            wrapper = "GLib.Markup.escape_text (("
-            mappings.append((expression_start, length + len(separator) + len(wrapper), len(expression)))
-            fragment = wrapper + expression + "))"
-        elif part:
-            fragment = vala_string(part)
-        else:
-            continue
-        fragments.append(separator + fragment)
-        length += len(separator) + len(fragment)
-        separator = " +\n            "
-    if not separator:
-        fragments.append('""')
-        length += 2
+            source, filename, name, values["rendermode"], parts, bindings, code, code_start,
+            state_field, state_version)
+    escape = "vr_escape" if state_field else "GLib.Markup.escape_text"
+    for before, offset, text, after in render_statements(parts, escape):
+        if offset is not None:
+            mappings.append((offset, length + len(before), len(text)))
+        fragment = before + text + after
+        fragments.append(fragment)
+        length += len(fragment)
     register = ""
     if route is not None:
         factory_parameter = ", owned Factory factory" if use_factory else ""
@@ -268,20 +382,24 @@ internal class {name} : ValaReborn.Component {{
             {mount}, {mode});
     }}
 """
-    suffix = ";\n    }\n" + browser_properties + register
+    suffix = "    }\n" + browser_properties + register
     if bindings:
-        suffix += """
-    public override bool dispatch_payload (int event_id, string payload) {
-        switch (event_id) {
+        dispatch = "public override bool dispatch_payload"
+        if state_field:
+            suffix += f"""
+    public override bool dispatch_payload (int event_id, string payload) {{
+        var previous = this.{state_field};
+        if (vr_handle (event_id, payload) && vr_list_valid (this.{state_field}))
+            return true;
+        this.{state_field} = (owned) previous;
+        return false;
+    }}
 """
-        for event_id, (_, _, event, handler, start) in enumerate(bindings, 1):
-            suffix += f"        case {event_id}:\n"
-            if event == "@onclick":
-                suffix += '            if (payload != "")\n                return false;\n'
-            suffix += "            this."
-            mappings.append((start, length + len(suffix), len(handler)))
-            argument = "payload" if event == "@onsubmit" else ""
-            suffix += f"{handler} ({argument});\n            return true;\n"
+            dispatch = "private bool vr_handle"
+        suffix += f"\n    {dispatch} (int event_id, string payload) {{\n        switch (event_id) {{\n"
+        for before, start, handler, after in dispatch_cases(bindings, list_state=bool(state_field)):
+            mappings.append((start, length + len(suffix) + len(before), len(handler)))
+            suffix += before + handler + after
         suffix += """        default:
             return base.dispatch_payload (event_id, payload);
         }
@@ -298,7 +416,7 @@ WASM_FIELD = re.compile(r"(?:(?:private|public)\s+)?int\s+([a-zA-Z_]\w*)\s*(?:=\
 WASM_METHOD = re.compile(r"(?:(?:private|public)\s+)?[\w?]+\s+[a-zA-Z_]\w*\s*\([^{};]*\)\s*\{")
 
 
-def portable_members(code, offset, factory_page):
+def portable_members(code, offset, name, state_field):
     # Mask comments and strings without moving positions used for diagnostics.
     masked = VALA_LITERAL.sub(lambda match: re.sub(r"[^\n]", " ", match[0]), code)
     if re.search(r"\boverride\s+string\s*\?\s+wasm_module\s*\{", masked):
@@ -306,20 +424,20 @@ def portable_members(code, offset, factory_page):
     # Native creation initializes the state sent to the browser. The browser
     # restores that state directly and never runs the native constructor.
     constructor = re.compile(
-        rf"(?:(?:public|private|internal|protected)\s+)?{re.escape(factory_page)}"
+        rf"(?:(?:public|private|internal|protected)\s+)?{re.escape(name)}"
         r"(?:\s*\.\s*\w+)?\s*\([^{};]*\)\s*(?:throws\s+[\w.,\s]+)?\{"
-    ) if factory_page else None
+    )
     field = None
     members = []
     cursor = 0
     while match := re.search(r"\S", masked[cursor:]):
         cursor += match.start()
         declaration = WASM_FIELD.match(masked, cursor)
-        if declaration and field is None:
+        if declaration and field is None and not state_field:
             field = declaration[1]
             cursor = declaration.end()
             continue
-        native_constructor = constructor and constructor.match(masked, cursor)
+        native_constructor = constructor.match(masked, cursor)
         callable_member = native_constructor or WASM_METHOD.match(masked, cursor)
         if callable_member:
             depth = 1
@@ -335,10 +453,10 @@ def portable_members(code, offset, factory_page):
                 message = "constructeur non fermé" if native_constructor else "méthode WebAssembly non fermée"
                 raise PageError(message, offset + cursor, offset + callable_member.end())
             continue
-        raise PageError(
-            "cette déclaration ne peut pas être compilée automatiquement en WebAssembly : "
-            "utilisez au plus un champ int et des méthodes Vala portables",
-            offset + cursor, offset + cursor + 1)
+        message = ("avec @state, utilisez des méthodes Vala portables et aucun autre champ"
+                   if state_field else "utilisez au plus un champ int et des méthodes Vala portables")
+        raise PageError("cette déclaration ne peut pas être compilée automatiquement en WebAssembly : " + message,
+                        offset + cursor, offset + cursor + 1)
     return field, members
 
 
@@ -361,8 +479,153 @@ private string vr_decimal (int value) {
 """
 
 
-def build_wasm_page(source, filename, name, mode_span, parts, bindings, code, code_start, use_factory):
-    portable = portable_members(code, code_start or 0, name if use_factory else None)
+LIST_ITEM = """
+    private struct VrListItem {
+        public string id;
+        public string text;
+    }
+
+"""
+
+LIST_ENCODE = r"""
+    private static string vr_list_encode (VrListItem[] items, string prefix) {
+        string state = prefix;
+        foreach (var item in items)
+            state += item.id + "\t" + item.text + "\n";
+        return state;
+    }
+"""
+
+LIST_SUPPORT = r"""
+    private const int VR_LIST_MAX_ITEMS = 64;
+    private const int VR_LIST_MAX_ID_BYTES = 64;
+    private const int VR_LIST_MAX_TEXT_BYTES = 4096;
+    private const string VR_LIST_ID_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
+
+    [CCode (cname = "strndup", cheader_filename = "string.h")]
+    private static extern string vr_copy_bytes (string text, size_t count);
+    [CCode (cname = "strcspn", cheader_filename = "string.h")]
+    private static extern size_t vr_span_until (string text, string delimiters);
+    [CCode (cname = "strspn", cheader_filename = "string.h")]
+    private static extern size_t vr_span_in (string text, string alphabet);
+
+    private static unowned string vr_tail (string text, int offset) {
+        return (string) ((char*) text + offset);
+    }
+
+    private static bool vr_list_valid_text (string text) {
+        int length = text.length;
+        if (length == 0 || length > VR_LIST_MAX_TEXT_BYTES)
+            return false;
+        uint8* bytes = (uint8*) text;
+        for (int i = 0; i < length;) {
+            uint first = bytes[i++];
+            if (first < 0x80) {
+                if (first == '\r' || first == '\n')
+                    return false;
+                continue;
+            }
+            if (first < 0xc2 || first > 0xf4)
+                return false;
+            int extra;
+            uint value, minimum;
+            if (first < 0xe0) {
+                extra = 1;
+                value = first & 0x1f;
+                minimum = 0x80;
+            } else if (first < 0xf0) {
+                extra = 2;
+                value = first & 0x0f;
+                minimum = 0x800;
+            } else {
+                extra = 3;
+                value = first & 0x07;
+                minimum = 0x10000;
+            }
+            if (length - i < extra)
+                return false;
+            for (; extra > 0; extra--) {
+                uint byte = bytes[i++];
+                if ((byte & 0xc0) != 0x80)
+                    return false;
+                value = (value << 6) | (byte & 0x3f);
+            }
+            if (value < minimum || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool vr_list_valid (VrListItem[] items) {
+        if (items.length > VR_LIST_MAX_ITEMS)
+            return false;
+        for (int i = 0; i < items.length; i++) {
+            unowned string? id = items[i].id;
+            unowned string? text = items[i].text;
+            if (id == null || id.length == 0 || id.length > VR_LIST_MAX_ID_BYTES ||
+                vr_span_in (id, VR_LIST_ID_CHARS) != id.length ||
+                text == null || !vr_list_valid_text (text))
+                return false;
+            for (int j = 0; j < i; j++) {
+                if (items[j].id == id)
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    // Keep UTF-8 bytes intact: HTML interprets numeric references for several C1
+    // controls as Windows-1252 characters.
+    private static string vr_escape (string text) {
+        string escaped = "";
+        for (;;) {
+            int size = (int) vr_span_until (text, "&<>\"'");
+            escaped += vr_copy_bytes (text, size);
+            text = vr_tail (text, size);
+            switch (((char*) text)[0]) {
+                case '&': escaped += "&amp;"; break;
+                case '<': escaped += "&lt;"; break;
+                case '>': escaped += "&gt;"; break;
+                case '"': escaped += "&quot;"; break;
+                case '\'': escaped += "&apos;"; break;
+                default: return escaped;
+            }
+            text = vr_tail (text, 1);
+        }
+    }
+"""
+
+WASM_LIST_DECODE = r"""
+private bool vr_list_decode (string state, out VrListItem[] items) {
+    items = {};
+    if (Posix.strncmp (state, VR_LIST_PREFIX, VR_LIST_PREFIX.length) != 0)
+        return false;
+    VrListItem[] restored = {};
+    unowned string row = vr_tail (state, VR_LIST_PREFIX.length);
+    while (row.length != 0) {
+        if (restored.length >= VR_LIST_MAX_ITEMS)
+            return false;
+        int id_size = (int) vr_span_until (row, "\t\r\n");
+        if (id_size > VR_LIST_MAX_ID_BYTES || ((char*) row)[id_size] != '\t')
+            return false;
+        unowned string text = vr_tail (row, id_size + 1);
+        int text_size = (int) vr_span_until (text, "\r\n");
+        if (text_size > VR_LIST_MAX_TEXT_BYTES || ((char*) text)[text_size] != '\n')
+            return false;
+        restored += VrListItem () { id = vr_copy_bytes (row, id_size), text = vr_copy_bytes (text, text_size) };
+        row = vr_tail (text, text_size + 1);
+    }
+    if (!vr_list_valid (restored))
+        return false;
+    items = (owned) restored;
+    return true;
+}
+"""
+
+
+def build_wasm_page(source, filename, name, mode_span, parts, bindings, code, code_start,
+                    state_field, state_version):
+    portable = portable_members(code, code_start or 0, name, state_field)
     if portable is None:
         return "", ""
     field, methods = portable
@@ -379,45 +642,80 @@ def build_wasm_page(source, filename, name, mode_span, parts, bindings, code, co
         next_line += line_count
         browser_source.append(text)
 
+    if state_field:
+        prefix = vala_string(f"valareborn-list:{state_version}\n")
+        emit(LIST_ITEM.strip())
+        emit(f"private const string VR_LIST_PREFIX = {prefix};")
+        emit(LIST_ENCODE)
+        emit(LIST_SUPPORT)
+        emit(WASM_LIST_DECODE)
     emit("private struct VrPage {")
-    emit(f"public int {field};" if field else "int unused;")
+    if state_field:
+        emit(f"""private VrListItem[] {state_field};
+public VrPage (owned VrListItem[] items) {{
+    this.{state_field} = (owned) items;
+}}
+public string? vr_serialize () {{
+    if (!vr_list_valid (this.{state_field}))
+        return null;
+    return vr_list_encode (this.{state_field}, VR_LIST_PREFIX);
+}}""")
+    else:
+        emit(f"public int {field};" if field else "int unused;")
     for method, offset in methods:
         emit(method, offset)
-    emit("public bool vr_handle (int vr_event, string vr_payload) {")
-    emit("switch (vr_event) {")
-    for event_id, (_, _, event, handler, offset) in enumerate(bindings, 1):
-        if event != "@onclick":
+    emit("public bool vr_handle (int vr_event, string payload) {\nswitch (vr_event) {")
+    for binding in bindings:
+        if binding.has_payload and not state_field:
             raise PageError("seul @onclick est pris en charge en WebAssembly automatique",
-                            offset, offset + len(handler))
-        emit(f'case {event_id}: if (vr_payload != "") return false; this.{handler} (); return true;', offset)
+                            binding.handler_start, binding.handler_start + len(binding.handler))
+    for before, offset, text, after in dispatch_cases(bindings, list_state=bool(state_field)):
+        emit(before.rstrip())
+        emit(text + after.strip("\n"), offset)
     emit("default: return false; }\n}")
-    emit('public string vr_render () {\nreturn ""')
-    for part, offset in parts:
-        if offset is None:
-            emit("+ " + vala_string(part))
-        else:
-            expression = part.strip()
-            if not field or not re.fullmatch(
-                    rf"(?:this\s*\.\s*)?{re.escape(field)}\s*\.\s*to_string\s*\(\s*\)", expression):
-                raise PageError("le WebAssembly automatique attend une interpolation de type "
-                                "{{ champ_entier.to_string () }}", offset, offset + len(part))
-            emit(f"+ vr_decimal (this.{field})", offset)
-    emit(";\n}\n}")
-    initial = "{ int.parse (state) }" if field else "{ 0 }"
-    serialized = f"vr_decimal (page.{field})" if field else '""'
-    if field:
-        emit(WASM_DECIMAL)
-    canonical_state = "vr_decimal (int.parse (state))" if field else '""'
+    emit("public string vr_render () {")
+    for before, offset, text, after in render_statements(parts, "vr_escape", field, integer_only=not state_field):
+        # The concatenation operator may precede the interpolated expression on its own line.
+        statement = (before + text + after).rstrip("\n")
+        if offset is not None and "\n" in before:
+            prefix, statement = statement.split("\n", 1)
+            emit(prefix)
+        emit(statement, offset)
+    emit("}\n}")
+    native_encoder = ""
+    if state_field:
+        canonical_state = "vr_list_decode (state, out items)"
+        temporary = "VrListItem[] items;"
+        initial = f"""if (!vr_list_decode (state, out items))
+        return INVALID;
+    VrPage page = VrPage ((owned) items);"""
+        serialized = "page.vr_serialize ()"
+        native_encoder = LIST_ENCODE
+        native_state = f"vr_list_encode (this.{state_field}, {prefix})"
+    else:
+        canonical_state = 'state == ""'
+        temporary = ""
+        initial = "VrPage page = { 0 };"
+        serialized = native_state = '""'
+        if field:
+            emit(WASM_DECIMAL)
+            canonical_state = "state == vr_decimal (int.parse (state))"
+            initial = "VrPage page = { int.parse (state) };"
+            serialized = f"vr_decimal (page.{field})"
+            native_state = f"this.{field}.to_string ()"
     emit(f"""
 public bool vr_text_validate (string state) {{
-    return state == {canonical_state};
+    {temporary}
+    return {canonical_state};
 }}
 public string vr_text_view (string state) {{
-    VrPage page = {initial};
+    {temporary}
+    {initial.replace("INVALID", '""')}
     return page.vr_render ();
 }}
 public string? vr_text_dispatch (string state, int event_id, string payload) {{
-    VrPage page = {initial};
+    {temporary}
+    {initial.replace("INVALID", "null")}
     if (!page.vr_handle (event_id, payload))
         return null;
     return {serialized};
@@ -427,13 +725,12 @@ public string? vr_text_dispatch (string state, int event_id, string payload) {{
     encoded = base64.b64encode(wasm).decode("ascii")
     literals = " +\n            ".join(f'"{encoded[i:i + 96]}"' for i in range(0, len(encoded), 96))
     url = f"/_vr/pages/{name}.wasm"
-    native_state = f"this.{field}.to_string ()" if field else '""'
-    properties = f"""
+    properties = native_encoder + f"""
     public override string? wasm_module {{ owned get {{ return "{url}"; }} }}
     public override string? browser_state_text {{ owned get {{ return {native_state}; }} }}
 """
     asset = f"""        app.add_asset ("{url}", "application/wasm", new GLib.Bytes.take (
-            GLib.Base64.decode ({literals})));
+             GLib.Base64.decode ({literals})));
 """
     return properties, asset
 

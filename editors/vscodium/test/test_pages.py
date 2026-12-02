@@ -124,6 +124,36 @@ class PageTests(unittest.TestCase):
             with self.subTest(markup=markup):
                 self.assert_diagnostic(prefix + markup, needle, message)
 
+    def test_list_template_and_payload_dispatch(self):
+        source = (EDITOR.parents[1] / "examples" / "declarative_list.vr").read_text(encoding="utf-8")
+        generated, mappings = generate_page(source, "page.vr")
+        self.assertIn("foreach (var item in this.items) {", generated)
+        self.assertIn("return this.add_item (payload);", generated)
+        self.assertIn("return this.remove_item (payload);", generated)
+        self.assertEqual(analyze(source, vala_options())["diagnostics"], [])
+        self.assertIn("item.id", [source[start:start + size] for start, _, size in mappings])
+
+    def test_list_template_diagnostics_and_recovery(self):
+        source = "@component Exemple\n@state items v1\n@foreach item in items\n<li>{{ item.text }}</li>\n"
+        self.assert_diagnostic(source, "@foreach item in items", "@foreach non fermé")
+        self.assert_diagnostic(source.replace("in items", "in absent"), "@foreach item in absent", "@state")
+        self.assert_diagnostic(source.replace("items v1", "items"), "items", "une version")
+        partial = source.replace("items v1", "items").replace("in items", "in").replace("text }}", "te")
+        result = analyze(partial, [])
+        self.assertIn("foreach (var item in this.items) {", result["generated"])
+        self.assertIn(" item.te", [partial[start:start + size] for start, _, size in result["mappings"]])
+        literal = """@component Exemple
+@state items v1
+<!--
+@foreach ignored in items
+-->
+<textarea>
+@foreach ignored in items
+</textarea>
+"""
+        output, _ = generate_page(literal, "page.vr")
+        self.assertNotIn("foreach (", output)
+
     @unittest.skipUnless(vala_options(), "requires installed ValaReborn VAPI")
     def test_valac_on_original_ranges(self):
         options = vala_options()
