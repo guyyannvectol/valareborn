@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { readFile, writeFile } = require("node:fs/promises");
+const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { chromium } = require("playwright-core");
 
@@ -10,6 +11,12 @@ const file = "pages/home.vr";
 const originalTitle = "Bienvenue dans ValaReborn";
 const changedTitle = "Bonjour depuis mon-app";
 const fixedTitle = "Page corrigée";
+const listSource = process.argv[2];
+const listModes = {
+    Server: "server",
+    WebAssembly: "wasm",
+    Auto: "auto",
+};
 
 function expectOutput(page, value) {
     return page.locator("output").getByText(String(value), { exact: true }).waitFor();
@@ -26,8 +33,86 @@ async function waitForServer(server) {
     throw new Error("valareborn run n’a pas démarré");
 }
 
+async function addListPages(sourcePath) {
+    const source = await readFile(sourcePath, "utf8");
+    const pages = [];
+    const registrations = [];
+    for (const [mode, host] of Object.entries(listModes)) {
+        const name = `list-${host}`;
+        const component = `DeclarativeList${mode}`;
+        pages.push(`'${name}'`);
+        registrations.push(`        ${component}.register (app);`);
+        // The markup and Vala are exactly the public example, compiled via the starter's Meson rule.
+        await writeFile(join("pages", `${name}.vr`), source
+            .replace("@component DeclarativeList", `@component ${component}`)
+            .replace('"/liste-declarative/auto/"', `"/liste-declarative/${host}/"`)
+            .replace("@rendermode InteractiveAuto", `@rendermode Interactive${mode}`));
+    }
+    const meson = await readFile("meson.build", "utf8");
+    const main = await readFile("main.vala", "utf8");
+    assert(meson.includes("'counter', 'form'"));
+    assert(main.includes("        CounterPage.register (app);\n"));
+    await writeFile("meson.build", meson.replace("'counter', 'form'", `'counter', 'form', ${pages.join(", ")}`));
+    await writeFile("main.vala", main.replace("        CounterPage.register (app);\n", line =>
+        line + registrations.join("\n") + "\n"));
+}
+
+async function validateLists(browser) {
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    try {
+        const page = await context.newPage();
+        const frames = [];
+        page.on("websocket", socket => {
+            if (new URL(socket.url()).pathname === "/_vr/socket")
+                socket.on("framesent", ({ payload }) => frames.push(payload));
+        });
+        const text = "Été 東京 🌱 <h2> &";
+        async function edit(host, server) {
+            const mount = page.locator(`[data-vr-mode="${host}"]`);
+            const id = await mount.getAttribute("data-vr-component");
+            const events = frames.length;
+            const field = mount.getByRole("textbox", { name: "Élément" });
+            await field.fill(text);
+            await field.press("Enter");
+            const row = mount.getByRole("listitem").filter({ hasText: text });
+            await row.waitFor();
+            assert.equal(await row.locator("span").textContent(), text);
+            assert.equal(await row.getByRole("heading").count(), 0);
+            await row.getByRole("button", { name: "Supprimer" }).click();
+            await row.waitFor({ state: "detached" });
+            assert.equal(frames.slice(events).some(frame => frame.startsWith(`${id}:`) && frame.endsWith(text)),
+                server, `Hôte inattendu pour le mode ${host}`);
+        }
+
+        assert((await page.goto(new URL("/liste-declarative/server/", url).href)).ok());
+        await edit("server", true);
+        assert((await page.goto(new URL("/liste-declarative/wasm/", url).href)).ok());
+        const modulePath = await page.locator("[data-vr-mode=wasm]").getAttribute("data-vr-module");
+        assert.match(modulePath, /^\/_vr\/pages\/.+\.wasm\?/);
+        const response = await context.request.get(new URL(modulePath, url).href);
+        assert(response.ok());
+        assert.match(response.headers()["content-type"], /^application\/wasm\b/);
+        assert.deepEqual(WebAssembly.Module.imports(await WebAssembly.compile(await response.body())), []);
+        await edit("wasm", false);
+
+        assert((await page.goto(new URL("/liste-declarative/auto/", url).href)).ok());
+        await edit("auto", true);
+        await page.waitForFunction(async () => {
+            const { vrModule } = document.querySelector("[data-vr-mode=auto]").dataset;
+            return Boolean(await caches.match(vrModule));
+        });
+        await edit("auto", true);
+        assert((await page.reload()).ok());
+        await edit("auto", false);
+        console.log("Chromium : liste .vr générée depuis le .deb, serveur, WebAssembly et Auto (cache froid et chaud)");
+    } finally {
+        await context.close();
+    }
+}
+
 async function validate() {
-    const server = spawn("valareborn", ["run"], {
+    if (listSource) await addListPages(listSource);
+    const server = spawn("valareborn", listSource ? ["run", "--no-reload"] : ["run"], {
         detached: true,
         env: { ...process.env, PORT: port },
         stdio: "inherit",
@@ -42,6 +127,10 @@ async function validate() {
         })]);
         const browser = await chromium.launch();
         try {
+            if (listSource) {
+                await validateLists(browser);
+                return;
+            }
             const page = await browser.newPage();
             page.setDefaultTimeout(30_000);
             const response = await page.goto(url);
