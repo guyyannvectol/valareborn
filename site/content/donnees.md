@@ -618,6 +618,28 @@ auparavant stockées dans `notes`. Vérifiez la conservation d’une valeur non
 nulle en renseignant `notes` avant l’application. Après validation,
 versionnez le nouvel instantané avec la migration et le modèle.
 
+#### Vérifier l’instantané en CI
+
+Dans la CI de l’application, compilez le programme de capture avec les modèles
+du commit à vérifier. Conservez `models.snapshot` comme référence versionnée
+et écrivez la nouvelle capture dans un fichier distinct :
+
+```sh
+./exemple-taches snapshot > models.ci.snapshot
+valareborn makemigrations models.snapshot models.ci.snapshot --check
+```
+
+Le code de sortie est `0` si les deux instantanés décrivent le même schéma.
+Le moindre écart renvoie `1`. Si une migration peut être proposée, la commande
+le signale sur la sortie d’erreur ; sinon, elle donne le diagnostic habituel
+(par exemple une colonne supprimée ou un changement de type). Un fichier
+manquant ou un instantané invalide renvoie également `1`, avec un diagnostic
+distinct.
+
+`--check` ne se connecte pas à la base, n’écrit aucun fichier et ne prend
+ni `--version` ni `--output`. Pour préparer une migration, relancez la commande
+sans `--check`, avec son numéro et son fichier de sortie.
+
 ### Mettre à niveau la démo vers 0.4.0
 
 Arrêtez toutes les instances de la démo et suspendez les écritures. Avant la commande `migrate` **ou le premier démarrage en 0.4.0** (qui applique aussi les migrations), sauvegardez la base utilisée par la démo. Adaptez les chemins ou le DSN ci-dessous à votre configuration et conservez la sauvegarde dans un emplacement protégé, sous un nom encore inutilisé.
