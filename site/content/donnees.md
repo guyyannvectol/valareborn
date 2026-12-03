@@ -161,23 +161,28 @@ Pour remplir des données existantes, ajouter une colonne obligatoire ou une con
 `valareborn makemigrations` compare deux instantanés produits par
 `ModelSnapshot.capture`. Cette méthode lit les déclarations Vala et la CLI lit
 uniquement les deux fichiers : ni la capture ni la génération ne se connectent
-à une base. Depuis ValaReborn 0.7.0, la proposition couvre l’ajout de colonnes
-texte nullables à des tables existantes, en plus des colonnes entières
-nullables. Les instantanés de ValaReborn 0.6.0 restent lisibles. Pour le texte,
+à une base. La proposition couvre l’ajout de colonnes entières, texte ou
+clés étrangères nullables, la création de tables pour les nouveaux modèles
+ou relations `ManyToMany`, la création d’index ordinaires sur les tables
+nouvelles ou existantes et les renommages de colonnes déclarés explicitement.
+Les instantanés de ValaReborn 0.6.0 et 0.7.0 restent lisibles. Pour le texte,
 l’instantané enregistre le type, la nullabilité et la longueur maximale.
 
 Pour établir la référence d’un projet existant, partez de la révision des
 modèles qui correspond à son historique de migrations avant votre
 modification. Fournissez tous les modèles du projet et, le cas échéant, les
 relations `ManyToMany` en deuxième argument. Versionnez l’instantané de
-référence avec les migrations. Le fichier texte liste les tables, colonnes et
-relations par nom et commence par un en-tête de format versionné. Les libellés
+référence avec les migrations. Le fichier texte liste les tables, colonnes,
+relations et index par nom, avec un en-tête de format versionné. Les libellés
 d’affichage et l’ordre des déclarations n’influencent pas la comparaison.
+En revanche, l’ordre des colonnes **dans** un index composé fait partie de
+sa définition.
 
-L’exemple ci-dessous ajoute `tasks.notes`, un champ « Notes » facultatif, à une
-table déjà peuplée. Placez le code dans `exemple-taches.vala`. Les migrations 1
-et 2 contiennent le SQL historique figé : modifier le modèle `tasks` ne les
-change pas.
+L’exemple ci-dessous ajoute `tasks.notes`, un champ « Notes » facultatif, et
+crée l’index `tasks_notes_idx` sur `(notes, project_id)` dans une table déjà
+peuplée. Placez le code dans `exemple-taches.vala`. Les migrations 1 et 2
+contiennent le SQL historique figé : modifier le modèle `tasks` ne les change
+pas.
 
 ```vala
 using ValaReborn;
@@ -229,6 +234,16 @@ int main (string[] args) {
                     var rows = tasks.list_related (db, { "project_id.name" });
                     foreach (var row in rows)
                         print ("%s|%s|%s\n", row.get (1), row.get (4), row.get (3) ?? "NULL");
+                    bool sqlite = Environment.get_variable ("VR_DATABASE_URL") == null;
+                    var indexes = db.query (sqlite
+                        ? "SELECT name FROM pragma_index_list('tasks') WHERE name = 'tasks_notes_idx'"
+                        : "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()"
+                            + " AND tablename = 'tasks' AND indexname = 'tasks_notes_idx'");
+                    if (indexes.length != 1) {
+                        stderr.printf ("Index tasks_notes_idx absent\n");
+                        return 1;
+                    }
+                    print ("%s\n", indexes[0].get (0));
                     return 0;
                 }
                 history += migration_3 ();
@@ -244,13 +259,15 @@ int main (string[] args) {
 }
 ```
 
-Avec le paquet Debian 0.7.0 installé, définissez la commande de compilation
-comme suit dans le répertoire où vous avez enregistré l’exemple :
+Avec un paquet Debian qui fournit `Model.add_index`, définissez la commande
+de compilation comme suit dans le répertoire où vous avez enregistré l’exemple :
 
 ```sh
 compiler_taches() {
     valac --pkg=valareborn --pkg=gio-2.0 --pkg=libsoup-3.0 \
-        -o exemple-taches exemple-taches.vala "$@"
+         --vapidir="$(pkg-config --variable=vapidir valareborn)" \
+         -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto \
+         -o exemple-taches exemple-taches.vala "$@"
 }
 ```
 
@@ -288,6 +305,18 @@ puis ajoutez ce champ à `tasks` :
 new TextField.optional ("notes", "Notes", 120)
 ```
 
+Après la construction de `tasks`, avant la branche `snapshot`, déclarez l’index :
+
+```vala
+tasks.add_index ("tasks_notes_idx", { "notes", "project_id" });
+```
+
+Cette déclaration ne crée aucun index, y compris lors de `Model.create_table`.
+Utilisez un nom distinct des tables et des autres index de l’instantané et
+indiquez une ou plusieurs colonnes du modèle sans doublon (`id` est aussi
+accepté). Si les colonnes figurent déjà dans l’instantané de référence, seule
+la déclaration de l’index est nécessaire.
+
 Recompilez et capturez le nouvel état dans un **autre fichier**. Donnez à
 `--version` le prochain numéro dans votre historique. Si vous travaillez
 depuis les sources, remplacez `valareborn` par `./tools/valareborn` :
@@ -301,26 +330,28 @@ diff -u models.snapshot models.next.snapshot
 cat migration_3.vala
 ```
 
-Relisez les deux fichiers : l’instantané doit seulement ajouter `tasks.notes`
-avec les attributs `text`, `nullable` et `120`. `migration_3.vala` doit définir
-`migration_3 ()` avec `new Migration.schema (3, …)` et une seule opération :
+Relisez les deux fichiers : le nouvel instantané passe au format 2 et
+enregistre `tasks.notes` (`text`, `nullable`, `120`) ainsi que `tasks_notes_idx`
+avec ses deux colonnes dans l’ordre déclaré. `migration_3.vala` doit définir
+`migration_3 ()` avec `new Migration.schema (3, …)` et ces opérations :
 
 ```vala
-new SchemaOperation.add_nullable_text_column ("tasks", "notes", 120)
+new SchemaOperation.add_nullable_text_column ("tasks", "notes", 120),
+new SchemaOperation.create_index ("tasks", "tasks_notes_idx", { "notes", "project_id" })
 ```
 
 La longueur maximale de 120 caractères passe du modèle à l’instantané, puis
 à l’opération proposée. Après application, SQLite et PostgreSQL acceptent
 `NULL` et imposent cette limite en caractères Unicode, y compris lors d’une
 écriture SQL directe. Sans valeur par défaut, les tâches déjà présentes ont
-`NULL` dans `notes`. Une proposition peut aussi ajouter un
-`IntegerField.optional` dans la même migration.
+`NULL` dans `notes`. La proposition place les ajouts de colonnes avant les
+créations d’index, pour que chaque colonne indexée existe au moment voulu.
 
 Une fois la proposition approuvée, compilez-la avec l’application. La
 commande `migrate` de l’exemple ajoute `migration_3 ()` après les migrations
 1 et 2, inchangées, puis appelle **explicitement** `db.migrate (history)`.
-Si vous avez peuplé la base de test, vérifiez que la ligne et sa relation
-sont conservées :
+Sur la base de test peuplée, vérifiez que la ligne et sa relation sont
+conservées et que l’index existe :
 
 ```sh
 compiler_taches -D MIGRATION_RELUE migration_3.vala
@@ -329,8 +360,9 @@ compiler_taches -D MIGRATION_RELUE migration_3.vala
 ./exemple-taches verify
 ```
 
-Le résultat est `Maquette|Refonte|NULL` sur les deux moteurs. Le second
-lancement de `migrate` ne réapplique aucune migration.
+Sur les deux moteurs, `verify` affiche `Maquette|Refonte|NULL` puis
+`tasks_notes_idx`. Le second lancement de `migrate` ne réapplique aucune
+migration.
 
 Après validation, remplacez l’instantané de référence par le nouvel état et
 versionnez-le avec la migration relue et la modification du modèle :
@@ -350,11 +382,263 @@ Une fois `notes` dans l’instantané de référence, passer sa longueur maximal
 si la comparaison contient aussi un ajout pris en charge. Écrivez une nouvelle
 migration à la main pour modifier la contrainte.
 
-Les ajouts ou suppressions de tables, les suppressions ou renommages de
-colonnes, les changements de type, de nullabilité ou de relation et les autres
-ajouts non pris en charge font également échouer la génération. Les index et
-autres objets SQL absents des modèles relèvent eux aussi des migrations
-écrites à la main.
+Les suppressions de colonnes, les suppressions ou renommages de tables, les
+changements de type ou de nullabilité et les modifications, suppressions ou
+renommages de relations `ManyToMany` font également échouer la génération.
+Un index renommé, supprimé ou modifié (y compris un changement d’ordre de ses
+colonnes) est signalé sans produire de migration, même si d’autres ajouts
+sont possibles.
+Écrivez les migrations d’index uniques, partiels ou d’expression à la main.
+La génération n’inspecte pas la base existante : vérifiez à la relecture que
+l’index proposé ne figure pas déjà dans une migration SQL de votre historique.
+
+#### Ajouter deux modèles liés
+
+Reprenez `exemple-taches.vala` après l’application de `migration_3.vala`. La
+base contient déjà le projet `Refonte` et ses tâches. Capturez l’état complet
+avant de déclarer les nouveaux modèles (il correspond à `models.snapshot`
+si vous avez suivi l’exemple précédent) :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala
+./exemple-taches snapshot > models.before-tables.snapshot
+```
+
+Après la déclaration de l’index `tasks_notes_idx` et avant la branche
+`snapshot`, ajoutez une version et un artefact. L’artefact dépend à la fois
+de la nouvelle table `releases` et de la table existante `projects` :
+
+```vala
+var releases = new Model ("releases", "Versions", {
+    new TextField ("name", "Nom", 80)
+});
+var artifacts = new Model.with_fields ("artifacts", "Artefacts", {
+    new TextField ("name", "Nom", 120),
+    new ForeignKey ("release_id", "Version", releases),
+    new ForeignKey ("project_id", "Projet", projects)
+});
+artifacts.add_index ("artifacts_project_release_idx", { "project_id", "release_id" });
+```
+
+Dans la branche `snapshot`, passez les quatre modèles à la capture :
+
+```vala
+print ("%s", ModelSnapshot.capture ({ projects, tasks, releases, artifacts }));
+```
+
+Recompilez, capturez le nouvel état, générez puis relisez la proposition :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala
+./exemple-taches snapshot > models.with-tables.snapshot
+valareborn makemigrations models.before-tables.snapshot models.with-tables.snapshot \
+    --version 4 --output migration_4.vala
+diff -u models.before-tables.snapshot models.with-tables.snapshot
+cat migration_4.vala
+```
+
+Vérifiez que `migration_4 ()` contient les opérations suivantes, dans cet
+ordre :
+
+```vala
+new SchemaOperation.create_table ("releases", {
+    new SchemaColumn.text ("name", 80)
+}),
+new SchemaOperation.create_table ("artifacts", {
+    new SchemaColumn.text ("name", 120),
+    new SchemaColumn.foreign_key ("project_id", "projects"),
+    new SchemaColumn.foreign_key ("release_id", "releases")
+}),
+new SchemaOperation.create_index ("artifacts", "artifacts_project_release_idx", { "project_id", "release_id" })
+```
+
+Chaque table reçoit automatiquement sa clé primaire `id`. Les définitions
+de colonnes, les clés étrangères et l’index sont inscrits dans la migration :
+modifier ensuite les modèles ne la change pas. Les tables référencées sont
+créées avant celles qui en dépendent ; les index viennent après toutes les
+créations de tables et tous les ajouts de colonnes. En cas de cycle entre
+nouvelles tables, la commande signale la chaîne de dépendances et ne produit
+aucun fichier. Écrivez alors la migration à la main.
+
+Après relecture, ajoutez `history += migration_4 ();` juste après
+`history += migration_3 ();` dans la commande `migrate` de l’exemple.
+Compilez les deux fichiers générés, puis appliquez l’historique à la **même
+base peuplée**, sans relancer `seed` :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala
+./exemple-taches migrate
+./exemple-taches migrate
+./exemple-taches verify
+```
+
+Les deux nouvelles tables sont initialement vides. `verify` affiche encore
+`Maquette|Refonte|NULL` et `tasks_notes_idx` ; la seconde commande `migrate`
+ne rejoue pas la création. Après validation, remplacez `models.snapshot` par
+`models.with-tables.snapshot` et versionnez-le avec `migration_4.vala` et les
+déclarations mises à jour.
+
+#### Ajouter une clé étrangère nullable à une table peuplée
+
+Après la migration 4, supposez qu’une tâche puisse être rattachée à une version.
+Gardez `models.snapshot` comme référence et ajoutez ce champ à `tasks` :
+
+```vala
+new ForeignKey ("release_id", "Version", releases, true)
+```
+
+Dans l’exemple, déclarez `releases` avant `tasks`. Capturez le nouvel état
+et relisez la proposition :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala
+./exemple-taches snapshot > models.next.snapshot
+valareborn makemigrations models.snapshot models.next.snapshot \
+    --version 5 --output migration_5.vala
+diff -u models.snapshot models.next.snapshot
+cat migration_5.vala
+```
+
+Vérifiez que la migration contient
+`new SchemaOperation.add_nullable_foreign_key_column ("tasks", "release_id", "releases")`.
+Ajoutez `history += migration_5 ();` juste après `history += migration_4 ();`
+dans la commande `migrate` et appliquez la migration explicitement :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala migration_5.vala
+./exemple-taches migrate
+```
+
+`SELECT title, release_id FROM tasks;` montre que les tâches existantes sont
+conservées et que leurs nouvelles valeurs sont `NULL`. Une valeur non nulle
+doit pointer vers un `releases.id` existant ; une version utilisée ne peut
+pas être supprimée (`ON DELETE RESTRICT`). La table cible peut aussi être créée
+par la même proposition : sa création précède l’ajout de la clé étrangère.
+L’ajout d’une clé étrangère obligatoire ou la modification de la cible d’une
+clé existante requiert une migration manuelle. Après validation, versionnez le
+nouvel instantané avec la migration et le modèle.
+
+#### Ajouter une relation `ManyToMany`
+
+Après la migration 5 et la mise à jour de `models.snapshot`, associez chaque
+tâche à plusieurs artefacts en déclarant cette relation avant la commande
+`snapshot` :
+
+```vala
+var task_artifacts = new ManyToMany ("task_artifacts", tasks, artifacts);
+```
+
+Passez la relation à la capture avec les modèles :
+
+```vala
+print ("%s", ModelSnapshot.capture ({ projects, tasks, releases, artifacts }, { task_artifacts }));
+```
+
+Capturez le nouvel état, générez la migration et relisez-la :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala migration_5.vala
+./exemple-taches snapshot > models.next.snapshot
+valareborn makemigrations models.snapshot models.next.snapshot \
+    --version 6 --output migration_6.vala
+diff -u models.snapshot models.next.snapshot
+cat migration_6.vala
+```
+
+La migration contient les deux opérations suivantes :
+
+```vala
+new SchemaOperation.create_many_to_many_table ("task_artifacts", "tasks", "artifacts"),
+new SchemaOperation.create_index ("task_artifacts", "task_artifacts_target_idx", { "target_id" })
+```
+
+Lorsque les tables référencées sont elles aussi nouvelles, la commande les
+place avant la table de liaison. La paire `(source_id, target_id)` constitue
+la clé primaire. Les deux clés étrangères suppriment la liaison en cascade
+quand une tâche ou un artefact est supprimé. L’index ordinaire sur `target_id`
+est créé après les tables.
+
+Après relecture, ajoutez `history += migration_6 ();` après la migration 5
+dans la commande `migrate` et appliquez explicitement la migration :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala migration_5.vala migration_6.vala
+./exemple-taches migrate
+```
+
+La table `task_artifacts` est initialement vide. Les tâches et les artefacts
+existants sont conservés. Versionnez le nouvel instantané avec la migration
+relue et la déclaration de la relation.
+
+#### Renommer une colonne sans perdre ses valeurs
+
+Après la migration 6, gardez `models.snapshot` comme référence. Dans
+`exemple-taches.vala`, renommez le champ `notes` en `details` en conservant
+son type `TextField.optional` et sa longueur maximale de 120 caractères. Dans
+la déclaration de `tasks_notes_idx`, remplacez `notes` par `details`, sans
+changer le nom de l’index ni l’ordre de ses colonnes.
+
+Capturez le nouvel état, puis indiquez le renommage avec
+`--rename-column TABLE.ANCIENNE:NOUVELLE` :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala migration_5.vala migration_6.vala
+./exemple-taches snapshot > models.next.snapshot
+valareborn makemigrations models.snapshot models.next.snapshot \
+    --rename-column tasks.notes:details --version 7 --output migration_7.vala
+diff -u models.snapshot models.next.snapshot
+cat migration_7.vala
+```
+
+Sans cette option, la commande signale la disparition de `tasks.notes` sans
+générer de fichier. L’ancienne colonne doit figurer uniquement dans le
+premier instantané et la nouvelle uniquement dans le second, avec la même
+définition (type, nullabilité, longueur ou cible selon le champ). L’option peut
+être répétée pour des renommages indépendants. Les chaînes de renommages,
+échanges de noms et renommages de `id` ne sont pas pris en charge.
+
+Vérifiez que `migration_7 ()` contient
+`new SchemaOperation.rename_column ("tasks", "notes", "details")`.
+SQLite et PostgreSQL mettent à jour l’index existant lors du renommage :
+la proposition ne contient donc aucune recréation de `tasks_notes_idx`.
+Renommer l’index lui-même ou réordonner ses colonnes reste à traiter
+manuellement.
+
+Après relecture, ajoutez `history += migration_7 ();` après la migration 6
+dans la commande `migrate` et appliquez la migration à la même base :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala migration_5.vala \
+    migration_6.vala migration_7.vala
+./exemple-taches migrate
+```
+
+Sur la base peuplée, `SELECT title, details FROM tasks;` montre les valeurs
+auparavant stockées dans `notes`. Vérifiez la conservation d’une valeur non
+nulle en renseignant `notes` avant l’application. Après validation,
+versionnez le nouvel instantané avec la migration et le modèle.
+
+#### Vérifier l’instantané en CI
+
+Dans la CI de l’application, compilez le programme de capture avec les modèles
+du commit à vérifier. Conservez `models.snapshot` comme référence versionnée
+et écrivez la nouvelle capture dans un fichier distinct :
+
+```sh
+./exemple-taches snapshot > models.ci.snapshot
+valareborn makemigrations models.snapshot models.ci.snapshot --check
+```
+
+Le code de sortie est `0` si les deux instantanés décrivent le même schéma.
+Le moindre écart renvoie `1`. Si une migration peut être proposée, la commande
+le signale sur la sortie d’erreur ; sinon, elle donne le diagnostic habituel
+(par exemple une colonne supprimée ou un changement de type). Un fichier
+manquant ou un instantané invalide renvoie également `1`, avec un diagnostic
+distinct.
+
+`--check` ne se connecte pas à la base, n’écrit aucun fichier et ne prend
+ni `--version` ni `--output`. Pour préparer une migration, relancez la commande
+sans `--check`, avec son numéro et son fichier de sortie.
 
 ### Mettre à niveau la démo vers 0.4.0
 

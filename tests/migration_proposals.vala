@@ -3,8 +3,9 @@ using ValaReborn;
 private const int NOTES_MAX = 4;
 private const string NOTES_AT_LIMIT = "é🙂漢ß";
 private const string NOTES_TOO_LONG = "é🙂漢ßx";
+private const string LONG_JUNCTION = "release_artifacts_for_distribution_and_reference_testing";
 
-private Model make_tasks (Model projects, string variant) throws DatabaseError {
+private Model make_tasks (Model projects, string variant, Model? releases = null) throws DatabaseError {
     Field[] fields = {};
     if (variant != "removed")
         fields += variant == "type"
@@ -24,8 +25,12 @@ private Model make_tasks (Model projects, string variant) throws DatabaseError {
         fields += variant == "required-text" ? new TextField ("notes", "Notes", NOTES_MAX)
             : new TextField.optional ("notes", "Notes", variant == "optional-length" ? NOTES_MAX + 1 : NOTES_MAX);
     }
-    if (variant == "reverse") {
+    if (variant == "reverse" || variant == "indexes-reverse") {
         fields = { fields[3], fields[2], fields[1], fields[0] };
+    }
+    if (releases != null) {
+        fields += new ForeignKey ("review_project_id", "Projet de relecture", projects, true);
+        fields += new ForeignKey ("release_id", "Version", releases, true);
     }
     return new Model.with_fields ("tasks", "Tâches", fields);
 }
@@ -35,20 +40,171 @@ private void snapshot (Model projects, Model tags, string variant) throws Databa
         ? new Model ("projects", "Projets", { new TextField ("name", "Nom"),
             new TextField.optional ("summary", "Résumé") })
         : projects;
-    var tasks = make_tasks (project_model, variant);
+    Model? releases = null;
+    if (variant == "tables") {
+        releases = new Model.with_fields ("releases", "Versions", {
+            new TextField ("name", "Nom", 20),
+            new IntegerField ("build", "Build"),
+            new IntegerField.optional ("size", "Taille")
+        });
+    }
+    var tasks = make_tasks (project_model, variant, releases);
+    if (variant == "indexes" || variant == "indexes-reverse" || variant == "tables") {
+        if (variant == "indexes-reverse") {
+            tasks.add_index ("tasks_title_idx", { "title" });
+            tasks.add_index ("tasks_notes_idx", { "notes", "project_id" });
+        } else {
+            tasks.add_index ("tasks_notes_idx", { "notes", "project_id" });
+            tasks.add_index ("tasks_title_idx", { "title" });
+        }
+    } else if (variant == "index-renamed") {
+        tasks.add_index ("tasks_notes_v2_idx", { "notes", "project_id" });
+        tasks.add_index ("tasks_title_idx", { "title" });
+    } else if (variant == "index-changed") {
+        tasks.add_index ("tasks_notes_idx", { "project_id", "notes" });
+        tasks.add_index ("tasks_title_idx", { "title" });
+    } else if (variant == "index-removed") {
+        tasks.add_index ("tasks_title_idx", { "title" });
+        tasks.add_index ("tasks_project_idx", { "project_id" });
+    } else if (variant == "index-collision") {
+        tasks.add_index ("task_tags", { "title" });
+    } else if (variant == "index-unknown-column") {
+        tasks.add_index ("tasks_missing_idx", { "missing" });
+    } else if (variant == "index-duplicate-name") {
+        tasks.add_index ("shared_idx", { "title" });
+        project_model.add_index ("shared_idx", { "id" });
+    }
     var links = new ManyToMany ("task_tags", tasks, variant == "relation" ? project_model : tags);
+    ManyToMany[] relations = { links };
     Model[] models = { project_model, tags, tasks };
-    if (variant == "added-table")
+    if (releases != null) {
+        tasks.add_index ("tasks_review_release_idx", { "review_project_id", "release_id" });
+        var artifacts = new Model.with_fields ("artifacts", "Artefacts", {
+            new BooleanField ("ready", "Prêt"),
+            new ForeignKey ("release_id", "Version", releases),
+            new ForeignKey ("project_id", "Projet", project_model, true),
+            new TextField.optional ("label", "Libellé", 4)
+        });
+        artifacts.add_index ("artifacts_release_project_idx", { "release_id", "project_id" });
+        relations += new ManyToMany ("task_artifacts", tasks, artifacts);
+        relations += new ManyToMany (LONG_JUNCTION, releases, artifacts);
+        models += artifacts;
+        models += releases;
         models += new Model ("other", "Autre", { new TextField ("name", "Nom") });
-    else if (variant == "removed-table")
+    } else if (variant == "removed-table")
         models = { project_model, tasks };
-    else if (variant == "reverse")
+    else if (variant == "reverse" || variant == "indexes-reverse")
         models = { tasks, tags, project_model };
-    print ("%s", ModelSnapshot.capture (models, variant == "removed-table"
-        ? new ManyToMany[0] : new ManyToMany[] { links }));
+    print ("%s", ModelSnapshot.capture (models, variant == "removed-table" ? new ManyToMany[0] : relations));
 }
 
 #if GENERATED
+private void check_index (Database db, bool sqlite, string table, string name, string[] expected_columns)
+                          throws DatabaseError {
+    if (sqlite) {
+        var index = db.query ("SELECT [unique] FROM pragma_index_list($1) WHERE name = $2", { table, name });
+        assert (index.length == 1 && index[0].get_integer (0) == 0);
+        var columns = db.query ("SELECT name FROM pragma_index_info($1) ORDER BY seqno", { name });
+        assert (columns.length == expected_columns.length);
+        for (int i = 0; i < columns.length; i++)
+            assert (columns[i].get (0) == expected_columns[i]);
+    } else {
+        var index = db.query ("SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema()"
+            + " AND tablename = $1 AND indexname = $2", { table, name });
+        assert (index.length == 1 && index[0].get (0).has_prefix ("CREATE INDEX ")
+            && index[0].get (0).has_suffix (" USING btree (" + string.joinv (", ", expected_columns) + ")"));
+    }
+}
+
+private void check_new_tables (Database db, bool sqlite, bool repeat) throws DatabaseError {
+    check_index (db, sqlite, "artifacts", "artifacts_release_project_idx", { "release_id", "project_id" });
+    if (!repeat) {
+        assert (db.query ("INSERT INTO releases (name, build) VALUES ('Première', 42) RETURNING id")[0]
+            .get_integer (0) == 1);
+        assert (db.query ("INSERT INTO artifacts (ready, release_id, project_id) VALUES (1, 1, 1) RETURNING id")[0]
+            .get_integer (0) == 1);
+        db.query ("INSERT INTO artifacts (ready, release_id) VALUES (0, 1)");
+        foreach (string sql in new string[] {
+            "UPDATE artifacts SET release_id = 999 WHERE id = 1",
+            "UPDATE artifacts SET project_id = 999 WHERE id = 1",
+            "UPDATE artifacts SET release_id = NULL WHERE id = 1",
+            "DELETE FROM releases WHERE id = 1",
+            "UPDATE artifacts SET ready = 2 WHERE id = 1",
+            "UPDATE artifacts SET label = 'longer' WHERE id = 1",
+            "UPDATE releases SET build = NULL WHERE id = 1"
+        }) {
+            try {
+                db.query (sql);
+                assert_not_reached ();
+            } catch (DatabaseError.CONSTRAINT expected) {}
+        }
+    }
+    var rows = db.query ("SELECT a.ready, a.label, r.name, r.build, r.size, p.name FROM artifacts a"
+        + " JOIN releases r ON r.id = a.release_id LEFT JOIN projects p ON p.id = a.project_id ORDER BY a.id");
+    assert (rows.length == 2 && rows[0].get_boolean (0) == true && rows[0].get (1) == null
+        && rows[0].get (2) == "Première" && rows[0].get_integer (3) == 42 && rows[0].get (4) == null
+        && rows[0].get (5) == "Refonte" && rows[1].get_boolean (0) == false && rows[1].get (5) == null);
+    assert (db.query ("SELECT id FROM other").length == 0);
+}
+
+private void check_nullable_foreign_keys (Database db, Model projects, bool sqlite, bool repeat)
+                                          throws DatabaseError {
+    check_index (db, sqlite, "tasks", "tasks_review_release_idx", { "review_project_id", "release_id" });
+    const string QUERY = "SELECT title, review_project_id, release_id FROM tasks ORDER BY id";
+    if (!repeat) {
+        var old_rows = db.query (QUERY);
+        assert (old_rows.length == 2);
+        foreach (var row in old_rows)
+            assert (row.get (1) == null && row.get (2) == null);
+        assert (projects.insert (db, { "Relecture" }) == 2);
+        db.query ("UPDATE tasks SET review_project_id = 2, release_id = 1 WHERE id = 1");
+        foreach (string sql in new string[] {
+            "UPDATE tasks SET review_project_id = 999 WHERE id = 1",
+            "UPDATE tasks SET release_id = 999 WHERE id = 1",
+            "DELETE FROM projects WHERE id = 2"
+        }) {
+            try {
+                db.query (sql);
+                assert_not_reached ();
+            } catch (DatabaseError.CONSTRAINT expected) {}
+        }
+        db.query ("UPDATE tasks SET review_project_id = 2, release_id = 1 WHERE id = 2");
+        db.query ("UPDATE tasks SET review_project_id = NULL, release_id = NULL WHERE id = 2");
+    }
+    var rows = db.query (QUERY);
+    assert (rows.length == 2 && rows[0].get (0) == "Maquette" && rows[0].get_integer (1) == 2
+        && rows[0].get_integer (2) == 1 && rows[1].get (0) == "Prototype"
+        && rows[1].get (1) == null && rows[1].get (2) == null);
+}
+
+private void check_new_relations (Database db, bool sqlite, bool repeat) throws DatabaseError {
+    check_index (db, sqlite, "task_artifacts", "task_artifacts_target_idx", { "target_id" });
+    check_index (db, sqlite, LONG_JUNCTION, "release_artifacts_for_distribution__dfbe07846adc42bc_target_idx",
+        { "target_id" });
+    const string QUERY = "SELECT source_id, target_id FROM task_artifacts";
+    if (!repeat) {
+        assert (db.query (QUERY).length == 0);
+        db.query ("INSERT INTO task_artifacts VALUES (1, 1)");
+        foreach (string values in new string[] { "(1, 1)", "(999, 1)", "(1, 999)" }) {
+            try {
+                db.query ("INSERT INTO task_artifacts VALUES " + values);
+                assert_not_reached ();
+            } catch (DatabaseError.CONSTRAINT expected) {}
+        }
+        string task = db.query ("INSERT INTO tasks (title, project_id) VALUES ('Temporaire', 1) RETURNING id")[0]
+            .get (0);
+        string artifact = db.query ("INSERT INTO artifacts (ready, release_id) VALUES (0, 1) RETURNING id")[0]
+            .get (0);
+        db.query ("INSERT INTO task_artifacts VALUES ($1, 2), (2, $2)", { task, artifact });
+        db.query ("DELETE FROM tasks WHERE id = $1", { task });
+        db.query ("DELETE FROM artifacts WHERE id = $1", { artifact });
+        assert (db.query ("SELECT id FROM tasks WHERE id = 2").length == 1);
+        assert (db.query ("SELECT id FROM artifacts WHERE id = 2").length == 1);
+    }
+    var rows = db.query (QUERY);
+    assert (rows.length == 1 && rows[0].get_integer (0) == 1 && rows[0].get_integer (1) == 1);
+}
+
 private void check_upgrade (Database db, Model tasks, ManyToMany links, bool repeat) throws DatabaseError {
     var rows = tasks.list_related (db, { "project_id.name" }, 10, 0, {}, "id", false);
     assert (rows.length == 2);
@@ -120,6 +276,25 @@ private void check_optional_text_definition () throws DatabaseError {
         assert_not_reached ();
     } catch (DatabaseError.MIGRATION expected) {}
 }
+
+private void check_rename (Database db, bool sqlite) throws DatabaseError {
+    check_index (db, sqlite, "tasks", "tasks_notes_idx", { "details", "project_id" });
+    var rows = db.query ("SELECT t.title, t.details, t.duration, p.name FROM tasks t"
+        + " JOIN projects p ON p.id = t.project_id ORDER BY t.id");
+    assert (rows.length == 2 && rows[0].get (0) == "Maquette" && rows[0].get (1) == NOTES_AT_LIMIT
+        && rows[0].get_integer (2) == int64.MAX && rows[0].get (3) == "Refonte");
+    assert (rows[1].get (0) == "Prototype" && rows[1].get (1) == null && rows[1].get (2) == null);
+    var history = db.query ("SELECT version FROM vr_migrations ORDER BY version");
+    assert (history.length == 6 && history[5].get_integer (0) == 6);
+    try {
+        db.query ("SELECT notes FROM tasks");
+        assert_not_reached ();
+    } catch (DatabaseError.QUERY expected) {}
+    try {
+        db.query ("UPDATE tasks SET details = $1 WHERE id = 1", { NOTES_TOO_LONG });
+        assert_not_reached ();
+    } catch (DatabaseError.CONSTRAINT expected) {}
+}
 #endif
 
 private void exercise (Model projects, Model tags, string command, string schema) throws Error {
@@ -160,8 +335,19 @@ private void exercise (Model projects, Model tags, string command, string schema
         }
         var links = new ManyToMany ("task_tags", tasks, tags);
         history += migration_5 ();
+        if (command == "rename") {
+            history += migration_6 ();
+            db.migrate (history);
+            check_rename (db, dsn == null);
+            return;
+        }
         db.migrate (history);
-        check_upgrade (db, tasks, links, command == "again");
+        bool repeat = command == "again";
+        check_index (db, dsn == null, "tasks", "tasks_notes_idx", { "notes", "project_id" });
+        check_upgrade (db, tasks, links, repeat);
+        check_new_tables (db, dsn == null, repeat);
+        check_nullable_foreign_keys (db, projects, dsn == null, repeat);
+        check_new_relations (db, dsn == null, repeat);
         if (command == "apply") {
             check_optional_text (db, tasks, dsn == null);
             if (dsn == null) {

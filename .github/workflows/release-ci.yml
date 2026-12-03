@@ -147,6 +147,26 @@ jobs:
                  /validation/tests/declarative_list.vr
              '
 
+      - name: Mettre à niveau un projet peuplé depuis le paquet 0.7.0
+        run: |
+          test_dir="$RUNNER_TEMP/valareborn-deb-upgrade"
+          mkdir -p "$test_dir"
+          cp tests/debian-migration-upgrade.{sh,vala} "$test_dir/"
+          previous=valareborn_0.7.0_amd64.deb
+          curl -fsSL "https://github.com/guyyannvectol/valareborn/releases/download/v0.7.0/$previous" \
+            -o "$test_dir/$previous"
+          printf '%s  %s\n' ae94ca1790c2f9f5a770ace9d3ccaaae2670a927926d1e418779db49b44480ee "$previous" \
+            | (cd "$test_dir" && sha256sum --check --strict)
+          docker run --rm \
+            -v "$test_dir:/validation:ro" \
+            -v "$RUNNER_TEMP/valareborn-deb:/packages:ro" \
+            --platform linux/amd64 debian:trixie-slim bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends postgresql
+              pg_virtualenv -t -i "--locale=C.UTF-8" env VR_TEST_POSTGRES=postgresql:///postgres \
+                bash /validation/debian-migration-upgrade.sh /validation/valareborn_0.7.0_amd64.deb /packages/*.deb
+            '
+
       - name: Mettre le paquet testé et sa somme à disposition
         uses: actions/upload-artifact@v7
         with:
@@ -186,7 +206,7 @@ jobs:
           if [[ "$GITHUB_REF" != refs/tags/pages-v* && (
             "$framework_version" == 0.3.0 || "$framework_version" == 0.4.0 ||
             "$framework_version" == 0.5.0 || "$framework_version" == 0.6.0 ||
-            "$framework_version" == 0.7.0
+            "$framework_version" == 0.7.0 || "$framework_version" == 0.8.0
           ) ]]; then
             # Ces versions conservent l’extension publiée avec ValaReborn 0.2.0.
             test "$version" = 0.1.8

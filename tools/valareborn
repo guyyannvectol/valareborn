@@ -2,6 +2,8 @@
 """Command-line tools for ValaReborn applications."""
 
 import argparse
+from graphlib import CycleError, TopologicalSorter
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -12,7 +14,8 @@ import tempfile
 
 VERSION = "@VR_VERSION@"
 TOOLS_DIR = "@VR_TOOLS_DIR@"
-SNAPSHOT_HEADER = "valareborn-model-snapshot\t1"
+SNAPSHOT_V1 = "valareborn-model-snapshot\t1"
+SNAPSHOT_V2 = "valareborn-model-snapshot\t2"
 IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}")
 
 
@@ -232,16 +235,27 @@ def migration_version(value):
     return int(value)
 
 
+def column_rename(value):
+    table, _, columns = value.partition(".")
+    old_column, _, new_column = columns.partition(":")
+    if not all(IDENTIFIER.fullmatch(name) for name in (table, old_column, new_column)):
+        raise argparse.ArgumentTypeError("renommage attendu : TABLE.ANCIENNE:NOUVELLE")
+    if "id" in (old_column, new_column) or old_column == new_column:
+        raise argparse.ArgumentTypeError("les noms de colonnes doivent être distincts et différents de id")
+    return table, old_column, new_column
+
+
 def read_snapshot(path):
     try:
         lines = path.read_text(encoding="ascii").removesuffix("\n").split("\n")
     except UnicodeError as error:
         raise RuntimeError(f"{path} : l’instantané doit être en ASCII") from error
-    if lines[0] != SNAPSHOT_HEADER:
+    if lines[0] not in (SNAPSHOT_V1, SNAPSHOT_V2):
         raise RuntimeError(f"{path} : format ou version d’instantané inconnu")
 
     tables = {}
     relations = {}
+    indexes = {}
     for line_number, line in enumerate(lines[1:], 2):
         record, *values = line.split("\t")
         try:
@@ -263,6 +277,14 @@ def read_snapshot(path):
                 if not IDENTIFIER.fullmatch(table) or table == "vr_migrations" or table in relations:
                     raise ValueError(f"table de liaison invalide ou en double : {table!r}")
                 relations[table] = (source, target)
+            elif record == "index" and lines[0] == SNAPSHOT_V2 and len(values) >= 3:
+                table, name, *columns = values
+                if (not IDENTIFIER.fullmatch(name) or name == "vr_migrations"
+                        or name.startswith("sqlite_") or name in indexes):
+                    raise ValueError(f"index invalide ou en double : {name!r}")
+                if len(set(columns)) != len(columns):
+                    raise ValueError(f"colonnes en double dans l’index {name}")
+                indexes[name] = (table, columns)
             else:
                 raise ValueError("entrée d’instantané inconnue ou mal formée")
         except ValueError as error:
@@ -277,7 +299,12 @@ def read_snapshot(path):
     for table, (source, target) in relations.items():
         if table in tables or source not in tables or target not in tables:
             raise RuntimeError(f"{path} : relation incohérente : {table}")
-    return tables, relations
+    for name, (table, columns) in indexes.items():
+        if name in tables or name in relations:
+            raise RuntimeError(f"{path} : nom d’index déjà utilisé : {name}")
+        if table not in tables or any(column != "id" and column not in tables[table] for column in columns):
+            raise RuntimeError(f"{path} : table ou colonne inconnue pour l’index {name}")
+    return tables, relations, indexes
 
 
 def validate_snapshot_column(kind, nullability, parameters):
@@ -297,21 +324,93 @@ def validate_snapshot_column(kind, nullability, parameters):
         raise ValueError(f"définition de colonne incohérente : {kind}")
 
 
-def migration_additions(previous, current):
-    old_tables, old_relations = previous
-    tables, relations = current
-    changed_tables = old_tables.keys() ^ tables.keys()
-    if changed_tables:
-        raise RuntimeError(f"tables ajoutées ou supprimées : {', '.join(sorted(changed_tables))}"
+def order_new_tables(tables, new_tables):
+    graph = TopologicalSorter()
+    names = sorted(new_tables)
+    for table in names:
+        graph.add(table)
+    for table in names:
+        targets = {definition[2] for definition in tables[table].values() if definition[0] == "foreign_key"}
+        graph.add(table, *sorted(targets & new_tables))
+    try:
+        return list(graph.static_order())
+    except CycleError as error:
+        cycle = " → ".join(error.args[1])
+        raise RuntimeError(f"dépendance cyclique entre nouvelles tables : {cycle}"
+                           " ; migration manuelle requise") from error
+
+
+def create_table_operation(table, columns):
+    definitions = []
+    for column, (kind, nullability, *parameters) in sorted(columns.items()):
+        arguments = [f'"{column}"']
+        if kind == "text":
+            arguments.append(str(int(parameters[0])))
+        elif kind == "foreign_key":
+            arguments.append(f'"{parameters[0]}"')
+        if nullability == "nullable":
+            arguments.append("true")
+        definitions.append(f"            new SchemaColumn.{kind} ({', '.join(arguments)})")
+    return (f'        new SchemaOperation.create_table ("{table}", {{\n'
+            + ",\n".join(definitions) + "\n        })")
+
+
+def junction_index_name(table):
+    # Keep the implicit name consistent with ManyToMany.create_table.
+    suffix = "_target_idx"
+    if len(table) + len(suffix) <= 63:
+        return table + suffix
+    digest = sha256(table.encode("ascii")).hexdigest()
+    return f"{table[:35]}_{digest[:16]}{suffix}"
+
+
+def validate_column_renames(old_tables, tables, renames):
+    mappings = {}
+    for table, source, target in sorted(renames):
+        context = f"renommage {table}.{source} → {target}"
+        old_columns = old_tables.get(table, {})
+        columns = tables.get(table, {})
+        mapping = mappings.setdefault(table, {})
+        if source in mapping or target in mapping.values():
+            raise RuntimeError(f"{context} : déclaration en double ou ambiguë")
+        if source not in old_columns or source in columns:
+            raise RuntimeError(f"{context} : la source doit figurer uniquement dans l’ancien instantané")
+        if target in old_columns or target not in columns:
+            raise RuntimeError(f"{context} : la destination doit figurer uniquement dans le nouvel instantané")
+        if old_columns[source] != columns[target]:
+            raise RuntimeError(f"{context} : la définition de la colonne a changé ; migration manuelle requise")
+        mapping[source] = target
+    return mappings
+
+
+def migration_operations(previous, current, renames):
+    old_tables, old_relations, old_indexes = previous
+    tables, relations, indexes = current
+    removed_tables = old_tables.keys() - tables.keys()
+    if removed_tables:
+        raise RuntimeError(f"tables supprimées ou renommées : {', '.join(sorted(removed_tables))}"
                            " ; migration manuelle requise")
-    changed_relations = [table for table in sorted(old_relations.keys() | relations.keys())
-                         if old_relations.get(table) != relations.get(table)]
+    changed_relations = [table for table in sorted(old_relations)
+                         if old_relations[table] != relations.get(table)]
     if changed_relations:
         raise RuntimeError(f"relations modifiées : {', '.join(changed_relations)} ; migration manuelle requise")
 
-    additions = []
-    for table in sorted(tables):
-        old_columns = old_tables[table]
+    column_renames = validate_column_renames(old_tables, tables, renames)
+    new_tables = tables.keys() - old_tables.keys()
+    new_relations = relations.keys() - old_relations.keys()
+    for table in sorted(new_tables | new_relations):
+        if table.startswith("sqlite_"):
+            raise RuntimeError(f"nom de table réservé par SQLite : {table}")
+    operations = [create_table_operation(table, tables[table])
+                  for table in order_new_tables(tables, new_tables)]
+    for table in sorted(new_relations):
+        source, target = relations[table]
+        operations.append(f'        new SchemaOperation.create_many_to_many_table ("{table}", "{source}", "{target}")')
+    for table in sorted(old_tables):
+        mapping = column_renames.get(table, {})
+        for source, target in mapping.items():
+            operations.append(f'        new SchemaOperation.rename_column ("{table}", "{source}", "{target}")')
+        old_columns = {mapping.get(name, name): definition for name, definition in old_tables[table].items()}
         columns = tables[table]
         for column, definition in old_columns.items():
             if column not in columns:
@@ -330,23 +429,50 @@ def migration_additions(previous, current):
                                    " ; migration manuelle requise")
         for column in sorted(columns.keys() - old_columns.keys()):
             kind, nullability, *parameters = columns[column]
-            if nullability != "nullable" or kind not in ("integer", "text"):
+            if nullability != "nullable" or kind not in ("integer", "text", "foreign_key"):
                 raise RuntimeError(f"ajout non pris en charge : {table}.{column} ; migration manuelle requise")
-            additions.append((table, column, kind, parameters))
-    return additions
+            if kind == "foreign_key":
+                parameters = [f'"{parameters[0]}"']
+            arguments = ", ".join([f'"{table}"', f'"{column}"', *parameters])
+            operations.append(f"        new SchemaOperation.add_nullable_{kind}_column ({arguments})")
+
+    for name in sorted(old_indexes):
+        if name not in indexes:
+            raise RuntimeError(f"index supprimé ou renommé : {name} ; migration manuelle requise")
+        table, columns = old_indexes[name]
+        mapping = column_renames.get(table, {})
+        if (table, [mapping.get(column, column) for column in columns]) != indexes[name]:
+            raise RuntimeError(f"index modifié : {name} ; migration manuelle requise")
+
+    # Indexes may reference tables or columns added by this same migration.
+    new_indexes = {name: indexes[name] for name in indexes.keys() - old_indexes.keys()}
+    old_junction_indexes = {junction_index_name(table) for table in old_relations}
+    collisions = (new_tables | new_relations | new_indexes.keys()) & old_junction_indexes
+    if collisions:
+        raise RuntimeError(f"nom d’index de liaison déjà utilisé : {', '.join(sorted(collisions))}")
+    used_names = tables.keys() | relations.keys() | indexes.keys() | old_junction_indexes
+    for table in sorted(new_relations):
+        name = junction_index_name(table)
+        if name in used_names:
+            raise RuntimeError(f"nom d’index de liaison déjà utilisé : {name}")
+        used_names.add(name)
+        new_indexes[name] = (table, ["target_id"])
+
+    for name, (table, columns) in sorted(new_indexes.items()):
+        arguments = ", ".join(f'"{column}"' for column in columns)
+        operations.append(f'        new SchemaOperation.create_index ("{table}", "{name}", {{ {arguments} }})')
+    return operations
 
 
-def make_migration(previous, current, version, output):
-    additions = migration_additions(read_snapshot(previous), read_snapshot(current))
-    if not additions:
+def make_migration(previous, current, version, output, renames, *, check=False):
+    operations = migration_operations(read_snapshot(previous), read_snapshot(current), renames)
+    if not operations:
         return
+    if check:
+        raise RuntimeError("écart entre les instantanés : une migration est nécessaire")
     if output.resolve() in (previous.resolve(), current.resolve()):
         raise RuntimeError(f"la sortie {output} désigne un instantané d’entrée")
 
-    operations = []
-    for table, column, kind, parameters in additions:
-        arguments = ", ".join([f'"{table}"', f'"{column}"', *parameters])
-        operations.append(f"        new SchemaOperation.add_nullable_{kind}_column ({arguments})")
     operations_source = ",\n".join(operations)
     migration = ("using ValaReborn;\n\n"
                  f"Migration migration_{version} () throws DatabaseError {{\n"
@@ -378,14 +504,24 @@ def main():
     migrations = commands.add_parser("makemigrations", help="proposer une migration à partir de deux instantanés")
     migrations.add_argument("previous", metavar="PREVIOUS", type=Path)
     migrations.add_argument("current", metavar="CURRENT", type=Path)
-    migrations.add_argument("--version", metavar="N", type=migration_version, required=True)
-    migrations.add_argument("--output", metavar="FILE", type=Path, required=True)
+    migrations.add_argument("--version", metavar="N", type=migration_version,
+                            help="numéro de la migration (requis hors --check)")
+    migrations.add_argument("--output", metavar="FILE", type=Path,
+                            help="fichier de la migration (requis hors --check)")
+    migrations.add_argument("--check", action="store_true", help="signaler les écarts sans écrire de migration")
+    migrations.add_argument("--rename-column", metavar="TABLE.ANCIENNE:NOUVELLE", type=column_rename,
+                            action="append", default=[], help="déclarer un renommage de colonne (répétable)")
     args = parser.parse_args()
     try:
         if args.command == "run":
             run_project(args.no_reload)
         elif args.command == "makemigrations":
-            make_migration(args.previous, args.current, args.version, args.output)
+            if args.check:
+                if args.version is not None or args.output is not None:
+                    migrations.error("--check est incompatible avec --version et --output")
+            elif args.version is None or args.output is None:
+                migrations.error("--version et --output sont requis hors --check")
+            make_migration(args.previous, args.current, args.version, args.output, args.rename_column, check=args.check)
         else:
             create_project(args.dossier.expanduser().absolute())
             print(f"Application créée dans {args.dossier}. Lancez valareborn run depuis ce dossier.")

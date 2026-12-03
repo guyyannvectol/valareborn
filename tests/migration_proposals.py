@@ -20,6 +20,11 @@ BASELINE_V060 = (
     b"column\ttasks\ttitle\ttext\trequired\t200\n"
     b"relation\ttask_tags\ttasks\ttags\n"
 )
+BASELINE_V070 = BASELINE_V060.replace(
+    b"table\ttasks\n",
+    b"table\ttasks\ncolumn\ttasks\testimate\tinteger\tnullable\n"
+    b"column\ttasks\tnotes\ttext\tnullable\t4\n",
+)
 
 
 def build_fixture(compiler, fixture, executable, *generated):
@@ -29,15 +34,60 @@ def build_fixture(compiler, fixture, executable, *generated):
     )
 
 
+def check_read_only_mode(work, cli):
+    directory = work / "check-mode"
+    directory.mkdir()
+    files = {
+        "previous.snapshot": BASELINE_V060,
+        "equivalent.snapshot": BASELINE_V060.replace(b"snapshot\t1\n", b"snapshot\t2\n"),
+        "changed.snapshot": BASELINE_V070,
+        "renamed.snapshot": BASELINE_V060.replace(b"\ttitle\ttext\t", b"\tsummary\ttext\t"),
+        "invalid.snapshot": b"not a snapshot\n",
+        "migration.vala": b"Migration already reviewed\n",
+    }
+    for name, contents in files.items():
+        (directory / name).write_bytes(contents)
+
+    def run(current, *options):
+        return subprocess.run([*cli, "makemigrations", "previous.snapshot", current, *options],
+                              cwd=directory, capture_output=True, text=True)
+
+    for equivalent in ("previous.snapshot", "equivalent.snapshot"):
+        result = run(equivalent, "--check")
+        assert result.returncode == 0 and not result.stdout and not result.stderr, result
+
+    for current, options, message in (
+        ("changed.snapshot", (), "une migration est nécessaire"),
+        ("renamed.snapshot", ("--rename-column", "tasks.title:summary"), "une migration est nécessaire"),
+        ("renamed.snapshot", (), "colonne supprimée : tasks.title"),
+        ("invalid.snapshot", (), "format ou version d’instantané inconnu"),
+        ("missing.snapshot", (), "missing.snapshot"),
+    ):
+        result = run(current, "--check", *options)
+        assert result.returncode == 1 and message in result.stderr and not result.stdout, result
+
+    for options, message in (
+        (("--check", "--version", "5"), "--check est incompatible"),
+        (("--check", "--output", "migration.vala"), "--check est incompatible"),
+        (("--version", "5"), "--version et --output sont requis"),
+        (("--output", "migration.vala"), "--version et --output sont requis"),
+        ((), "--version et --output sont requis"),
+    ):
+        result = run("changed.snapshot", *options)
+        assert result.returncode == 2 and message in result.stderr and not result.stdout, result
+
+    assert {path.name: path.read_bytes() for path in directory.iterdir()} == files
+
+
 def check_proposals(work, cli, fixture):
     def snapshot(variant):
         state = work / f"{variant}.snapshot"
         state.write_bytes(subprocess.check_output([fixture, "snapshot", variant], cwd=work))
         return state
 
-    def propose(previous, current, output):
+    def propose(previous, current, output, *options, version=5):
         return subprocess.run(
-            [*cli, "makemigrations", previous, current, "--version", "5", "--output", output],
+            [*cli, "makemigrations", previous, current, "--version", str(version), "--output", output, *options],
             cwd=work, capture_output=True, text=True,
         )
 
@@ -45,7 +95,7 @@ def check_proposals(work, cli, fixture):
     previous.write_bytes(BASELINE_V060)
     assert previous.read_bytes() == snapshot("before").read_bytes()
     current = snapshot("after")
-    assert b"column\ttasks\tnotes\ttext\tnullable\t4\n" in current.read_bytes()
+    assert current.read_bytes() == BASELINE_V070
     assert current.read_bytes() == snapshot("reverse").read_bytes()
     output = work / "migration_5.vala"
     for unchanged in (previous, current):
@@ -55,7 +105,7 @@ def check_proposals(work, cli, fixture):
     for variant, name in {"removed": "title", "renamed": "title", "type": "title",
                           "length": "title", "nullability": "project_id", "unsupported": "estimate",
                           "required-text": "notes", "relation": "task_tags",
-                          "added-table": "other", "removed-table": "tags"}.items():
+                          "removed-table": "tags"}.items():
         result = propose(previous, snapshot(variant), output)
         assert result.returncode != 0 and name in result.stderr and not output.exists(), (variant, result)
 
@@ -107,24 +157,218 @@ def check_proposals(work, cli, fixture):
     multiple = (work / "multiple.vala").read_text(encoding="utf-8")
     assert multiple.count("new SchemaOperation.") == 3
     assert multiple.index('"cost"') < multiple.index('"estimate"') < multiple.index('"notes"')
+    indexed = check_index_proposals(work, fixture, propose, snapshot, previous)
+    migration, tables = check_table_proposals(work, propose, snapshot, previous, indexed)
+    return migration, check_column_renames(work, propose, tables)
+
+
+def check_index_proposals(work, fixture, propose, snapshot, previous):
+    baseline = work / "v0.7.0.snapshot"
+    baseline.write_bytes(BASELINE_V070)
+    indexed = snapshot("indexes")
+    expected = BASELINE_V070.replace(b"snapshot\t1\n", b"snapshot\t2\n") + (
+        b"index\ttasks\ttasks_notes_idx\tnotes\tproject_id\n"
+        b"index\ttasks\ttasks_title_idx\ttitle\n"
+    )
+    assert indexed.read_bytes() == snapshot("indexes-reverse").read_bytes() == expected
+
+    isolated = work / "index-only.vala"
+    result = propose(baseline, indexed, isolated)
+    assert result.returncode == 0, result
+    notes = 'new SchemaOperation.create_index ("tasks", "tasks_notes_idx", { "notes", "project_id" })'
+    title = 'new SchemaOperation.create_index ("tasks", "tasks_title_idx", { "title" })'
+    proposed = isolated.read_text(encoding="utf-8")
+    assert proposed.count("new SchemaOperation.") == 2 and proposed.index(notes) < proposed.index(title)
+    result = propose(indexed, indexed, isolated)
+    assert result.returncode == 0 and isolated.read_text(encoding="utf-8") == proposed, result
+    result = propose(baseline, indexed, isolated)
+    assert result.returncode != 0 and isolated.read_text(encoding="utf-8") == proposed, result
+
+    rejected = work / "rejected.vala"
+    for variant, message in (("index-renamed", "index supprimé ou renommé"),
+                             ("index-changed", "index modifié"),
+                             ("index-removed", "index supprimé ou renommé")):
+        result = propose(indexed, snapshot(variant), rejected)
+        assert result.returncode != 0 and f"{message} : tasks_notes_idx" in result.stderr, result
+        assert not rejected.exists()
+
+    for variant, name in (("index-collision", "task_tags"), ("index-unknown-column", "missing"),
+                          ("index-duplicate-name", "shared_idx")):
+        result = subprocess.run([fixture, "snapshot", variant], cwd=work, capture_output=True, text=True)
+        assert result.returncode != 0 and name in result.stderr and not result.stdout, result
+
+    invalid = work / "invalid-index.snapshot"
+    for contents in (expected.replace(b"notes\tproject_id\n", b"notes\tmissing\n"),
+                     expected.replace(b"notes\tproject_id\n", b"notes\tnotes\n"),
+                     expected.replace(b"index\ttasks", b"unique_index\ttasks"),
+                     expected + b"index\ttasks\ttasks_notes_idx\ttitle\n"):
+        invalid.write_bytes(contents)
+        result = propose(baseline, invalid, rejected)
+        assert result.returncode != 0 and not rejected.exists(), result
+
+    combined = work / "combined.vala"
+    result = propose(previous, indexed, combined)
+    assert result.returncode == 0, result
+    source = combined.read_text(encoding="utf-8")
+    assert source.count("new SchemaOperation.") == 4
+    assert source.index("add_nullable_integer_column") < source.index("add_nullable_text_column")
+    assert source.index("add_nullable_text_column") < source.index(notes) < source.index(title)
+    copy = work / "combined-copy.vala"
+    result = propose(previous, snapshot("indexes-reverse"), copy)
+    assert result.returncode == 0 and copy.read_bytes() == combined.read_bytes(), result
+    return indexed
+
+
+def check_table_proposals(work, propose, snapshot, previous, indexed):
+    current = snapshot("tables")
+    output = work / "create-tables.vala"
+    result = propose(previous, current, output)
+    assert result.returncode == 0, result
+    source = output.read_text(encoding="utf-8")
+    assert source.count("new SchemaOperation.") == 15
+    table_order = [source.index(f'create_table ("{table}"') for table in ("other", "releases", "artifacts")]
+    assert table_order == sorted(table_order)
+    first_index = source.index('create_index ("artifacts"')
+    assert table_order[-1] < first_index and source.index("add_nullable_text_column") < first_index
+    junction = 'create_many_to_many_table ("task_artifacts", "tasks", "artifacts")'
+    assert table_order[-1] < source.index(junction) < first_index
+    assert 'create_index ("task_artifacts", "task_artifacts_target_idx", { "target_id" })' in source
+    assert '"release_artifacts_for_distribution__dfbe07846adc42bc_target_idx"' in source
+    release = 'add_nullable_foreign_key_column ("tasks", "release_id", "releases")'
+    project = 'add_nullable_foreign_key_column ("tasks", "review_project_id", "projects")'
+    assert table_order[-1] < source.index(release) < source.index(project) < first_index
+
+    without_other_additions = work / "tables-and-foreign-keys.vala"
+    result = propose(indexed, current, without_other_additions)
+    assert result.returncode == 0, result
+    assert without_other_additions.read_text(encoding="utf-8").count("new SchemaOperation.") == 11
+    result = propose(previous, current, output)
+    assert result.returncode != 0 and output.read_text(encoding="utf-8") == source, result
+
+    contents = current.read_bytes()
+    modified = work / "modified-tables.snapshot"
+    rejected = work / "rejected-tables.vala"
+    for candidate, fragments in (
+        (contents + b"column\treleases\tartifact_id\tforeign_key\trequired\tartifacts\n",
+         ("dépendance cyclique", "artifacts", "releases")),
+        (contents + b"column\tother\tparent_id\tforeign_key\tnullable\tother\n",
+         ("dépendance cyclique", "other")),
+        (contents.replace(b"\ttags", b"\tlabels"), ("tables supprimées ou renommées", "tags")),
+        (contents.replace(b"relation\ttask_tags\t", b"relation\ttask_labels\t"),
+         ("relations modifiées", "task_tags")),
+        (contents.replace(b"relation\ttask_tags\ttasks\ttags\n", b""), ("relations modifiées", "task_tags")),
+        (contents + b"relation\tartifact_tags\tartifacts\tmissing\n", ("relation incohérente", "artifact_tags")),
+        (contents + b"index\ttasks\ttask_artifacts_target_idx\tid\n",
+         ("nom d’index de liaison déjà utilisé", "task_artifacts_target_idx")),
+        (contents + b"index\ttasks\ttask_tags_target_idx\tid\n",
+         ("nom d’index de liaison déjà utilisé", "task_tags_target_idx")),
+        (contents.replace(b"review_project_id\tforeign_key\tnullable\tprojects\n",
+                          b"review_project_id\tforeign_key\trequired\tprojects\n"),
+         ("ajout non pris en charge", "tasks.review_project_id")),
+        (contents.replace(b"review_project_id\tforeign_key\tnullable\tprojects\n",
+                          b"review_project_id\tforeign_key\tnullable\tmissing\n"),
+         ("cible absente", "tasks.review_project_id")),
+    ):
+        modified.write_bytes(candidate)
+        result = propose(previous, modified, rejected)
+        assert result.returncode != 0 and not rejected.exists(), result
+        assert all(fragment in result.stderr for fragment in fragments), result
+    modified.write_bytes(contents.replace(b"review_project_id\tforeign_key\tnullable\tprojects\n",
+                                          b"review_project_id\tforeign_key\tnullable\ttags\n"))
+    result = propose(current, modified, rejected)
+    assert result.returncode != 0 and not rejected.exists(), result
+    assert "cible de clé étrangère modifiée : tasks.review_project_id" in result.stderr, result
+    result = propose(current, current, rejected)
+    assert result.returncode == 0 and not rejected.exists(), result
+
+    relation_only = work / "relation-only.snapshot"
+    relation_only.write_bytes(BASELINE_V060 + b"relation\tproject_tags\tprojects\ttags\n")
+    relation_migration = work / "relation-only.vala"
+    result = propose(previous, relation_only, relation_migration)
+    assert result.returncode == 0, result
+    relation_source = relation_migration.read_text(encoding="utf-8")
+    assert relation_source.count("new SchemaOperation.") == 2
+    assert 'create_many_to_many_table ("project_tags", "projects", "tags")' in relation_source
+    assert 'create_index ("project_tags", "project_tags_target_idx", { "target_id" })' in relation_source
+    return output, current
+
+
+def check_column_renames(work, propose, tables):
+    renamed = work / "renamed-columns.snapshot"
+    contents = tables.read_bytes().replace(b"\tnotes\t", b"\tdetails\t").replace(b"\testimate\t", b"\tduration\t")
+    renamed.write_bytes(contents)
+    rejected = work / "rejected-rename.vala"
+    result = propose(tables, renamed, rejected, version=6)
+    assert result.returncode != 0 and "colonne supprimée" in result.stderr and not rejected.exists(), result
+
+    text = ("--rename-column", "tasks.notes:details")
+    integer = ("--rename-column", "tasks.estimate:duration")
+    output = work / "migration_6.vala"
+    result = propose(tables, renamed, output, *text, *integer, version=6)
+    assert result.returncode == 0, result
+    source = output.read_text(encoding="utf-8")
+    assert source.count("new SchemaOperation.") == 2
+    estimate = 'new SchemaOperation.rename_column ("tasks", "estimate", "duration")'
+    notes = 'new SchemaOperation.rename_column ("tasks", "notes", "details")'
+    assert source.index(estimate) < source.index(notes)
+    copy = work / "rename-copy.vala"
+    result = propose(tables, renamed, copy, *integer, *text, version=6)
+    assert result.returncode == 0 and copy.read_bytes() == output.read_bytes(), result
+    result = propose(tables, renamed, output, *text, *integer, version=6)
+    assert result.returncode != 0 and output.read_text(encoding="utf-8") == source, result
+
+    for options, message in (
+        (("--rename-column", "tasks:details"), "renommage attendu"),
+        (("--rename-column", "tasks.notes:notes"), "noms de colonnes"),
+        (("--rename-column", "tasks.id:details"), "différents de id"),
+        (("--rename-column", "tasks.summary:details"), "la source"),
+        (("--rename-column", "tasks.project_id:details"), "la source"),
+        (("--rename-column", "tasks.notes:project_id"), "la destination"),
+        (("--rename-column", "tasks.notes:missing"), "la destination"),
+        (("--rename-column", "tasks.notes:estimate", *integer), "la destination"),
+        ((*text, *text), "déclaration en double ou ambiguë"),
+        ((*integer, "--rename-column", "tasks.notes:duration"), "déclaration en double ou ambiguë"),
+    ):
+        result = propose(tables, renamed, rejected, *options, version=6)
+        assert result.returncode != 0 and message in result.stderr and not rejected.exists(), result
+
+    modified = work / "modified-rename.snapshot"
+    for candidate, message in (
+        (contents.replace(b"details\ttext\tnullable\t4\n", b"details\ttext\tnullable\t5\n"),
+         "la définition de la colonne a changé"),
+        (contents.replace(b"details\tproject_id\n", b"project_id\tdetails\n"), "index modifié : tasks_notes_idx"),
+    ):
+        modified.write_bytes(candidate)
+        result = propose(tables, modified, rejected, *text, *integer, version=6)
+        assert result.returncode != 0 and message in result.stderr and not rejected.exists(), result
+
+    modified.write_bytes(contents + b"index\ttasks\ttasks_duration_idx\tduration\n")
+    mixed = work / "mixed-rename.vala"
+    result = propose(tables, modified, mixed, *text, *integer, version=6)
+    assert result.returncode == 0, result
+    mixed_source = mixed.read_text(encoding="utf-8")
+    assert mixed_source.index(estimate) < mixed_source.index('create_index ("tasks", "tasks_duration_idx"')
     return output
 
 
 def main(compiler, cli, fixture):
     with tempfile.TemporaryDirectory(prefix="valareborn-proposals-") as directory:
         work = Path(directory)
+        check_read_only_mode(work, cli)
         snapshot_fixture = work / "snapshot-fixture"
         build_fixture(compiler, fixture, snapshot_fixture)
         postgres = "VR_TEST_POSTGRES" in os.environ
         schema = "proposals_" + uuid4().hex
         fresh_schema = "proposals_" + uuid4().hex
         try:
-            migration = check_proposals(work, cli, snapshot_fixture)
+            migration, rename = check_proposals(work, cli, snapshot_fixture)
             upgraded_fixture = work / "upgraded-fixture"
-            build_fixture(compiler, fixture, upgraded_fixture, "-D", "GENERATED", migration)
+            build_fixture(compiler, fixture, upgraded_fixture, "-D", "GENERATED", migration, rename)
             subprocess.run([snapshot_fixture, "seed", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "apply", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "again", schema], cwd=work, check=True)
+            subprocess.run([upgraded_fixture, "rename", schema], cwd=work, check=True)
+            subprocess.run([upgraded_fixture, "rename", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "fresh", fresh_schema], cwd=work, check=True)
         finally:
             if postgres:
