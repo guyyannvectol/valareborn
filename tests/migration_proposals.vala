@@ -3,6 +3,7 @@ using ValaReborn;
 private const int NOTES_MAX = 4;
 private const string NOTES_AT_LIMIT = "é🙂漢ß";
 private const string NOTES_TOO_LONG = "é🙂漢ßx";
+private const string LONG_JUNCTION = "release_artifacts_for_distribution_and_reference_testing";
 
 private Model make_tasks (Model projects, string variant, Model? releases = null) throws DatabaseError {
     Field[] fields = {};
@@ -74,6 +75,7 @@ private void snapshot (Model projects, Model tags, string variant) throws Databa
         project_model.add_index ("shared_idx", { "id" });
     }
     var links = new ManyToMany ("task_tags", tasks, variant == "relation" ? project_model : tags);
+    ManyToMany[] relations = { links };
     Model[] models = { project_model, tags, tasks };
     if (releases != null) {
         tasks.add_index ("tasks_review_release_idx", { "review_project_id", "release_id" });
@@ -84,6 +86,8 @@ private void snapshot (Model projects, Model tags, string variant) throws Databa
             new TextField.optional ("label", "Libellé", 4)
         });
         artifacts.add_index ("artifacts_release_project_idx", { "release_id", "project_id" });
+        relations += new ManyToMany ("task_artifacts", tasks, artifacts);
+        relations += new ManyToMany (LONG_JUNCTION, releases, artifacts);
         models += artifacts;
         models += releases;
         models += new Model ("other", "Autre", { new TextField ("name", "Nom") });
@@ -91,28 +95,29 @@ private void snapshot (Model projects, Model tags, string variant) throws Databa
         models = { project_model, tasks };
     else if (variant == "reverse" || variant == "indexes-reverse")
         models = { tasks, tags, project_model };
-    print ("%s", ModelSnapshot.capture (models, variant == "removed-table"
-        ? new ManyToMany[0] : new ManyToMany[] { links }));
+    print ("%s", ModelSnapshot.capture (models, variant == "removed-table" ? new ManyToMany[0] : relations));
 }
 
 #if GENERATED
-private void check_index (Database db, bool sqlite, string table, string name, string first, string second)
+private void check_index (Database db, bool sqlite, string table, string name, string[] expected_columns)
                           throws DatabaseError {
     if (sqlite) {
         var index = db.query ("SELECT [unique] FROM pragma_index_list($1) WHERE name = $2", { table, name });
         assert (index.length == 1 && index[0].get_integer (0) == 0);
         var columns = db.query ("SELECT name FROM pragma_index_info($1) ORDER BY seqno", { name });
-        assert (columns.length == 2 && columns[0].get (0) == first && columns[1].get (0) == second);
+        assert (columns.length == expected_columns.length);
+        for (int i = 0; i < columns.length; i++)
+            assert (columns[i].get (0) == expected_columns[i]);
     } else {
         var index = db.query ("SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema()"
             + " AND tablename = $1 AND indexname = $2", { table, name });
         assert (index.length == 1 && index[0].get (0).has_prefix ("CREATE INDEX ")
-            && index[0].get (0).has_suffix (" USING btree (%s, %s)".printf (first, second)));
+            && index[0].get (0).has_suffix (" USING btree (" + string.joinv (", ", expected_columns) + ")"));
     }
 }
 
 private void check_new_tables (Database db, bool sqlite, bool repeat) throws DatabaseError {
-    check_index (db, sqlite, "artifacts", "artifacts_release_project_idx", "release_id", "project_id");
+    check_index (db, sqlite, "artifacts", "artifacts_release_project_idx", { "release_id", "project_id" });
     if (!repeat) {
         assert (db.query ("INSERT INTO releases (name, build) VALUES ('Première', 42) RETURNING id")[0]
             .get_integer (0) == 1);
@@ -144,7 +149,7 @@ private void check_new_tables (Database db, bool sqlite, bool repeat) throws Dat
 
 private void check_nullable_foreign_keys (Database db, Model projects, bool sqlite, bool repeat)
                                           throws DatabaseError {
-    check_index (db, sqlite, "tasks", "tasks_review_release_idx", "review_project_id", "release_id");
+    check_index (db, sqlite, "tasks", "tasks_review_release_idx", { "review_project_id", "release_id" });
     const string QUERY = "SELECT title, review_project_id, release_id FROM tasks ORDER BY id";
     if (!repeat) {
         var old_rows = db.query (QUERY);
@@ -170,6 +175,34 @@ private void check_nullable_foreign_keys (Database db, Model projects, bool sqli
     assert (rows.length == 2 && rows[0].get (0) == "Maquette" && rows[0].get_integer (1) == 2
         && rows[0].get_integer (2) == 1 && rows[1].get (0) == "Prototype"
         && rows[1].get (1) == null && rows[1].get (2) == null);
+}
+
+private void check_new_relations (Database db, bool sqlite, bool repeat) throws DatabaseError {
+    check_index (db, sqlite, "task_artifacts", "task_artifacts_target_idx", { "target_id" });
+    check_index (db, sqlite, LONG_JUNCTION, "release_artifacts_for_distribution__dfbe07846adc42bc_target_idx",
+        { "target_id" });
+    const string QUERY = "SELECT source_id, target_id FROM task_artifacts";
+    if (!repeat) {
+        assert (db.query (QUERY).length == 0);
+        db.query ("INSERT INTO task_artifacts VALUES (1, 1)");
+        foreach (string values in new string[] { "(1, 1)", "(999, 1)", "(1, 999)" }) {
+            try {
+                db.query ("INSERT INTO task_artifacts VALUES " + values);
+                assert_not_reached ();
+            } catch (DatabaseError.CONSTRAINT expected) {}
+        }
+        string task = db.query ("INSERT INTO tasks (title, project_id) VALUES ('Temporaire', 1) RETURNING id")[0]
+            .get (0);
+        string artifact = db.query ("INSERT INTO artifacts (ready, release_id) VALUES (0, 1) RETURNING id")[0]
+            .get (0);
+        db.query ("INSERT INTO task_artifacts VALUES ($1, 2), (2, $2)", { task, artifact });
+        db.query ("DELETE FROM tasks WHERE id = $1", { task });
+        db.query ("DELETE FROM artifacts WHERE id = $1", { artifact });
+        assert (db.query ("SELECT id FROM tasks WHERE id = 2").length == 1);
+        assert (db.query ("SELECT id FROM artifacts WHERE id = 2").length == 1);
+    }
+    var rows = db.query (QUERY);
+    assert (rows.length == 1 && rows[0].get_integer (0) == 1 && rows[0].get_integer (1) == 1);
 }
 
 private void check_upgrade (Database db, Model tasks, ManyToMany links, bool repeat) throws DatabaseError {
@@ -285,10 +318,11 @@ private void exercise (Model projects, Model tags, string command, string schema
         history += migration_5 ();
         db.migrate (history);
         bool repeat = command == "again";
-        check_index (db, dsn == null, "tasks", "tasks_notes_idx", "notes", "project_id");
+        check_index (db, dsn == null, "tasks", "tasks_notes_idx", { "notes", "project_id" });
         check_upgrade (db, tasks, links, repeat);
         check_new_tables (db, dsn == null, repeat);
         check_nullable_foreign_keys (db, projects, dsn == null, repeat);
+        check_new_relations (db, dsn == null, repeat);
         if (command == "apply") {
             check_optional_text (db, tasks, dsn == null);
             if (dsn == null) {

@@ -179,11 +179,15 @@ def check_table_proposals(work, propose, snapshot, previous, indexed):
     result = propose(previous, current, output)
     assert result.returncode == 0, result
     source = output.read_text(encoding="utf-8")
-    assert source.count("new SchemaOperation.") == 11
+    assert source.count("new SchemaOperation.") == 15
     table_order = [source.index(f'create_table ("{table}"') for table in ("other", "releases", "artifacts")]
     assert table_order == sorted(table_order)
     first_index = source.index('create_index ("artifacts"')
     assert table_order[-1] < first_index and source.index("add_nullable_text_column") < first_index
+    junction = 'create_many_to_many_table ("task_artifacts", "tasks", "artifacts")'
+    assert table_order[-1] < source.index(junction) < first_index
+    assert 'create_index ("task_artifacts", "task_artifacts_target_idx", { "target_id" })' in source
+    assert '"release_artifacts_for_distribution__dfbe07846adc42bc_target_idx"' in source
     release = 'add_nullable_foreign_key_column ("tasks", "release_id", "releases")'
     project = 'add_nullable_foreign_key_column ("tasks", "review_project_id", "projects")'
     assert table_order[-1] < source.index(release) < source.index(project) < first_index
@@ -191,7 +195,7 @@ def check_table_proposals(work, propose, snapshot, previous, indexed):
     without_other_additions = work / "tables-and-foreign-keys.vala"
     result = propose(indexed, current, without_other_additions)
     assert result.returncode == 0, result
-    assert without_other_additions.read_text(encoding="utf-8").count("new SchemaOperation.") == 7
+    assert without_other_additions.read_text(encoding="utf-8").count("new SchemaOperation.") == 11
     result = propose(previous, current, output)
     assert result.returncode != 0 and output.read_text(encoding="utf-8") == source, result
 
@@ -204,8 +208,14 @@ def check_table_proposals(work, propose, snapshot, previous, indexed):
         (contents + b"column\tother\tparent_id\tforeign_key\tnullable\tother\n",
          ("dépendance cyclique", "other")),
         (contents.replace(b"\ttags", b"\tlabels"), ("tables supprimées ou renommées", "tags")),
-        (contents + b"relation\tartifact_tags\tartifacts\ttags\n", ("relations modifiées", "artifact_tags")),
+        (contents.replace(b"relation\ttask_tags\t", b"relation\ttask_labels\t"),
+         ("relations modifiées", "task_tags")),
         (contents.replace(b"relation\ttask_tags\ttasks\ttags\n", b""), ("relations modifiées", "task_tags")),
+        (contents + b"relation\tartifact_tags\tartifacts\tmissing\n", ("relation incohérente", "artifact_tags")),
+        (contents + b"index\ttasks\ttask_artifacts_target_idx\tid\n",
+         ("nom d’index de liaison déjà utilisé", "task_artifacts_target_idx")),
+        (contents + b"index\ttasks\ttask_tags_target_idx\tid\n",
+         ("nom d’index de liaison déjà utilisé", "task_tags_target_idx")),
         (contents.replace(b"review_project_id\tforeign_key\tnullable\tprojects\n",
                           b"review_project_id\tforeign_key\trequired\tprojects\n"),
          ("ajout non pris en charge", "tasks.review_project_id")),
@@ -222,6 +232,18 @@ def check_table_proposals(work, propose, snapshot, previous, indexed):
     result = propose(current, modified, rejected)
     assert result.returncode != 0 and not rejected.exists(), result
     assert "cible de clé étrangère modifiée : tasks.review_project_id" in result.stderr, result
+    result = propose(current, current, rejected)
+    assert result.returncode == 0 and not rejected.exists(), result
+
+    relation_only = work / "relation-only.snapshot"
+    relation_only.write_bytes(BASELINE_V060 + b"relation\tproject_tags\tprojects\ttags\n")
+    relation_migration = work / "relation-only.vala"
+    result = propose(previous, relation_only, relation_migration)
+    assert result.returncode == 0, result
+    relation_source = relation_migration.read_text(encoding="utf-8")
+    assert relation_source.count("new SchemaOperation.") == 2
+    assert 'create_many_to_many_table ("project_tags", "projects", "tags")' in relation_source
+    assert 'create_index ("project_tags", "project_tags_target_idx", { "target_id" })' in relation_source
     return output
 
 
