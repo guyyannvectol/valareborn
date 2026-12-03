@@ -284,7 +284,7 @@ def validate_snapshot_column(kind, nullability, parameters):
     if nullability not in ("required", "nullable"):
         raise ValueError(f"nullabilité inconnue : {nullability!r}")
     if kind == "text":
-        valid = nullability == "required" and len(parameters) == 1 and is_positive_int(parameters[0])
+        valid = len(parameters) == 1 and is_positive_int(parameters[0])
     elif kind == "foreign_key":
         valid = len(parameters) == 1 and IDENTIFIER.fullmatch(parameters[0])
     elif kind == "boolean":
@@ -329,9 +329,10 @@ def migration_additions(previous, current):
                 raise RuntimeError(f"{constraint} modifiée : {table}.{column} ({old_parameters[0]} → {parameters[0]})"
                                    " ; migration manuelle requise")
         for column in sorted(columns.keys() - old_columns.keys()):
-            if columns[column] != ("integer", "nullable"):
+            kind, nullability, *parameters = columns[column]
+            if nullability != "nullable" or kind not in ("integer", "text"):
                 raise RuntimeError(f"ajout non pris en charge : {table}.{column} ; migration manuelle requise")
-            additions.append((table, column))
+            additions.append((table, column, kind, parameters))
     return additions
 
 
@@ -342,14 +343,15 @@ def make_migration(previous, current, version, output):
     if output.resolve() in (previous.resolve(), current.resolve()):
         raise RuntimeError(f"la sortie {output} désigne un instantané d’entrée")
 
-    operations = ",\n".join(
-        f'        new SchemaOperation.add_nullable_integer_column ("{table}", "{column}")'
-        for table, column in additions
-    )
+    operations = []
+    for table, column, kind, parameters in additions:
+        arguments = ", ".join([f'"{table}"', f'"{column}"', *parameters])
+        operations.append(f"        new SchemaOperation.add_nullable_{kind}_column ({arguments})")
+    operations_source = ",\n".join(operations)
     migration = ("using ValaReborn;\n\n"
                  f"Migration migration_{version} () throws DatabaseError {{\n"
                  f"    return new Migration.schema ({version}, {{\n"
-                 f"{operations}\n"
+                 f"{operations_source}\n"
                  "    });\n"
                  "}\n")
     # Publish a complete file atomically, and let the filesystem reserve the name.

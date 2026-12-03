@@ -73,6 +73,17 @@ namespace ValaReborn {
             sqlite += IntegerField.sqlite_integer_check (Model.quote (column), true);
         }
 
+        public SchemaOperation.add_nullable_text_column (string table, string column, int max_length)
+                                                         throws DatabaseError {
+            string prefix = "ALTER TABLE " + quote_table (table) + " ADD COLUMN ";
+            quote_identifier (column);
+            var field = new TextField.optional (column, column, max_length);
+            if (!field.has_valid_max_length ())
+                throw new DatabaseError.MIGRATION ("Longueur maximale invalide : " + column);
+            sqlite = prefix + field.column_definition (true);
+            postgres = prefix + field.column_definition (false);
+        }
+
         public SchemaOperation.rename_column (string table, string old_column, string new_column)
                                               throws DatabaseError {
             sqlite = "ALTER TABLE %s RENAME COLUMN %s TO %s".printf (
@@ -365,10 +376,23 @@ namespace ValaReborn {
             this.max_length = max_length;
         }
 
+        public TextField.optional (string name, string label, int max_length = 200) {
+            base (name, label, true);
+            this.max_length = max_length;
+        }
+
+        internal bool has_valid_max_length () { return max_length > 0; }
+
         protected override string sql_type () { return "TEXT"; }
 
         protected override string constraints (bool sqlite) {
-            return " CHECK (length(%s) BETWEEN 1 AND %d)".printf (quoted_name (), max_length);
+            string column = quoted_name ();
+            string length_check = "length(%s) BETWEEN 1 AND %d".printf (column, max_length);
+            // SQLite length() stops at the first NUL; PostgreSQL cannot store NUL in text.
+            if (sqlite && nullable)
+                return " CHECK (%s IS NULL OR (typeof(%s) = 'text' AND instr(%s, char(0)) = 0 AND %s))"
+                    .printf (column, column, column, length_check);
+            return " CHECK (" + length_check + ")";
         }
 
         protected override string? normalize_value (string value) {
@@ -595,7 +619,7 @@ namespace ValaReborn {
             foreach (var field in fields) {
                 var text = field as TextField;
                 if (!is_identifier (field.name) || field.name == "id" || field_by_name.contains (field.name)
-                    || (text != null && text.max_length <= 0))
+                    || (text != null && !text.has_valid_max_length ()))
                     throw new DatabaseError.INVALID_MODEL ("Champ invalide : " + field.name);
                 field_by_name.insert (field.name, field);
                 if (list.len != 0)
