@@ -351,6 +351,34 @@ def check_column_renames(work, propose, tables):
     return output
 
 
+def check_required_columns(work, cli):
+    previous = work / "required-before.snapshot"
+    current = work / "required-after.snapshot"
+    output = work / "migration_7.vala"
+    previous.write_bytes(BASELINE_V060)
+    current.write_bytes(BASELINE_V060
+                        + b"column\ttasks\tarchived\tboolean\trequired\n"
+                        + b"column\ttasks\tbalance\tinteger\trequired\n"
+                        + b"column\ttasks\tstatus\ttext\trequired\t12\n")
+    command = [*cli, "makemigrations", previous, current]
+    check = subprocess.run([*command, "--check"], capture_output=True, text=True)
+    assert check.returncode == 1 and "une migration est nécessaire" in check.stderr
+    command += ["--version", "7", "--output", output]
+    for options, message in (
+        ([], "sans --default"),
+        (["--default", "tasks.archived=1"], "valeur par défaut invalide"),
+        (["--default", "tasks.archived=false", "--default", "tasks.archived=true"], "plusieurs valeurs"),
+        (["--default", "tasks.archived=false", "--default", "tasks.balance=9223372036854775808"],
+         "valeur par défaut invalide"),
+    ):
+        result = subprocess.run([*command, *options], capture_output=True, text=True)
+        assert result.returncode == 1 and message in result.stderr and not output.exists(), result
+    subprocess.run([*command, "--default", "tasks.archived=false",
+                    "--default", "tasks.balance=-9223372036854775808",
+                    "--default", "tasks.status=L'été\\ok"], check=True)
+    return output
+
+
 def main(compiler, cli, fixture):
     with tempfile.TemporaryDirectory(prefix="valareborn-proposals-") as directory:
         work = Path(directory)
@@ -362,14 +390,16 @@ def main(compiler, cli, fixture):
         fresh_schema = "proposals_" + uuid4().hex
         try:
             migration, rename = check_proposals(work, cli, snapshot_fixture)
+            required = check_required_columns(work, cli)
             upgraded_fixture = work / "upgraded-fixture"
-            build_fixture(compiler, fixture, upgraded_fixture, "-D", "GENERATED", migration, rename)
+            build_fixture(compiler, fixture, upgraded_fixture, "-D", "GENERATED", migration, rename, required)
             subprocess.run([snapshot_fixture, "seed", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "apply", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "again", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "rename", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "rename", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "fresh", fresh_schema], cwd=work, check=True)
+            subprocess.run([upgraded_fixture, "required", schema], cwd=work, check=True)
         finally:
             if postgres:
                 for test_schema in (schema, fresh_schema):

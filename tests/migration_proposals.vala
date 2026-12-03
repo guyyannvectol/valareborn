@@ -335,10 +335,26 @@ private void exercise (Model projects, Model tags, string command, string schema
         }
         var links = new ManyToMany ("task_tags", tasks, tags);
         history += migration_5 ();
-        if (command == "rename") {
+        if (command == "rename" || command == "required") {
             history += migration_6 ();
             db.migrate (history);
             check_rename (db, dsn == null);
+            if (command == "required") {
+                history += migration_7 ();
+                db.migrate (history);
+                db.migrate (history);
+                db.query ("INSERT INTO tasks (title, project_id) VALUES ('Suivi', 1)");
+                var rows = db.query ("SELECT archived, balance, status FROM tasks ORDER BY id");
+                assert (rows.length == 3);
+                foreach (var row in rows) {
+                    assert (row.get_boolean (0) == false && row.get_integer (1) == int64.MIN
+                        && row.get (2) == "L'été\\ok");
+                }
+                try {
+                    db.query ("UPDATE tasks SET status = NULL WHERE id = 1");
+                    assert_not_reached ();
+                } catch (DatabaseError.CONSTRAINT expected) {}
+            }
             return;
         }
         db.migrate (history);

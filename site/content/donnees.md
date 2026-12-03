@@ -154,7 +154,7 @@ Les opérations sont exécutées dans l’ordre déclaré :
 
 Les noms de tables, colonnes et index commencent par une lettre ASCII minuscule, suivie de lettres minuscules, de chiffres ou de `_` (63 caractères au total au maximum). Les opérations les valident avant de générer le SQL. L’ajout accepte `SchemaColumnType.TEXT` et `SchemaColumnType.BIGINT` (entier signé sur 64 bits).
 
-Pour remplir des données existantes, ajouter une colonne obligatoire ou une contrainte, ou créer un index partiel ou d’expression, utilisez `new Migration (version, sqlite_sql, postgres_sql)`. Omettez la liste PostgreSQL si le SQL est commun aux deux moteurs. Les migrations SQL et déclaratives peuvent se suivre dans le même historique.
+Pour calculer une valeur différente pour chaque ligne existante, ajouter une contrainte à une colonne existante ou créer un index partiel ou d’expression, utilisez `new Migration (version, sqlite_sql, postgres_sql)`. Omettez la liste PostgreSQL si le SQL est commun aux deux moteurs. Les migrations SQL et déclaratives peuvent se suivre dans le même historique.
 
 ### Proposer une migration à partir des modèles
 
@@ -391,6 +391,26 @@ sont possibles.
 Écrivez les migrations d’index uniques, partiels ou d’expression à la main.
 La génération n’inspecte pas la base existante : vérifiez à la relecture que
 l’index proposé ne figure pas déjà dans une migration SQL de votre historique.
+
+#### Ajouter un champ obligatoire avec une valeur par défaut
+
+Sur une table déjà déclarée dans `models.snapshot`, ajoutez par exemple un
+champ `BooleanField` nommé `archived`, puis capturez `models.next.snapshot`.
+Pour initialiser à `false` les lignes existantes sur SQLite et PostgreSQL :
+
+```sh
+valareborn makemigrations models.snapshot models.next.snapshot \
+    --default tasks.archived=false --version 4 --output migration_4.vala
+```
+
+`--default TABLE.COLONNE=VALEUR` peut être répété. Il accepte `true` ou
+`false` pour un booléen, un entier signé sur 64 bits, ou un texte imprimable
+non vide respectant la longueur du champ. Pour un texte avec des espaces,
+entourez l’argument complet de guillemets. La valeur reste le `DEFAULT SQL`
+pour les futures insertions SQL qui omettent la colonne ; le modèle Vala
+continue d’exiger une valeur. Une clé étrangère obligatoire ou une reprise
+calculée ligne par ligne demande une migration manuelle. Le contrôle
+`--check` signale l’écart sans avoir besoin du paramètre `--default`.
 
 #### Ajouter deux modèles liés
 
