@@ -9,23 +9,18 @@ int main (string[] args) {
             new TextField.optional ("notes", "Notes", 120)
         });
         #if CANDIDATE
-            var releases = new Model ("releases", "Versions", { new TextField ("name", "Nom") });
-            var artifacts = new Model.with_fields ("artifacts", "Artefacts", {
-                new ForeignKey ("release_id", "Version", releases),
-                new ForeignKey ("project_id", "Projet", projects)
-            });
-            artifacts.add_index ("artifacts_project_idx", { "project_id" });
             var tasks = new Model.with_fields ("tasks", "Tâches", {
                 new TextField ("title", "Titre"),
                 new ForeignKey ("project_id", "Projet", projects),
-                new TextField.optional ("details", "Détails", 120),
-                new ForeignKey ("release_id", "Version", releases, true)
+                new TextField.optional ("notes", "Notes", 120),
+                new BooleanField ("archived", "Archivée"),
+                new IntegerField ("priority", "Priorité"),
+                new TextField ("status", "Statut", 20)
             });
-            var links = new ManyToMany ("task_artifacts", tasks, artifacts);
         #endif
         if (args[1] == "snapshot") {
             #if CANDIDATE
-                print ("%s", ModelSnapshot.capture ({ projects, tasks, releases, artifacts }, { links }));
+                print ("%s", ModelSnapshot.capture ({ projects, tasks }));
             #else
                 print ("%s", ModelSnapshot.capture ({ projects, old_tasks }));
             #endif
@@ -54,16 +49,17 @@ int main (string[] args) {
                 return 0;
             }
             if (args[1] == "verify") {
-                var existing = db.query ("SELECT t.title, t.details, t.release_id, p.name FROM tasks t"
+                var existing = db.query ("SELECT t.title, t.notes, p.name, t.archived, t.priority, t.status FROM tasks t"
                     + " JOIN projects p ON t.project_id = p.id");
                 assert (existing.length == 1 && existing[0].get (0) == "Maquette" && existing[0].get (1) == "Relue"
-                    && existing[0].get (2) == null && existing[0].get (3) == "Refonte");
+                    && existing[0].get (2) == "Refonte" && existing[0].get_boolean (3) == false
+                    && existing[0].get_integer (4) == 3 && existing[0].get (5) == "À relire");
                 var applied = db.query ("SELECT version FROM vr_migrations ORDER BY version");
                 assert (applied.length == 3 && applied[2].get_integer (0) == 3);
-                int64 release = releases.insert (db, { "Première" });
-                int64 artifact = artifacts.insert (db, { release.to_string (), "1" });
-                links.add (db, 1, artifact);
-                assert (links.list (db, 1).length == 1);
+                db.query ("INSERT INTO tasks (title, project_id) VALUES ('Suivi', 1)");
+                var defaults = db.query ("SELECT archived, priority, status FROM tasks WHERE title = 'Suivi'");
+                assert (defaults.length == 1 && defaults[0].get_boolean (0) == false
+                    && defaults[0].get_integer (1) == 3 && defaults[0].get (2) == "À relire");
                 return 0;
             }
         #endif

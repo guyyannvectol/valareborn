@@ -1,44 +1,35 @@
-# ValaReborn 0.8.0
+# ValaReborn 0.9.0
 
-`valareborn makemigrations` étend les propositions de migration sur SQLite
-et PostgreSQL :
+## Ajouter un champ obligatoire à une table peuplée
 
-- création des tables des nouveaux modèles, dans l’ordre des clés étrangères ;
-- ajout d’une clé étrangère nullable à une table existante ;
-- création des tables de liaison des nouvelles relations `ManyToMany` ;
-- création d’index ordinaires, sur les tables existantes et nouvelles ;
-- renommage de colonnes explicitement déclaré avec `--rename-column`, avec
-  conservation des données et des index existants.
+`valareborn makemigrations --default TABLE.COLONNE=VALEUR` propose l’ajout
+d’un champ texte, entier ou booléen obligatoire sur SQLite et PostgreSQL.
+La valeur renseigne les lignes existantes et reste le défaut SQL des
+insertions qui omettent la colonne. Comme pour les autres propositions,
+relisez la migration, inscrivez-la dans l’historique puis appliquez-la
+explicitement avec `Database.migrate`. L’installation du paquet ne
+modifie pas les bases de vos applications.
 
-La CLI compare deux instantanés sans se connecter à une base. Les instantanés
-des versions 0.6.0 et 0.7.0 restent lisibles. Le nouveau mode `--check` signale
-en CI un écart avec l’instantané versionné sans écrire de fichier. La commande
-refuse les suppressions de colonnes ou de tables, ainsi que les changements
-de définition non pris en charge.
+## Déclarer plusieurs champs en WebAssembly
 
-Relisez la proposition, ajoutez-la à la suite de l’historique, puis appliquez-la
-explicitement avec `Database.migrate`. Le [guide des données](https://github.com/guyyannvectol/valareborn/blob/main/site/content/donnees.md#proposer-une-migration-à-partir-des-modèles)
-décrit ce parcours sur une base peuplée. Installer le nouveau paquet ne déclenche
-aucune migration d’une application.
+Une page `.vr` sans `@state` peut déclarer plusieurs champs `int` et en
+afficher les valeurs avec `{{ champ.to_string () }}`. Les composants qui
+utilisent un seul entier conservent leur format d’état. Avec plusieurs
+champs, un renommage ou un changement d’ordre rend l’ancien état
+incompatible et le composant repart de son état initial.
 
-Aucune migration n’est ajoutée à la démo depuis 0.4.0. Si votre base n’a pas
-encore reçu la migration 7, suivez les
-[instructions de sauvegarde et de mise à niveau de la démo](https://valareborn.com/docs/donnees/#mettre-a-niveau-la-demo-vers-0-4-0)
-avant le premier démarrage ou la commande `migrate`.
+## ValaReborn Pages 0.1.9
 
-Le paquet Debian permet toujours de lancer un projet SSR avec
-`valareborn new` et `valareborn run`, sans clone du framework ni chaîne
-WebAssembly.
-
-Fichiers préparés pour cette version :
+`valaReborn.valaPackages` rend disponibles les paquets Vala supplémentaires
+dans les diagnostics et la complétion d’une page `.vr`.
+`valaReborn.diagnosticSources` inclut les sources `.vala` et `.vr` du
+projet dans les diagnostics. La page active est analysée avec son tampon ;
+les sources associées sont lues sur disque.
 
 | Fichier | Usage |
 | --- | --- |
-| `valareborn_0.8.0_amd64.deb` | Installation sur Debian 13 amd64 (version APT `0.8.0`, CLI `valareborn 0.8.0`) |
-| `valareborn-0.8.0.tar.gz` | Compilation depuis les sources |
+| `valareborn_0.9.0_amd64.deb` | Installation sur Debian 13 amd64 ; `valareborn new` et `valareborn run` démarrent un premier projet SSR sans clone ni chaîne WebAssembly |
+| `valareborn-0.9.0.tar.gz` | Compilation depuis les sources |
+| `valareborn-pages-0.1.9.vsix` | Extension `.vr` pour VSCodium et VS Code |
 
 Chaque fichier est accompagné de sa somme SHA-256 (`.sha256`).
-
-ValaReborn Pages reste en 0.1.8. Réutilisez le
-[VSIX publié avec ValaReborn 0.2.0](https://github.com/guyyannvectol/valareborn/releases/download/v0.2.0/valareborn-pages-0.1.8.vsix)
-pour VSCodium.
