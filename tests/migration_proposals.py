@@ -2,19 +2,16 @@
 
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
 from uuid import uuid4
 
 
-def build_fixture(valac, library, fixture, executable, *generated):
-    build_dir = library.parent
+def build_fixture(compiler, fixture, executable, *generated):
     subprocess.run(
-        [valac, f"--vapidir={build_dir}", "--pkg=valareborn", "--pkg=gio-2.0",
-         "--pkg=libsoup-3.0", "-X", f"-I{build_dir}", "-X", f"-L{build_dir}",
-         "-X", "-lvalareborn", "-X", "-lsqlite3", "-X", "-lpq", "-X", "-lcrypto",
-         "-o", executable, fixture, *generated],
+        [*compiler, "-o", executable, fixture, *generated],
         cwd=executable.parent, check=True,
     )
 
@@ -27,7 +24,7 @@ def check_proposals(work, cli, fixture):
 
     def propose(previous, current, output):
         return subprocess.run(
-            [sys.executable, cli, "makemigrations", previous, current, "--version", "5", "--output", output],
+            [*cli, "makemigrations", previous, current, "--version", "5", "--output", output],
             cwd=work, capture_output=True, text=True,
         )
 
@@ -63,6 +60,9 @@ def check_proposals(work, cli, fixture):
     copy.write_text("Migration déjà relue\n", encoding="utf-8")
     result = propose(previous, current, copy)
     assert result.returncode != 0 and copy.read_text(encoding="utf-8") == "Migration déjà relue\n", result
+    result = propose(previous, snapshot("unsupported"), copy)
+    assert result.returncode != 0 and "tasks.estimate" in result.stderr, result
+    assert copy.read_text(encoding="utf-8") == "Migration déjà relue\n"
     result = propose(previous, snapshot("multiple"), work / "multiple.vala")
     assert result.returncode == 0, result
     multiple = (work / "multiple.vala").read_text(encoding="utf-8")
@@ -70,18 +70,18 @@ def check_proposals(work, cli, fixture):
     return output
 
 
-def main(valac, library, cli, fixture):
+def main(compiler, cli, fixture):
     with tempfile.TemporaryDirectory(prefix="valareborn-proposals-") as directory:
         work = Path(directory)
         snapshot_fixture = work / "snapshot-fixture"
-        build_fixture(valac, library, fixture, snapshot_fixture)
+        build_fixture(compiler, fixture, snapshot_fixture)
         postgres = "VR_TEST_POSTGRES" in os.environ
         schema = "proposals_" + uuid4().hex
         try:
             subprocess.run([snapshot_fixture, "seed", schema], cwd=work, check=True)
             migration = check_proposals(work, cli, snapshot_fixture)
             upgraded_fixture = work / "upgraded-fixture"
-            build_fixture(valac, library, fixture, upgraded_fixture, "-D", "GENERATED", migration)
+            build_fixture(compiler, fixture, upgraded_fixture, "-D", "GENERATED", migration)
             subprocess.run([upgraded_fixture, "apply", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "again", schema], cwd=work, check=True)
         finally:
@@ -89,5 +89,21 @@ def main(valac, library, cli, fixture):
                 subprocess.run([snapshot_fixture, "cleanup", schema], cwd=work, check=True)
 
 
+def compiler_command(valac, vapidir, flags):
+    command = [valac, f"--vapidir={vapidir}", "--pkg=valareborn", "--pkg=gio-2.0", "--pkg=libsoup-3.0"]
+    for flag in flags:
+        command.extend(("-X", flag))
+    return command
+
+
 if __name__ == "__main__":
-    main(sys.argv[1], *(Path(path).resolve() for path in sys.argv[2:]))
+    if sys.argv[1:] == ["--installed"]:
+        vapidir = subprocess.check_output(["pkg-config", "--variable=vapidir", "valareborn"], text=True).strip()
+        flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "valareborn"], text=True)
+        main(compiler_command("valac", vapidir, shlex.split(flags)), ["valareborn"],
+             Path(__file__).with_suffix(".vala").resolve())
+    else:
+        library, cli, fixture = (Path(path).resolve() for path in sys.argv[2:])
+        build_dir = library.parent
+        flags = [f"-I{build_dir}", f"-L{build_dir}", "-lvalareborn", "-lsqlite3", "-lpq", "-lcrypto"]
+        main(compiler_command(sys.argv[1], build_dir, flags), [sys.executable, cli], fixture)
