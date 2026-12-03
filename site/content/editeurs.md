@@ -25,16 +25,17 @@ Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --v
 
 ### Pages ValaReborn (`.vr`)
 
-ValaReborn 0.8.0 utilise la même extension que les versions 0.2.0 à 0.7.0. Téléchargez
-[ValaReborn Pages 0.1.8 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.8.0/valareborn-pages-0.1.8.vsix).
-Pour une ancienne préversion, utilisez le VSIX indiqué dans les
-[fichiers de cette préversion](https://github.com/guyyannvectol/valareborn/releases).
+Avec ValaReborn 0.9.0, téléchargez
+[ValaReborn Pages 0.1.9 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.9.0/valareborn-pages-0.1.9.vsix)
+([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v0.9.0/valareborn-pages-0.1.9.vsix.sha256)).
+Pour une ancienne version, utilisez le VSIX fourni dans ses
+[fichiers de publication](https://github.com/guyyannvectol/valareborn/releases).
 Dans VSCodium, ouvrez la vue **Extensions** → **…** → **Installer à partir
 de VSIX…**, puis sélectionnez le fichier téléchargé. Vous pouvez aussi
 l’installer depuis un terminal :
 
 ```sh
-codium --install-extension /chemin/vers/valareborn-pages-0.1.8.vsix
+codium --install-extension /chemin/vers/valareborn-pages-0.1.9.vsix
 valareborn new mon-app
 codium mon-app
 ```
@@ -63,9 +64,9 @@ ValaReborn du paquet installé. Les suggestions restent disponibles pendant
 la saisie d’une interpolation ou d’un bloc `@code` incomplet.
 Les diagnostics Vala proviennent directement de `valac`, sur l’instantané
 du tampon en cours d’édition, même en l’absence du serveur de langage.
-Avec l’extension construite à partir de ces sources, vous pouvez ajouter dans
-`.vscode/settings.json` les paquets Vala et les sources du projet à inclure
-dans l’analyse, par exemple :
+Depuis la version 0.1.9, vous pouvez ajouter dans `.vscode/settings.json`
+les paquets Vala et les sources du projet à inclure dans l’analyse, par
+exemple :
 
 ```json
 {
@@ -87,7 +88,7 @@ Pour fabriquer le `.vsix` depuis les sources, avec Node.js 22+ et Python 3 :
 cd editors/vscodium
 npm ci
 mkdir -p ../../dist
-npm run package -- --out ../../dist/valareborn-pages-0.1.8.vsix
+npm run package -- --out ../../dist/valareborn-pages-0.1.9.vsix
 ```
 
 ### Fichiers Vala (`.vala`)
