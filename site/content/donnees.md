@@ -161,10 +161,10 @@ Pour remplir des données existantes, ajouter une colonne obligatoire ou une con
 `valareborn makemigrations` compare deux instantanés produits par
 `ModelSnapshot.capture`. Cette méthode lit les déclarations Vala et la CLI lit
 uniquement les deux fichiers : ni la capture ni la génération ne se connectent
-à une base. La proposition couvre les ajouts de colonnes entières ou texte
-nullables à des tables existantes. Les instantanés de ValaReborn 0.6.0 restent
-lisibles. Pour le texte, l’instantané enregistre le type, la nullabilité et la
-longueur maximale.
+à une base. Depuis ValaReborn 0.7.0, la proposition couvre l’ajout de colonnes
+texte nullables à des tables existantes, en plus des colonnes entières
+nullables. Les instantanés de ValaReborn 0.6.0 restent lisibles. Pour le texte,
+l’instantané enregistre le type, la nullabilité et la longueur maximale.
 
 Pour établir la référence d’un projet existant, partez de la révision des
 modèles qui correspond à son historique de migrations avant votre
@@ -244,9 +244,8 @@ int main (string[] args) {
 }
 ```
 
-Avec un paquet Debian qui inclut la prise en charge du texte nullable,
-définissez la commande de compilation comme suit dans le répertoire où vous
-avez enregistré l’exemple :
+Avec le paquet Debian 0.7.0 installé, définissez la commande de compilation
+comme suit dans le répertoire où vous avez enregistré l’exemple :
 
 ```sh
 compiler_taches() {
@@ -310,11 +309,12 @@ avec les attributs `text`, `nullable` et `120`. `migration_3.vala` doit définir
 new SchemaOperation.add_nullable_text_column ("tasks", "notes", 120)
 ```
 
-Il n’y a pas de valeur par défaut : les tâches déjà présentes ont `NULL`.
-Sur SQLite comme sur PostgreSQL, le schéma accepte `NULL` et limite les notes
-renseignées à 120 caractères Unicode, y compris lors d’une écriture SQL
-directe. Une proposition peut aussi ajouter un `IntegerField.optional` dans la
-même migration.
+La longueur maximale de 120 caractères passe du modèle à l’instantané, puis
+à l’opération proposée. Après application, SQLite et PostgreSQL acceptent
+`NULL` et imposent cette limite en caractères Unicode, y compris lors d’une
+écriture SQL directe. Sans valeur par défaut, les tâches déjà présentes ont
+`NULL` dans `notes`. Une proposition peut aussi ajouter un
+`IntegerField.optional` dans la même migration.
 
 Une fois la proposition approuvée, compilez-la avec l’application. La
 commande `migrate` de l’exemple ajoute `migration_3 ()` après les migrations
@@ -344,12 +344,17 @@ La référence versionnée servira à la prochaine comparaison. La commande ne
 modifie aucun instantané et n’écrase aucun fichier de migration. Deux états
 identiques ne produisent aucun fichier.
 
-Une table ajoutée ou supprimée, une colonne supprimée ou renommée, un
-changement de type, de nullabilité, de longueur maximale ou de relation, ou
-un autre ajout non pris en charge fait échouer toute la génération. Écrivez
-alors une nouvelle migration à la main. Les index et autres objets SQL qui ne
-sont pas décrits par les modèles relèvent eux aussi des migrations écrites à
-la main.
+Une fois `notes` dans l’instantané de référence, passer sa longueur maximale de
+120 à 240 sort du périmètre de `makemigrations` : la commande signale
+`longueur maximale modifiée : tasks.notes` et ne produit aucun fichier, même
+si la comparaison contient aussi un ajout pris en charge. Écrivez une nouvelle
+migration à la main pour modifier la contrainte.
+
+Les ajouts ou suppressions de tables, les suppressions ou renommages de
+colonnes, les changements de type, de nullabilité ou de relation et les autres
+ajouts non pris en charge font également échouer la génération. Les index et
+autres objets SQL absents des modèles relèvent eux aussi des migrations
+écrites à la main.
 
 ### Mettre à niveau la démo vers 0.4.0
 
