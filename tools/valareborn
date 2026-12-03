@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Create and run a ValaReborn server application."""
+"""Command-line tools for ValaReborn applications."""
 
 import argparse
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,8 @@ import tempfile
 
 VERSION = "@VR_VERSION@"
 TOOLS_DIR = "@VR_TOOLS_DIR@"
+SNAPSHOT_HEADER = "valareborn-model-snapshot\t1"
+IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}")
 
 
 STARTER = {
@@ -218,6 +221,147 @@ def run_project(no_reload):
     executable = str(build / "vr-app")
     os.execv(executable, [executable])
 
+
+def is_positive_int(value):
+    return re.fullmatch(r"[1-9][0-9]{0,9}", value) is not None and int(value) <= 2147483647
+
+
+def migration_version(value):
+    if not is_positive_int(value):
+        raise argparse.ArgumentTypeError("version attendue : entier entre 1 et 2147483647")
+    return int(value)
+
+
+def read_snapshot(path):
+    try:
+        lines = path.read_text(encoding="ascii").removesuffix("\n").split("\n")
+    except UnicodeError as error:
+        raise RuntimeError(f"{path} : l’instantané doit être en ASCII") from error
+    if lines[0] != SNAPSHOT_HEADER:
+        raise RuntimeError(f"{path} : format ou version d’instantané inconnu")
+
+    tables = {}
+    relations = {}
+    for line_number, line in enumerate(lines[1:], 2):
+        record, *values = line.split("\t")
+        try:
+            if record == "table" and len(values) == 1:
+                table, = values
+                if not IDENTIFIER.fullmatch(table) or table == "vr_migrations" or table in tables:
+                    raise ValueError(f"table invalide ou en double : {table!r}")
+                tables[table] = {}
+            elif record == "column" and len(values) in (4, 5):
+                table, column, kind, nullability, *parameters = values
+                if table not in tables:
+                    raise ValueError(f"table non déclarée : {table!r}")
+                if not IDENTIFIER.fullmatch(column) or column == "id" or column in tables[table]:
+                    raise ValueError(f"colonne invalide ou en double : {column!r}")
+                validate_snapshot_column(kind, nullability, parameters)
+                tables[table][column] = (kind, nullability, *parameters)
+            elif record == "relation" and len(values) == 3:
+                table, source, target = values
+                if not IDENTIFIER.fullmatch(table) or table == "vr_migrations" or table in relations:
+                    raise ValueError(f"table de liaison invalide ou en double : {table!r}")
+                relations[table] = (source, target)
+            else:
+                raise ValueError("entrée d’instantané inconnue ou mal formée")
+        except ValueError as error:
+            raise RuntimeError(f"{path}:{line_number} : {error}") from error
+
+    for table, columns in tables.items():
+        if not columns:
+            raise RuntimeError(f"{path} : table sans colonne déclarée : {table}")
+        for column, definition in columns.items():
+            if definition[0] == "foreign_key" and definition[2] not in tables:
+                raise RuntimeError(f"{path} : cible absente de la clé étrangère {table}.{column}")
+    for table, (source, target) in relations.items():
+        if table in tables or source not in tables or target not in tables:
+            raise RuntimeError(f"{path} : relation incohérente : {table}")
+    return tables, relations
+
+
+def validate_snapshot_column(kind, nullability, parameters):
+    if nullability not in ("required", "nullable"):
+        raise ValueError(f"nullabilité inconnue : {nullability!r}")
+    if kind == "text":
+        valid = nullability == "required" and len(parameters) == 1 and is_positive_int(parameters[0])
+    elif kind == "foreign_key":
+        valid = len(parameters) == 1 and IDENTIFIER.fullmatch(parameters[0])
+    elif kind == "boolean":
+        valid = nullability == "required" and not parameters
+    elif kind == "integer":
+        valid = not parameters
+    else:
+        raise ValueError(f"type de colonne inconnu : {kind!r}")
+    if not valid:
+        raise ValueError(f"définition de colonne incohérente : {kind}")
+
+
+def migration_additions(previous, current):
+    old_tables, old_relations = previous
+    tables, relations = current
+    changed_tables = old_tables.keys() ^ tables.keys()
+    if changed_tables:
+        raise RuntimeError(f"tables ajoutées ou supprimées : {', '.join(sorted(changed_tables))}"
+                           " ; migration manuelle requise")
+    changed_relations = [table for table in sorted(old_relations.keys() | relations.keys())
+                         if old_relations.get(table) != relations.get(table)]
+    if changed_relations:
+        raise RuntimeError(f"relations modifiées : {', '.join(changed_relations)} ; migration manuelle requise")
+
+    additions = []
+    for table in sorted(tables):
+        old_columns = old_tables[table]
+        columns = tables[table]
+        for column, definition in old_columns.items():
+            if column not in columns:
+                raise RuntimeError(f"colonne supprimée : {table}.{column} ; migration manuelle requise")
+            old_kind, old_nullability, *old_parameters = definition
+            kind, nullability, *parameters = columns[column]
+            if old_kind != kind:
+                raise RuntimeError(f"type modifié : {table}.{column} ({old_kind} → {kind})"
+                                   " ; migration manuelle requise")
+            if old_nullability != nullability:
+                raise RuntimeError(f"nullabilité modifiée : {table}.{column} ({old_nullability} → {nullability})"
+                                   " ; migration manuelle requise")
+            if old_parameters != parameters:
+                constraint = "longueur maximale" if kind == "text" else "cible de clé étrangère"
+                raise RuntimeError(f"{constraint} modifiée : {table}.{column} ({old_parameters[0]} → {parameters[0]})"
+                                   " ; migration manuelle requise")
+        for column in sorted(columns.keys() - old_columns.keys()):
+            if columns[column] != ("integer", "nullable"):
+                raise RuntimeError(f"ajout non pris en charge : {table}.{column} ; migration manuelle requise")
+            additions.append((table, column))
+    return additions
+
+
+def make_migration(previous, current, version, output):
+    additions = migration_additions(read_snapshot(previous), read_snapshot(current))
+    if not additions:
+        return
+    if output.resolve() in (previous.resolve(), current.resolve()):
+        raise RuntimeError(f"la sortie {output} désigne un instantané d’entrée")
+
+    operations = ",\n".join(
+        f'        new SchemaOperation.add_nullable_integer_column ("{table}", "{column}")'
+        for table, column in additions
+    )
+    migration = ("using ValaReborn;\n\n"
+                 f"Migration migration_{version} () throws DatabaseError {{\n"
+                 f"    return new Migration.schema ({version}, {{\n"
+                 f"{operations}\n"
+                 "    });\n"
+                 "}\n")
+    # Publish a complete file atomically, and let the filesystem reserve the name.
+    with tempfile.TemporaryDirectory(prefix=".valareborn-", dir=output.parent) as directory:
+        staged = Path(directory) / "migration.vala"
+        staged.write_text(migration, encoding="utf-8")
+        try:
+            os.link(staged, output)
+        except FileExistsError as error:
+            raise RuntimeError(f"la sortie {output} existe déjà") from error
+
+
 def main():
     parser = argparse.ArgumentParser(prog="valareborn")
     version = VERSION
@@ -229,10 +373,17 @@ def main():
     new.add_argument("dossier", type=Path)
     run = commands.add_parser("run", help="compiler et lancer l’application avec rechargement automatique")
     run.add_argument("--no-reload", action="store_true", help="compiler et lancer sans surveiller les fichiers")
+    migrations = commands.add_parser("makemigrations", help="proposer une migration à partir de deux instantanés")
+    migrations.add_argument("previous", metavar="PREVIOUS", type=Path)
+    migrations.add_argument("current", metavar="CURRENT", type=Path)
+    migrations.add_argument("--version", metavar="N", type=migration_version, required=True)
+    migrations.add_argument("--output", metavar="FILE", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "run":
             run_project(args.no_reload)
+        elif args.command == "makemigrations":
+            make_migration(args.previous, args.current, args.version, args.output)
         else:
             create_project(args.dossier.expanduser().absolute())
             print(f"Application créée dans {args.dossier}. Lancez valareborn run depuis ce dossier.")
