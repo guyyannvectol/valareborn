@@ -2,6 +2,7 @@
 """Command-line tools for ValaReborn applications."""
 
 import argparse
+from graphlib import CycleError, TopologicalSorter
 import os
 from pathlib import Path
 import re
@@ -312,12 +313,43 @@ def validate_snapshot_column(kind, nullability, parameters):
         raise ValueError(f"définition de colonne incohérente : {kind}")
 
 
+def order_new_tables(tables, new_tables):
+    graph = TopologicalSorter()
+    names = sorted(new_tables)
+    for table in names:
+        graph.add(table)
+    for table in names:
+        targets = {definition[2] for definition in tables[table].values() if definition[0] == "foreign_key"}
+        graph.add(table, *sorted(targets & new_tables))
+    try:
+        return list(graph.static_order())
+    except CycleError as error:
+        cycle = " → ".join(error.args[1])
+        raise RuntimeError(f"dépendance cyclique entre nouvelles tables : {cycle}"
+                           " ; migration manuelle requise") from error
+
+
+def create_table_operation(table, columns):
+    definitions = []
+    for column, (kind, nullability, *parameters) in sorted(columns.items()):
+        arguments = [f'"{column}"']
+        if kind == "text":
+            arguments.append(str(int(parameters[0])))
+        elif kind == "foreign_key":
+            arguments.append(f'"{parameters[0]}"')
+        if nullability == "nullable":
+            arguments.append("true")
+        definitions.append(f"            new SchemaColumn.{kind} ({', '.join(arguments)})")
+    return (f'        new SchemaOperation.create_table ("{table}", {{\n'
+            + ",\n".join(definitions) + "\n        })")
+
+
 def migration_operations(previous, current):
     old_tables, old_relations, old_indexes = previous
     tables, relations, indexes = current
-    changed_tables = old_tables.keys() ^ tables.keys()
-    if changed_tables:
-        raise RuntimeError(f"tables ajoutées ou supprimées : {', '.join(sorted(changed_tables))}"
+    removed_tables = old_tables.keys() - tables.keys()
+    if removed_tables:
+        raise RuntimeError(f"tables supprimées ou renommées : {', '.join(sorted(removed_tables))}"
                            " ; migration manuelle requise")
     changed_relations = [table for table in sorted(old_relations.keys() | relations.keys())
                          if old_relations.get(table) != relations.get(table)]
@@ -330,8 +362,13 @@ def migration_operations(previous, current):
         if old_indexes[name] != indexes[name]:
             raise RuntimeError(f"index modifié : {name} ; migration manuelle requise")
 
-    operations = []
-    for table in sorted(tables):
+    new_tables = tables.keys() - old_tables.keys()
+    for table in sorted(new_tables):
+        if table.startswith("sqlite_"):
+            raise RuntimeError(f"nom de table réservé par SQLite : {table}")
+    operations = [create_table_operation(table, tables[table])
+                  for table in order_new_tables(tables, new_tables)]
+    for table in sorted(old_tables):
         old_columns = old_tables[table]
         columns = tables[table]
         for column, definition in old_columns.items():
@@ -356,7 +393,7 @@ def migration_operations(previous, current):
             arguments = ", ".join([f'"{table}"', f'"{column}"', *parameters])
             operations.append(f"        new SchemaOperation.add_nullable_{kind}_column ({arguments})")
 
-    # Indexes may reference columns added by this same migration.
+    # Indexes may reference tables or columns added by this same migration.
     for name in sorted(indexes.keys() - old_indexes.keys()):
         table, columns = indexes[name]
         arguments = ", ".join(f'"{column}"' for column in columns)

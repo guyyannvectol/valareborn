@@ -36,7 +36,7 @@ private void snapshot (Model projects, Model tags, string variant) throws Databa
             new TextField.optional ("summary", "Résumé") })
         : projects;
     var tasks = make_tasks (project_model, variant);
-    if (variant == "indexes" || variant == "indexes-reverse") {
+    if (variant == "indexes" || variant == "indexes-reverse" || variant == "tables") {
         if (variant == "indexes-reverse") {
             tasks.add_index ("tasks_title_idx", { "title" });
             tasks.add_index ("tasks_notes_idx", { "notes", "project_id" });
@@ -63,9 +63,23 @@ private void snapshot (Model projects, Model tags, string variant) throws Databa
     }
     var links = new ManyToMany ("task_tags", tasks, variant == "relation" ? project_model : tags);
     Model[] models = { project_model, tags, tasks };
-    if (variant == "added-table")
+    if (variant == "tables") {
+        var releases = new Model.with_fields ("releases", "Versions", {
+            new TextField ("name", "Nom", 20),
+            new IntegerField ("build", "Build"),
+            new IntegerField.optional ("size", "Taille")
+        });
+        var artifacts = new Model.with_fields ("artifacts", "Artefacts", {
+            new BooleanField ("ready", "Prêt"),
+            new ForeignKey ("release_id", "Version", releases),
+            new ForeignKey ("project_id", "Projet", project_model, true),
+            new TextField.optional ("label", "Libellé", 4)
+        });
+        artifacts.add_index ("artifacts_release_project_idx", { "release_id", "project_id" });
+        models += artifacts;
+        models += releases;
         models += new Model ("other", "Autre", { new TextField ("name", "Nom") });
-    else if (variant == "removed-table")
+    } else if (variant == "removed-table")
         models = { project_model, tasks };
     else if (variant == "reverse" || variant == "indexes-reverse")
         models = { tasks, tags, project_model };
@@ -74,18 +88,50 @@ private void snapshot (Model projects, Model tags, string variant) throws Databa
 }
 
 #if GENERATED
-private void check_index (Database db, bool sqlite) throws DatabaseError {
+private void check_index (Database db, bool sqlite, string table, string name, string first, string second)
+                          throws DatabaseError {
     if (sqlite) {
-        var index = db.query ("SELECT [unique] FROM pragma_index_list('tasks') WHERE name = 'tasks_notes_idx'");
+        var index = db.query ("SELECT [unique] FROM pragma_index_list($1) WHERE name = $2", { table, name });
         assert (index.length == 1 && index[0].get_integer (0) == 0);
-        var columns = db.query ("SELECT name FROM pragma_index_info('tasks_notes_idx') ORDER BY seqno");
-        assert (columns.length == 2 && columns[0].get (0) == "notes" && columns[1].get (0) == "project_id");
+        var columns = db.query ("SELECT name FROM pragma_index_info($1) ORDER BY seqno", { name });
+        assert (columns.length == 2 && columns[0].get (0) == first && columns[1].get (0) == second);
     } else {
         var index = db.query ("SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema()"
-            + " AND tablename = 'tasks' AND indexname = 'tasks_notes_idx'");
+            + " AND tablename = $1 AND indexname = $2", { table, name });
         assert (index.length == 1 && index[0].get (0).has_prefix ("CREATE INDEX ")
-            && index[0].get (0).has_suffix (" USING btree (notes, project_id)"));
+            && index[0].get (0).has_suffix (" USING btree (%s, %s)".printf (first, second)));
     }
+}
+
+private void check_new_tables (Database db, bool sqlite, bool repeat) throws DatabaseError {
+    check_index (db, sqlite, "artifacts", "artifacts_release_project_idx", "release_id", "project_id");
+    if (!repeat) {
+        assert (db.query ("INSERT INTO releases (name, build) VALUES ('Première', 42) RETURNING id")[0]
+            .get_integer (0) == 1);
+        assert (db.query ("INSERT INTO artifacts (ready, release_id, project_id) VALUES (1, 1, 1) RETURNING id")[0]
+            .get_integer (0) == 1);
+        db.query ("INSERT INTO artifacts (ready, release_id) VALUES (0, 1)");
+        foreach (string sql in new string[] {
+            "UPDATE artifacts SET release_id = 999 WHERE id = 1",
+            "UPDATE artifacts SET project_id = 999 WHERE id = 1",
+            "UPDATE artifacts SET release_id = NULL WHERE id = 1",
+            "DELETE FROM releases WHERE id = 1",
+            "UPDATE artifacts SET ready = 2 WHERE id = 1",
+            "UPDATE artifacts SET label = 'longer' WHERE id = 1",
+            "UPDATE releases SET build = NULL WHERE id = 1"
+        }) {
+            try {
+                db.query (sql);
+                assert_not_reached ();
+            } catch (DatabaseError.CONSTRAINT expected) {}
+        }
+    }
+    var rows = db.query ("SELECT a.ready, a.label, r.name, r.build, r.size, p.name FROM artifacts a"
+        + " JOIN releases r ON r.id = a.release_id LEFT JOIN projects p ON p.id = a.project_id ORDER BY a.id");
+    assert (rows.length == 2 && rows[0].get_boolean (0) == true && rows[0].get (1) == null
+        && rows[0].get (2) == "Première" && rows[0].get_integer (3) == 42 && rows[0].get (4) == null
+        && rows[0].get (5) == "Refonte" && rows[1].get_boolean (0) == false && rows[1].get (5) == null);
+    assert (db.query ("SELECT id FROM other").length == 0);
 }
 
 private void check_upgrade (Database db, Model tasks, ManyToMany links, bool repeat) throws DatabaseError {
@@ -200,8 +246,10 @@ private void exercise (Model projects, Model tags, string command, string schema
         var links = new ManyToMany ("task_tags", tasks, tags);
         history += migration_5 ();
         db.migrate (history);
-        check_index (db, dsn == null);
-        check_upgrade (db, tasks, links, command == "again");
+        bool repeat = command == "again";
+        check_index (db, dsn == null, "tasks", "tasks_notes_idx", "notes", "project_id");
+        check_upgrade (db, tasks, links, repeat);
+        check_new_tables (db, dsn == null, repeat);
         if (command == "apply") {
             check_optional_text (db, tasks, dsn == null);
             if (dsn == null) {
