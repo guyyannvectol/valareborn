@@ -235,6 +235,16 @@ def migration_version(value):
     return int(value)
 
 
+def column_rename(value):
+    table, _, columns = value.partition(".")
+    old_column, _, new_column = columns.partition(":")
+    if not all(IDENTIFIER.fullmatch(name) for name in (table, old_column, new_column)):
+        raise argparse.ArgumentTypeError("renommage attendu : TABLE.ANCIENNE:NOUVELLE")
+    if "id" in (old_column, new_column) or old_column == new_column:
+        raise argparse.ArgumentTypeError("les noms de colonnes doivent être distincts et différents de id")
+    return table, old_column, new_column
+
+
 def read_snapshot(path):
     try:
         lines = path.read_text(encoding="ascii").removesuffix("\n").split("\n")
@@ -354,7 +364,26 @@ def junction_index_name(table):
     return f"{table[:35]}_{digest[:16]}{suffix}"
 
 
-def migration_operations(previous, current):
+def validate_column_renames(old_tables, tables, renames):
+    mappings = {}
+    for table, source, target in sorted(renames):
+        context = f"renommage {table}.{source} → {target}"
+        old_columns = old_tables.get(table, {})
+        columns = tables.get(table, {})
+        mapping = mappings.setdefault(table, {})
+        if source in mapping or target in mapping.values():
+            raise RuntimeError(f"{context} : déclaration en double ou ambiguë")
+        if source not in old_columns or source in columns:
+            raise RuntimeError(f"{context} : la source doit figurer uniquement dans l’ancien instantané")
+        if target in old_columns or target not in columns:
+            raise RuntimeError(f"{context} : la destination doit figurer uniquement dans le nouvel instantané")
+        if old_columns[source] != columns[target]:
+            raise RuntimeError(f"{context} : la définition de la colonne a changé ; migration manuelle requise")
+        mapping[source] = target
+    return mappings
+
+
+def migration_operations(previous, current, renames):
     old_tables, old_relations, old_indexes = previous
     tables, relations, indexes = current
     removed_tables = old_tables.keys() - tables.keys()
@@ -366,12 +395,7 @@ def migration_operations(previous, current):
     if changed_relations:
         raise RuntimeError(f"relations modifiées : {', '.join(changed_relations)} ; migration manuelle requise")
 
-    for name in sorted(old_indexes):
-        if name not in indexes:
-            raise RuntimeError(f"index supprimé ou renommé : {name} ; migration manuelle requise")
-        if old_indexes[name] != indexes[name]:
-            raise RuntimeError(f"index modifié : {name} ; migration manuelle requise")
-
+    column_renames = validate_column_renames(old_tables, tables, renames)
     new_tables = tables.keys() - old_tables.keys()
     new_relations = relations.keys() - old_relations.keys()
     for table in sorted(new_tables | new_relations):
@@ -383,7 +407,10 @@ def migration_operations(previous, current):
         source, target = relations[table]
         operations.append(f'        new SchemaOperation.create_many_to_many_table ("{table}", "{source}", "{target}")')
     for table in sorted(old_tables):
-        old_columns = old_tables[table]
+        mapping = column_renames.get(table, {})
+        for source, target in mapping.items():
+            operations.append(f'        new SchemaOperation.rename_column ("{table}", "{source}", "{target}")')
+        old_columns = {mapping.get(name, name): definition for name, definition in old_tables[table].items()}
         columns = tables[table]
         for column, definition in old_columns.items():
             if column not in columns:
@@ -409,6 +436,14 @@ def migration_operations(previous, current):
             arguments = ", ".join([f'"{table}"', f'"{column}"', *parameters])
             operations.append(f"        new SchemaOperation.add_nullable_{kind}_column ({arguments})")
 
+    for name in sorted(old_indexes):
+        if name not in indexes:
+            raise RuntimeError(f"index supprimé ou renommé : {name} ; migration manuelle requise")
+        table, columns = old_indexes[name]
+        mapping = column_renames.get(table, {})
+        if (table, [mapping.get(column, column) for column in columns]) != indexes[name]:
+            raise RuntimeError(f"index modifié : {name} ; migration manuelle requise")
+
     # Indexes may reference tables or columns added by this same migration.
     new_indexes = {name: indexes[name] for name in indexes.keys() - old_indexes.keys()}
     old_junction_indexes = {junction_index_name(table) for table in old_relations}
@@ -429,8 +464,8 @@ def migration_operations(previous, current):
     return operations
 
 
-def make_migration(previous, current, version, output):
-    operations = migration_operations(read_snapshot(previous), read_snapshot(current))
+def make_migration(previous, current, version, output, renames):
+    operations = migration_operations(read_snapshot(previous), read_snapshot(current), renames)
     if not operations:
         return
     if output.resolve() in (previous.resolve(), current.resolve()):
@@ -469,12 +504,14 @@ def main():
     migrations.add_argument("current", metavar="CURRENT", type=Path)
     migrations.add_argument("--version", metavar="N", type=migration_version, required=True)
     migrations.add_argument("--output", metavar="FILE", type=Path, required=True)
+    migrations.add_argument("--rename-column", metavar="TABLE.ANCIENNE:NOUVELLE", type=column_rename,
+                            action="append", default=[], help="déclarer un renommage de colonne (répétable)")
     args = parser.parse_args()
     try:
         if args.command == "run":
             run_project(args.no_reload)
         elif args.command == "makemigrations":
-            make_migration(args.previous, args.current, args.version, args.output)
+            make_migration(args.previous, args.current, args.version, args.output, args.rename_column)
         else:
             create_project(args.dossier.expanduser().absolute())
             print(f"Application créée dans {args.dossier}. Lancez valareborn run depuis ce dossier.")

@@ -276,6 +276,25 @@ private void check_optional_text_definition () throws DatabaseError {
         assert_not_reached ();
     } catch (DatabaseError.MIGRATION expected) {}
 }
+
+private void check_rename (Database db, bool sqlite) throws DatabaseError {
+    check_index (db, sqlite, "tasks", "tasks_notes_idx", { "details", "project_id" });
+    var rows = db.query ("SELECT t.title, t.details, t.duration, p.name FROM tasks t"
+        + " JOIN projects p ON p.id = t.project_id ORDER BY t.id");
+    assert (rows.length == 2 && rows[0].get (0) == "Maquette" && rows[0].get (1) == NOTES_AT_LIMIT
+        && rows[0].get_integer (2) == int64.MAX && rows[0].get (3) == "Refonte");
+    assert (rows[1].get (0) == "Prototype" && rows[1].get (1) == null && rows[1].get (2) == null);
+    var history = db.query ("SELECT version FROM vr_migrations ORDER BY version");
+    assert (history.length == 6 && history[5].get_integer (0) == 6);
+    try {
+        db.query ("SELECT notes FROM tasks");
+        assert_not_reached ();
+    } catch (DatabaseError.QUERY expected) {}
+    try {
+        db.query ("UPDATE tasks SET details = $1 WHERE id = 1", { NOTES_TOO_LONG });
+        assert_not_reached ();
+    } catch (DatabaseError.CONSTRAINT expected) {}
+}
 #endif
 
 private void exercise (Model projects, Model tags, string command, string schema) throws Error {
@@ -316,6 +335,12 @@ private void exercise (Model projects, Model tags, string command, string schema
         }
         var links = new ManyToMany ("task_tags", tasks, tags);
         history += migration_5 ();
+        if (command == "rename") {
+            history += migration_6 ();
+            db.migrate (history);
+            check_rename (db, dsn == null);
+            return;
+        }
         db.migrate (history);
         bool repeat = command == "again";
         check_index (db, dsn == null, "tasks", "tasks_notes_idx", { "notes", "project_id" });

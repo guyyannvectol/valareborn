@@ -163,8 +163,8 @@ Pour remplir des données existantes, ajouter une colonne obligatoire ou une con
 uniquement les deux fichiers : ni la capture ni la génération ne se connectent
 à une base. La proposition couvre l’ajout de colonnes entières, texte ou
 clés étrangères nullables, la création de tables pour les nouveaux modèles
-ou relations `ManyToMany` et la création d’index ordinaires sur les tables
-nouvelles ou existantes.
+ou relations `ManyToMany`, la création d’index ordinaires sur les tables
+nouvelles ou existantes et les renommages de colonnes déclarés explicitement.
 Les instantanés de ValaReborn 0.6.0 et 0.7.0 restent lisibles. Pour le texte,
 l’instantané enregistre le type, la nullabilité et la longueur maximale.
 
@@ -382,11 +382,12 @@ Une fois `notes` dans l’instantané de référence, passer sa longueur maximal
 si la comparaison contient aussi un ajout pris en charge. Écrivez une nouvelle
 migration à la main pour modifier la contrainte.
 
-Les suppressions ou renommages de tables ou de colonnes, les changements de
-type ou de nullabilité et les modifications, suppressions ou renommages de
-relations `ManyToMany` font également échouer la génération. Un index
-renommé, supprimé ou modifié (y compris un changement d’ordre de ses colonnes)
-est signalé sans produire de migration, même si d’autres ajouts sont possibles.
+Les suppressions de colonnes, les suppressions ou renommages de tables, les
+changements de type ou de nullabilité et les modifications, suppressions ou
+renommages de relations `ManyToMany` font également échouer la génération.
+Un index renommé, supprimé ou modifié (y compris un changement d’ordre de ses
+colonnes) est signalé sans produire de migration, même si d’autres ajouts
+sont possibles.
 Écrivez les migrations d’index uniques, partiels ou d’expression à la main.
 La génération n’inspecte pas la base existante : vérifiez à la relecture que
 l’index proposé ne figure pas déjà dans une migration SQL de votre historique.
@@ -568,6 +569,54 @@ compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala migration_5
 La table `task_artifacts` est initialement vide. Les tâches et les artefacts
 existants sont conservés. Versionnez le nouvel instantané avec la migration
 relue et la déclaration de la relation.
+
+#### Renommer une colonne sans perdre ses valeurs
+
+Après la migration 6, gardez `models.snapshot` comme référence. Dans
+`exemple-taches.vala`, renommez le champ `notes` en `details` en conservant
+son type `TextField.optional` et sa longueur maximale de 120 caractères. Dans
+la déclaration de `tasks_notes_idx`, remplacez `notes` par `details`, sans
+changer le nom de l’index ni l’ordre de ses colonnes.
+
+Capturez le nouvel état, puis indiquez le renommage avec
+`--rename-column TABLE.ANCIENNE:NOUVELLE` :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala migration_5.vala migration_6.vala
+./exemple-taches snapshot > models.next.snapshot
+valareborn makemigrations models.snapshot models.next.snapshot \
+    --rename-column tasks.notes:details --version 7 --output migration_7.vala
+diff -u models.snapshot models.next.snapshot
+cat migration_7.vala
+```
+
+Sans cette option, la commande signale la disparition de `tasks.notes` sans
+générer de fichier. L’ancienne colonne doit figurer uniquement dans le
+premier instantané et la nouvelle uniquement dans le second, avec la même
+définition (type, nullabilité, longueur ou cible selon le champ). L’option peut
+être répétée pour des renommages indépendants. Les chaînes de renommages,
+échanges de noms et renommages de `id` ne sont pas pris en charge.
+
+Vérifiez que `migration_7 ()` contient
+`new SchemaOperation.rename_column ("tasks", "notes", "details")`.
+SQLite et PostgreSQL mettent à jour l’index existant lors du renommage :
+la proposition ne contient donc aucune recréation de `tasks_notes_idx`.
+Renommer l’index lui-même ou réordonner ses colonnes reste à traiter
+manuellement.
+
+Après relecture, ajoutez `history += migration_7 ();` après la migration 6
+dans la commande `migrate` et appliquez la migration à la même base :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala migration_5.vala \
+    migration_6.vala migration_7.vala
+./exemple-taches migrate
+```
+
+Sur la base peuplée, `SELECT title, details FROM tasks;` montre les valeurs
+auparavant stockées dans `notes`. Vérifiez la conservation d’une valeur non
+nulle en renseignant `notes` avant l’application. Après validation,
+versionnez le nouvel instantané avec la migration et le modèle.
 
 ### Mettre à niveau la démo vers 0.4.0
 
