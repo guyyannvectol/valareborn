@@ -13,7 +13,8 @@ namespace ValaReborn {
             var model_tables = models_by_table.get_keys ();
             model_tables.sort (strcmp);
 
-            var snapshot = new StringBuilder ("valareborn-model-snapshot\t1\n");
+            var snapshot = new StringBuilder ();
+            var indexes = new HashTable<string, string> (str_hash, str_equal);
             foreach (unowned string table in model_tables) {
                 unowned Model model = models_by_table[table];
                 snapshot.append_printf ("table\t%s\n", table);
@@ -23,6 +24,12 @@ namespace ValaReborn {
                 columns.sort (strcmp);
                 foreach (unowned string column in columns)
                     snapshot.append (column);
+                foreach (unowned ModelIndex index in model.get_indexes ()) {
+                    if (models_by_table.contains (index.name) || indexes.contains (index.name))
+                        throw new DatabaseError.INVALID_MODEL ("Nom d’index déjà utilisé : " + index.name);
+                    indexes.insert (index.name, "index\t%s\t%s\t%s\n".printf (table, index.name,
+                        string.joinv ("\t", index.columns)));
+                }
             }
 
             var relations_by_table = new HashTable<string, ManyToMany> (str_hash, str_equal);
@@ -30,6 +37,8 @@ namespace ValaReborn {
                 string table = relation.table_name;
                 if (models_by_table.contains (table) || relations_by_table.contains (table))
                     throw new DatabaseError.INVALID_MODEL ("Table en double : " + table);
+                if (indexes.contains (table))
+                    throw new DatabaseError.INVALID_MODEL ("Nom d’index déjà utilisé : " + table);
                 require_model (models_by_table, relation.source);
                 require_model (models_by_table, relation.target);
                 relations_by_table.insert (table, relation);
@@ -41,7 +50,11 @@ namespace ValaReborn {
                 snapshot.append_printf ("relation\t%s\t%s\t%s\n", table,
                     relation.source.table_name, relation.target.table_name);
             }
-            return snapshot.str;
+            var index_names = indexes.get_keys ();
+            index_names.sort (strcmp);
+            foreach (unowned string name in index_names)
+                snapshot.append (indexes[name]);
+            return "valareborn-model-snapshot\t%d\n".printf (indexes.size () == 0 ? 1 : 2) + snapshot.str;
         }
 
         private static string describe_column (string table, Field field, HashTable<string, Model> models)

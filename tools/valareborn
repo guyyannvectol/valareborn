@@ -12,7 +12,8 @@ import tempfile
 
 VERSION = "@VR_VERSION@"
 TOOLS_DIR = "@VR_TOOLS_DIR@"
-SNAPSHOT_HEADER = "valareborn-model-snapshot\t1"
+SNAPSHOT_V1 = "valareborn-model-snapshot\t1"
+SNAPSHOT_V2 = "valareborn-model-snapshot\t2"
 IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}")
 
 
@@ -237,11 +238,12 @@ def read_snapshot(path):
         lines = path.read_text(encoding="ascii").removesuffix("\n").split("\n")
     except UnicodeError as error:
         raise RuntimeError(f"{path} : l’instantané doit être en ASCII") from error
-    if lines[0] != SNAPSHOT_HEADER:
+    if lines[0] not in (SNAPSHOT_V1, SNAPSHOT_V2):
         raise RuntimeError(f"{path} : format ou version d’instantané inconnu")
 
     tables = {}
     relations = {}
+    indexes = {}
     for line_number, line in enumerate(lines[1:], 2):
         record, *values = line.split("\t")
         try:
@@ -263,6 +265,14 @@ def read_snapshot(path):
                 if not IDENTIFIER.fullmatch(table) or table == "vr_migrations" or table in relations:
                     raise ValueError(f"table de liaison invalide ou en double : {table!r}")
                 relations[table] = (source, target)
+            elif record == "index" and lines[0] == SNAPSHOT_V2 and len(values) >= 3:
+                table, name, *columns = values
+                if (not IDENTIFIER.fullmatch(name) or name == "vr_migrations"
+                        or name.startswith("sqlite_") or name in indexes):
+                    raise ValueError(f"index invalide ou en double : {name!r}")
+                if len(set(columns)) != len(columns):
+                    raise ValueError(f"colonnes en double dans l’index {name}")
+                indexes[name] = (table, columns)
             else:
                 raise ValueError("entrée d’instantané inconnue ou mal formée")
         except ValueError as error:
@@ -277,7 +287,12 @@ def read_snapshot(path):
     for table, (source, target) in relations.items():
         if table in tables or source not in tables or target not in tables:
             raise RuntimeError(f"{path} : relation incohérente : {table}")
-    return tables, relations
+    for name, (table, columns) in indexes.items():
+        if name in tables or name in relations:
+            raise RuntimeError(f"{path} : nom d’index déjà utilisé : {name}")
+        if table not in tables or any(column != "id" and column not in tables[table] for column in columns):
+            raise RuntimeError(f"{path} : table ou colonne inconnue pour l’index {name}")
+    return tables, relations, indexes
 
 
 def validate_snapshot_column(kind, nullability, parameters):
@@ -297,9 +312,9 @@ def validate_snapshot_column(kind, nullability, parameters):
         raise ValueError(f"définition de colonne incohérente : {kind}")
 
 
-def migration_additions(previous, current):
-    old_tables, old_relations = previous
-    tables, relations = current
+def migration_operations(previous, current):
+    old_tables, old_relations, old_indexes = previous
+    tables, relations, indexes = current
     changed_tables = old_tables.keys() ^ tables.keys()
     if changed_tables:
         raise RuntimeError(f"tables ajoutées ou supprimées : {', '.join(sorted(changed_tables))}"
@@ -309,7 +324,13 @@ def migration_additions(previous, current):
     if changed_relations:
         raise RuntimeError(f"relations modifiées : {', '.join(changed_relations)} ; migration manuelle requise")
 
-    additions = []
+    for name in sorted(old_indexes):
+        if name not in indexes:
+            raise RuntimeError(f"index supprimé ou renommé : {name} ; migration manuelle requise")
+        if old_indexes[name] != indexes[name]:
+            raise RuntimeError(f"index modifié : {name} ; migration manuelle requise")
+
+    operations = []
     for table in sorted(tables):
         old_columns = old_tables[table]
         columns = tables[table]
@@ -332,21 +353,24 @@ def migration_additions(previous, current):
             kind, nullability, *parameters = columns[column]
             if nullability != "nullable" or kind not in ("integer", "text"):
                 raise RuntimeError(f"ajout non pris en charge : {table}.{column} ; migration manuelle requise")
-            additions.append((table, column, kind, parameters))
-    return additions
+            arguments = ", ".join([f'"{table}"', f'"{column}"', *parameters])
+            operations.append(f"        new SchemaOperation.add_nullable_{kind}_column ({arguments})")
+
+    # Indexes may reference columns added by this same migration.
+    for name in sorted(indexes.keys() - old_indexes.keys()):
+        table, columns = indexes[name]
+        arguments = ", ".join(f'"{column}"' for column in columns)
+        operations.append(f'        new SchemaOperation.create_index ("{table}", "{name}", {{ {arguments} }})')
+    return operations
 
 
 def make_migration(previous, current, version, output):
-    additions = migration_additions(read_snapshot(previous), read_snapshot(current))
-    if not additions:
+    operations = migration_operations(read_snapshot(previous), read_snapshot(current))
+    if not operations:
         return
     if output.resolve() in (previous.resolve(), current.resolve()):
         raise RuntimeError(f"la sortie {output} désigne un instantané d’entrée")
 
-    operations = []
-    for table, column, kind, parameters in additions:
-        arguments = ", ".join([f'"{table}"', f'"{column}"', *parameters])
-        operations.append(f"        new SchemaOperation.add_nullable_{kind}_column ({arguments})")
     operations_source = ",\n".join(operations)
     migration = ("using ValaReborn;\n\n"
                  f"Migration migration_{version} () throws DatabaseError {{\n"

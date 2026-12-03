@@ -161,23 +161,26 @@ Pour remplir des données existantes, ajouter une colonne obligatoire ou une con
 `valareborn makemigrations` compare deux instantanés produits par
 `ModelSnapshot.capture`. Cette méthode lit les déclarations Vala et la CLI lit
 uniquement les deux fichiers : ni la capture ni la génération ne se connectent
-à une base. Depuis ValaReborn 0.7.0, la proposition couvre l’ajout de colonnes
-texte nullables à des tables existantes, en plus des colonnes entières
-nullables. Les instantanés de ValaReborn 0.6.0 restent lisibles. Pour le texte,
+à une base. La proposition couvre l’ajout de colonnes entières ou texte
+nullables ainsi que la création d’index ordinaires sur des tables existantes.
+Les instantanés de ValaReborn 0.6.0 et 0.7.0 restent lisibles. Pour le texte,
 l’instantané enregistre le type, la nullabilité et la longueur maximale.
 
 Pour établir la référence d’un projet existant, partez de la révision des
 modèles qui correspond à son historique de migrations avant votre
 modification. Fournissez tous les modèles du projet et, le cas échéant, les
 relations `ManyToMany` en deuxième argument. Versionnez l’instantané de
-référence avec les migrations. Le fichier texte liste les tables, colonnes et
-relations par nom et commence par un en-tête de format versionné. Les libellés
+référence avec les migrations. Le fichier texte liste les tables, colonnes,
+relations et index par nom, avec un en-tête de format versionné. Les libellés
 d’affichage et l’ordre des déclarations n’influencent pas la comparaison.
+En revanche, l’ordre des colonnes **dans** un index composé fait partie de
+sa définition.
 
-L’exemple ci-dessous ajoute `tasks.notes`, un champ « Notes » facultatif, à une
-table déjà peuplée. Placez le code dans `exemple-taches.vala`. Les migrations 1
-et 2 contiennent le SQL historique figé : modifier le modèle `tasks` ne les
-change pas.
+L’exemple ci-dessous ajoute `tasks.notes`, un champ « Notes » facultatif, et
+crée l’index `tasks_notes_idx` sur `(notes, project_id)` dans une table déjà
+peuplée. Placez le code dans `exemple-taches.vala`. Les migrations 1 et 2
+contiennent le SQL historique figé : modifier le modèle `tasks` ne les change
+pas.
 
 ```vala
 using ValaReborn;
@@ -229,6 +232,16 @@ int main (string[] args) {
                     var rows = tasks.list_related (db, { "project_id.name" });
                     foreach (var row in rows)
                         print ("%s|%s|%s\n", row.get (1), row.get (4), row.get (3) ?? "NULL");
+                    bool sqlite = Environment.get_variable ("VR_DATABASE_URL") == null;
+                    var indexes = db.query (sqlite
+                        ? "SELECT name FROM pragma_index_list('tasks') WHERE name = 'tasks_notes_idx'"
+                        : "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()"
+                            + " AND tablename = 'tasks' AND indexname = 'tasks_notes_idx'");
+                    if (indexes.length != 1) {
+                        stderr.printf ("Index tasks_notes_idx absent\n");
+                        return 1;
+                    }
+                    print ("%s\n", indexes[0].get (0));
                     return 0;
                 }
                 history += migration_3 ();
@@ -244,13 +257,15 @@ int main (string[] args) {
 }
 ```
 
-Avec le paquet Debian 0.7.0 installé, définissez la commande de compilation
-comme suit dans le répertoire où vous avez enregistré l’exemple :
+Avec un paquet Debian qui fournit `Model.add_index`, définissez la commande
+de compilation comme suit dans le répertoire où vous avez enregistré l’exemple :
 
 ```sh
 compiler_taches() {
     valac --pkg=valareborn --pkg=gio-2.0 --pkg=libsoup-3.0 \
-        -o exemple-taches exemple-taches.vala "$@"
+         --vapidir="$(pkg-config --variable=vapidir valareborn)" \
+         -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto \
+         -o exemple-taches exemple-taches.vala "$@"
 }
 ```
 
@@ -288,6 +303,18 @@ puis ajoutez ce champ à `tasks` :
 new TextField.optional ("notes", "Notes", 120)
 ```
 
+Après la construction de `tasks`, avant la branche `snapshot`, déclarez l’index :
+
+```vala
+tasks.add_index ("tasks_notes_idx", { "notes", "project_id" });
+```
+
+Cette déclaration ne crée aucun index, y compris lors de `Model.create_table`.
+Utilisez un nom distinct des tables et des autres index de l’instantané et
+indiquez une ou plusieurs colonnes du modèle sans doublon (`id` est aussi
+accepté). Si les colonnes figurent déjà dans l’instantané de référence, seule
+la déclaration de l’index est nécessaire.
+
 Recompilez et capturez le nouvel état dans un **autre fichier**. Donnez à
 `--version` le prochain numéro dans votre historique. Si vous travaillez
 depuis les sources, remplacez `valareborn` par `./tools/valareborn` :
@@ -301,26 +328,28 @@ diff -u models.snapshot models.next.snapshot
 cat migration_3.vala
 ```
 
-Relisez les deux fichiers : l’instantané doit seulement ajouter `tasks.notes`
-avec les attributs `text`, `nullable` et `120`. `migration_3.vala` doit définir
-`migration_3 ()` avec `new Migration.schema (3, …)` et une seule opération :
+Relisez les deux fichiers : le nouvel instantané passe au format 2 et
+enregistre `tasks.notes` (`text`, `nullable`, `120`) ainsi que `tasks_notes_idx`
+avec ses deux colonnes dans l’ordre déclaré. `migration_3.vala` doit définir
+`migration_3 ()` avec `new Migration.schema (3, …)` et ces opérations :
 
 ```vala
-new SchemaOperation.add_nullable_text_column ("tasks", "notes", 120)
+new SchemaOperation.add_nullable_text_column ("tasks", "notes", 120),
+new SchemaOperation.create_index ("tasks", "tasks_notes_idx", { "notes", "project_id" })
 ```
 
 La longueur maximale de 120 caractères passe du modèle à l’instantané, puis
 à l’opération proposée. Après application, SQLite et PostgreSQL acceptent
 `NULL` et imposent cette limite en caractères Unicode, y compris lors d’une
 écriture SQL directe. Sans valeur par défaut, les tâches déjà présentes ont
-`NULL` dans `notes`. Une proposition peut aussi ajouter un
-`IntegerField.optional` dans la même migration.
+`NULL` dans `notes`. La proposition place les ajouts de colonnes avant les
+créations d’index, pour que chaque colonne indexée existe au moment voulu.
 
 Une fois la proposition approuvée, compilez-la avec l’application. La
 commande `migrate` de l’exemple ajoute `migration_3 ()` après les migrations
 1 et 2, inchangées, puis appelle **explicitement** `db.migrate (history)`.
-Si vous avez peuplé la base de test, vérifiez que la ligne et sa relation
-sont conservées :
+Sur la base de test peuplée, vérifiez que la ligne et sa relation sont
+conservées et que l’index existe :
 
 ```sh
 compiler_taches -D MIGRATION_RELUE migration_3.vala
@@ -329,8 +358,9 @@ compiler_taches -D MIGRATION_RELUE migration_3.vala
 ./exemple-taches verify
 ```
 
-Le résultat est `Maquette|Refonte|NULL` sur les deux moteurs. Le second
-lancement de `migrate` ne réapplique aucune migration.
+Sur les deux moteurs, `verify` affiche `Maquette|Refonte|NULL` puis
+`tasks_notes_idx`. Le second lancement de `migrate` ne réapplique aucune
+migration.
 
 Après validation, remplacez l’instantané de référence par le nouvel état et
 versionnez-le avec la migration relue et la modification du modèle :
@@ -352,9 +382,12 @@ migration à la main pour modifier la contrainte.
 
 Les ajouts ou suppressions de tables, les suppressions ou renommages de
 colonnes, les changements de type, de nullabilité ou de relation et les autres
-ajouts non pris en charge font également échouer la génération. Les index et
-autres objets SQL absents des modèles relèvent eux aussi des migrations
-écrites à la main.
+ajouts non pris en charge font également échouer la génération. Un index
+renommé, supprimé ou modifié (y compris un changement d’ordre de ses colonnes)
+est signalé sans produire de migration, même si d’autres ajouts sont possibles.
+Écrivez les migrations d’index uniques, partiels ou d’expression à la main.
+La génération n’inspecte pas la base existante : vérifiez à la relecture que
+l’index proposé ne figure pas déjà dans une migration SQL de votre historique.
 
 ### Mettre à niveau la démo vers 0.4.0
 

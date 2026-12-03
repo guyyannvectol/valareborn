@@ -588,12 +588,23 @@ namespace ValaReborn {
         }
     }
 
+    internal sealed class ModelIndex : Object {
+        internal string name;
+        internal string[] columns;
+
+        internal ModelIndex (string name, string[] columns) {
+            this.name = name;
+            this.columns = columns;
+        }
+    }
+
     /** Metadata and parameterized operations for records with an integer ID. */
     public class Model : Object {
         internal string table { get; private set; }
         internal string table_name { get; private set; }
         private Field[] fields;
         private HashTable<string, Field> field_by_name = new HashTable<string, Field> (str_hash, str_equal);
+        private HashTable<string, ModelIndex> indexes = new HashTable<string, ModelIndex> (str_hash, str_equal);
         private string columns;
         public string label { get; private set; }
 
@@ -641,6 +652,21 @@ namespace ValaReborn {
         }
 
         public Field[] get_columns () { return fields; }
+
+        /** Declares an ordinary index for ModelSnapshot; creation requires a migration. */
+        public void add_index (string name, string[] index_columns) throws DatabaseError {
+            if (!is_identifier (name) || name == "vr_migrations" || name.has_prefix ("sqlite_")
+                || name == table_name || indexes.contains (name) || index_columns.length == 0)
+                throw new DatabaseError.INVALID_MODEL ("Index invalide ou en double : " + name);
+            var seen = new HashTable<string, bool> (str_hash, str_equal);
+            foreach (string? column in index_columns) {
+                if (column == null || (column != "id" && !field_by_name.contains (column)) || !seen.add (column))
+                    throw new DatabaseError.INVALID_MODEL ("Colonne d’index invalide ou en double : " + (column ?? ""));
+            }
+            indexes.insert (name, new ModelIndex (name, index_columns));
+        }
+
+        internal List<unowned ModelIndex> get_indexes () { return indexes.get_values (); }
 
         internal static bool is_identifier (string value) {
             return Regex.match_simple ("^[a-z][a-z0-9_]{0,62}\\z", value);
