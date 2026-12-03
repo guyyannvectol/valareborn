@@ -41,7 +41,14 @@ function snapshotFor(document) {
     return TextDocument.create(document.uri.toString(), language, document.version, source);
 }
 
-function analyze(snapshot, mode) {
+function analyze(document, snapshot, mode) {
+    const config = vscode.workspace.getConfiguration('valaReborn', document);
+    const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+    const project = folder?.uri.scheme === 'file' && document.uri.scheme === 'file';
+    const strings = name => {
+        const values = config.get(name);
+        return Array.isArray(values) ? values.filter(value => typeof value === 'string') : [];
+    };
     return new Promise((resolve, reject) => {
         const worker = execFile('python3', ['-B', join(__dirname, 'page_bridge.py'), mode], {
             cwd: __dirname, timeout: 10000, maxBuffer: 8 * 1024 * 1024,
@@ -57,7 +64,13 @@ function analyze(snapshot, mode) {
             }
         });
         worker.stdin.on('error', reject);
-        worker.stdin.end(JSON.stringify(snapshot.getText()));
+        worker.stdin.end(JSON.stringify({
+            source: snapshot.getText(),
+            packages: strings('valaPackages'),
+            root: project ? folder.uri.fsPath : undefined,
+            active: project ? document.uri.fsPath : undefined,
+            sources: mode === '--diagnostics' && project ? strings('diagnosticSources') : [],
+        }));
     });
 }
 
@@ -251,12 +264,12 @@ function activate(context) {
         const state = stateFor(document);
         problems.delete(document.uri);
         clearTimeout(state.timer);
-        state.timer = setTimeout(async () => {
-            const diagnostics = await analyze(state.snapshot, '--diagnostics').catch(error => {
+        const timer = setTimeout(async () => {
+            const diagnostics = await analyze(document, state.snapshot, '--diagnostics').catch(error => {
                 log.appendLine(error.message);
                 return [];
             });
-            if (states.get(document) !== state || document.version !== state.snapshot.version) {
+            if (states.get(document) !== state || state.timer !== timer || document.version !== state.snapshot.version) {
                 return;
             }
             problems.set(document.uri, diagnostics.map(item => {
@@ -269,6 +282,7 @@ function activate(context) {
                 return diagnostic;
             }));
         }, delay);
+        state.timer = timer;
     }
 
     context.subscriptions.push(
@@ -285,10 +299,31 @@ function activate(context) {
                 problems.delete(document.uri);
             }
         }),
+        vscode.workspace.onDidSaveTextDocument(saved => {
+            if (!/\.(vala|vr)$/.test(saved.uri.path)) {
+                return;
+            }
+            const folder = vscode.workspace.getWorkspaceFolder(saved.uri);
+            if (folder) {
+                for (const document of states.keys()) {
+                    if (document !== saved && vscode.workspace.getWorkspaceFolder(document.uri) === folder &&
+                        vscode.workspace.getConfiguration('valaReborn', document).get('diagnosticSources')?.length) {
+                        schedule(document, 0);
+                    }
+                }
+            }
+        }),
         vscode.workspace.onDidChangeConfiguration(event => {
             if (event.affectsConfiguration('valaReborn.valaLanguageServerPath')) {
                 vala?.dispose();
                 vala = undefined;
+            }
+            for (const [document, state] of states) {
+                if (event.affectsConfiguration('valaReborn.valaPackages', document.uri) ||
+                    event.affectsConfiguration('valaReborn.diagnosticSources', document.uri)) {
+                    state.projection = undefined;
+                    schedule(document, 0);
+                }
             }
         }),
         vscode.languages.registerCompletionItemProvider(language, {
@@ -321,7 +356,7 @@ function activate(context) {
                     }
                     const executable = vscode.workspace.getConfiguration('valaReborn').get('valaLanguageServerPath');
                     try {
-                        state.projection ??= analyze(snapshot, '--completion');
+                        state.projection ??= analyze(document, snapshot, '--completion');
                         const result = await state.projection;
                         if (!result.generated || !result.valaOptions.length || token.isCancellationRequested ||
                             document.version !== snapshot.version) {

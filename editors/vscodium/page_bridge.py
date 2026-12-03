@@ -48,15 +48,38 @@ def vala_options():
     return ["--vapidir=" + directory, "--pkg=valareborn"]
 
 
-def vala_diagnostics(source, generated, mappings, options):
+def project_sources(root, active, requested):
+    if not root or not active:
+        return []
+    root = Path(root).resolve()
+    active = Path(active).resolve()
+    sources = {}
+    for relative in requested:
+        path = (root / relative).resolve()
+        if path != active and path.is_relative_to(root) and path.suffix in (".vala", ".vr") and path.is_file():
+            sources[path] = None
+    return list(sources)
+
+
+def vala_diagnostics(source, generated, mappings, options, sources=()):
     line_offsets = [0] + [match.end() for match in re.finditer("\n", generated)]
     with tempfile.TemporaryDirectory(prefix="valareborn-editor-") as directory:
         path = Path(directory) / "page.vala"
         path.write_text(generated, encoding="utf-8")
+        inputs = [str(path)]
+        for index, dependency in enumerate(sources):
+            if dependency.suffix == ".vr":
+                try:
+                    companion, _ = generate_page(dependency.read_text(encoding="utf-8"), "companion.vr")
+                except (OSError, UnicodeError, PageError):
+                    continue
+                dependency = Path(directory) / f"companion-{index}.vala"
+                dependency.write_text(companion, encoding="utf-8")
+            inputs.append(str(dependency))
         try:
             result = subprocess.run(
                 ["valac", "--ccode", "--library=vr_editor", "--no-color",
-                 "--directory=" + directory, *options, str(path)],
+                 "--directory=" + directory, *options, *inputs],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
             )
         except (OSError, subprocess.SubprocessError):
@@ -84,12 +107,12 @@ def vala_diagnostics(source, generated, mappings, options):
     return diagnostics
 
 
-def page_diagnostics(source, options):
+def page_diagnostics(source, options, sources=()):
     try:
         generated, mappings = generate_page(source, "page.vr")
     except PageError as error:
         return [diagnostic(source, error.start, error.end, str(error))]
-    return vala_diagnostics(source, generated, mappings, options) if options and mappings else []
+    return vala_diagnostics(source, generated, mappings, options, sources) if options and mappings else []
 
 
 def project(source, options):
@@ -117,10 +140,18 @@ if __name__ == "__main__":
             "codeMarker": CODE_MARKER, "interpolation": INTERPOLATION, "loopLine": LOOP_LINE,
         }
     else:
-        source = json.load(sys.stdin)
+        request = json.load(sys.stdin)
+        if isinstance(request, str):
+            request = {"source": request}
+        source = request["source"]
         options = vala_options()
+        if options:
+            packages = dict.fromkeys(request.get("packages", []))
+            options.extend("--pkg=" + name for name in packages if name != "valareborn"
+                           and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]*", name))
         if sys.argv[1:] == ["--diagnostics"]:
-            result = page_diagnostics(source, options)
+            sources = project_sources(request.get("root"), request.get("active"), request.get("sources", []))
+            result = page_diagnostics(source, options, sources)
         else:
             result = project(source, options)
     print(json.dumps(result))

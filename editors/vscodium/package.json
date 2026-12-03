@@ -52,6 +52,20 @@
           "default": "vala-language-server",
           "scope": "machine",
           "description": "Executable for optional Vala completion in .vr pages."
+        },
+        "valaReborn.valaPackages": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "scope": "resource",
+          "description": "Additional Vala package names for diagnostics and completion in .vr pages."
+        },
+        "valaReborn.diagnosticSources": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "scope": "resource",
+          "description": "Project .vala or .vr files, relative to the workspace folder, to include in .vr diagnostics."
         }
       }
     }

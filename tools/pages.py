@@ -249,7 +249,7 @@ def template_parts(markup, markup_start, state_field, *, for_completion):
     return parts, bindings
 
 
-def render_statements(parts, escape, integer_field=None, *, integer_only=False):
+def render_statements(parts, escape, integer_fields=None, *, integer_only=False):
     has_loop = any(part.kind == "loop" for part in parts)
     if has_loop:
         yield '        string vr_html = "";\n', None, "", ""
@@ -269,11 +269,11 @@ def render_statements(parts, escape, integer_field=None, *, integer_only=False):
         if kind == "literal":
             yield prefix + vala_string(text) + suffix, None, "", ""
         elif integer_only:
-            if not integer_field or not re.fullmatch(
-                    rf"(?:this\s*\.\s*)?{re.escape(integer_field)}\s*\.\s*to_string\s*\(\s*\)", text):
+            field = re.fullmatch(rf"(?:this\s*\.\s*)?({IDENTIFIER})\s*\.\s*to_string\s*\(\s*\)", text)
+            if not field or field[1] not in integer_fields:
                 raise PageError("le WebAssembly automatique attend une interpolation de type "
                                 "{{ champ_entier.to_string () }}", offset, offset + len(text))
-            yield prefix + f"vr_decimal (this.{integer_field})" + suffix, offset, "", ""
+            yield prefix + f"vr_decimal (this.{field[1]})" + suffix, offset, "", ""
         else:
             yield prefix + f"{escape} ((", offset, text, "))" + suffix
     yield "        return vr_html;\n" if has_loop else ";\n", None, "", ""
@@ -427,14 +427,18 @@ def portable_members(code, offset, name, state_field):
         rf"(?:(?:public|private|internal|protected)\s+)?{re.escape(name)}"
         r"(?:\s*\.\s*\w+)?\s*\([^{};]*\)\s*(?:throws\s+[\w.,\s]+)?\{"
     )
-    field = None
+    fields = []
     members = []
     cursor = 0
     while match := re.search(r"\S", masked[cursor:]):
         cursor += match.start()
         declaration = WASM_FIELD.match(masked, cursor)
-        if declaration and field is None and not state_field:
+        if declaration and not state_field:
             field = declaration[1]
+            if field in fields:
+                raise PageError("champ entier WebAssembly déclaré plusieurs fois : " + field,
+                                offset + declaration.start(1), offset + declaration.end(1))
+            fields.append(field)
             cursor = declaration.end()
             continue
         native_constructor = constructor.match(masked, cursor)
@@ -454,10 +458,10 @@ def portable_members(code, offset, name, state_field):
                 raise PageError(message, offset + cursor, offset + callable_member.end())
             continue
         message = ("avec @state, utilisez des méthodes Vala portables et aucun autre champ"
-                   if state_field else "utilisez au plus un champ int et des méthodes Vala portables")
+                   if state_field else "utilisez des champs int et des méthodes Vala portables")
         raise PageError("cette déclaration ne peut pas être compilée automatiquement en WebAssembly : " + message,
                         offset + cursor, offset + cursor + 1)
-    return field, members
+    return fields, members
 
 
 # The POSIX profile's int.to_string() pulls in stdio and WASI imports. Format the
@@ -475,6 +479,28 @@ private string vr_decimal (int value) {
     if (value < 0)
         digits[--start] = '-';
     return Posix.strdup ((string) ((char*) digits + start));
+}
+"""
+
+WASM_PARSE_INT = r"""
+private bool vr_parse_int (ref unowned string cursor, out int value) {
+    char* digits = (char*) cursor;
+    bool negative = *digits == '-';
+    if (negative)
+        digits++;
+    value = 0;
+    if (*digits < '0' || *digits > '9')
+        return false;
+    uint64 magnitude = 0;
+    while (*digits >= '0' && *digits <= '9') {
+        magnitude = magnitude * 10 + (uint64) (*digits - '0');
+        if (magnitude > (negative ? 2147483648UL : 2147483647UL))
+            return false;
+        digits++;
+    }
+    value = (int) (negative ? 0U - (uint) magnitude : (uint) magnitude);
+    cursor = (string) digits;
+    return true;
 }
 """
 
@@ -623,12 +649,48 @@ private bool vr_list_decode (string state, out VrListItem[] items) {
 """
 
 
+def integer_state(fields):
+    # Keep the original format for a single integer. The names identify the
+    # multi-field layout so a reordered or renamed field cannot restore stale state.
+    prefix = "valareborn-ints:" + ",".join(fields) + ":" if len(fields) > 1 else ""
+    quoted_prefix = vala_string(prefix)
+    browser = ' + "," + '.join(f"vr_decimal (this.{field})" for field in fields)
+    native = ' + "," + '.join(f"this.{field}.to_string ()" for field in fields)
+    if prefix:
+        browser = f"{quoted_prefix} + {browser}"
+        native = f"{quoted_prefix} + {native}"
+
+    decode = ["private bool vr_decode_ints (string state, out VrPage page) {",
+              "    page = { 0 };",
+              f"    if (state.length > {len(prefix) + 12 * len(fields) - 1})",
+              "        return false;",
+              "    unowned string cursor = state;"]
+    if prefix:
+        decode.extend((
+            f"    if (Posix.strncmp (state, {quoted_prefix}, {len(prefix)}) != 0)",
+            "        return false;",
+            f"    cursor = (string) ((char*) state + {len(prefix)});",
+        ))
+    decode.append("    int value;")
+    for index, field in enumerate(fields):
+        decode.extend((
+            "    if (!vr_parse_int (ref cursor, out value))",
+            "        return false;",
+            f"    page.{field} = value;",
+        ))
+        if index < len(fields) - 1:
+            decode.extend(("    if (((char*) cursor)[0] != ',')", "        return false;",
+                           "    cursor = (string) ((char*) cursor + 1);"))
+    decode.extend(("    return state == page.vr_serialize ();", "}"))
+    return browser, native, "\n".join(decode)
+
+
 def build_wasm_page(source, filename, name, mode_span, parts, bindings, code, code_start,
                     state_field, state_version):
     portable = portable_members(code, code_start or 0, name, state_field)
     if portable is None:
         return "", ""
-    field, methods = portable
+    fields, methods = portable
     browser_source = []
     source_lines = {}
     next_line = 1
@@ -661,7 +723,13 @@ public string? vr_serialize () {{
     return vr_list_encode (this.{state_field}, VR_LIST_PREFIX);
 }}""")
     else:
-        emit(f"public int {field};" if field else "int unused;")
+        for field in fields:
+            emit(f"public int {field};")
+        if not fields:
+            emit("int unused;")
+        else:
+            browser_state, native_int_state, decode = integer_state(fields)
+            emit(f"public string vr_serialize () {{ return {browser_state}; }}")
     for method, offset in methods:
         emit(method, offset)
     emit("public bool vr_handle (int vr_event, string payload) {\nswitch (vr_event) {")
@@ -674,7 +742,7 @@ public string? vr_serialize () {{
         emit(text + after.strip("\n"), offset)
     emit("default: return false; }\n}")
     emit("public string vr_render () {")
-    for before, offset, text, after in render_statements(parts, "vr_escape", field, integer_only=not state_field):
+    for before, offset, text, after in render_statements(parts, "vr_escape", fields, integer_only=not state_field):
         # The concatenation operator may precede the interpolated expression on its own line.
         statement = (before + text + after).rstrip("\n")
         if offset is not None and "\n" in before:
@@ -697,12 +765,15 @@ public string? vr_serialize () {{
         temporary = ""
         initial = "VrPage page = { 0 };"
         serialized = native_state = '""'
-        if field:
+        if fields:
             emit(WASM_DECIMAL)
-            canonical_state = "state == vr_decimal (int.parse (state))"
-            initial = "VrPage page = { int.parse (state) };"
-            serialized = f"vr_decimal (page.{field})"
-            native_state = f"this.{field}.to_string ()"
+            emit(WASM_PARSE_INT)
+            emit(decode)
+            canonical_state = "vr_decode_ints (state, out page)"
+            temporary = "VrPage page;"
+            initial = "if (!vr_decode_ints (state, out page))\n        return INVALID;"
+            serialized = "page.vr_serialize ()"
+            native_state = native_int_state
     emit(f"""
 public bool vr_text_validate (string state) {{
     {temporary}

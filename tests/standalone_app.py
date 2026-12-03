@@ -265,12 +265,55 @@ def check_wasm(page, port, log, node):
         assert.match(read(api.vr_text_view(after)), /age: 41/);
     """], input=wasm, check=True, timeout=5)
 
+    multi_source = wasm_source.replace(
+        'age: {{ age.to_string () }}', 'age: {{ age.to_string () }}; score: {{ this.score.to_string () }}'
+    ).replace("private int age = 18;", "private int age = 18;\n    private int score = -2147483648;").replace(
+        "age = 41;", "age = 41;\n        score = 2147483647;"
+    )
+    page.write_text(multi_source, encoding="utf-8")
+    wait_for(lambda: "age: 18; score: -2147483648" in request(port, "GET", "/"))
+    multi_module = re.search(r'data-vr-module="([^"]+)"', request(port, "GET", "/"))[1]
+    with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as client:
+        client.request("GET", multi_module)
+        response = client.getresponse()
+        assert response.status == 200 and response.getheader("Content-Type") == "application/wasm"
+        multi_wasm = response.read()
+    subprocess.run([node, "-e", """
+        const assert = require("node:assert/strict");
+        const module = new WebAssembly.Module(require("node:fs").readFileSync(0));
+        assert.deepEqual(WebAssembly.Module.imports(module), []);
+        const api = new WebAssembly.Instance(module).exports;
+        function put(text) {
+            const bytes = new TextEncoder().encode(text + String.fromCharCode(0));
+            const pointer = api.malloc(bytes.length);
+            new Uint8Array(api.memory.buffer).set(bytes, pointer);
+            return pointer;
+        }
+        function read(pointer) {
+            const bytes = new Uint8Array(api.memory.buffer);
+            return new TextDecoder().decode(bytes.subarray(pointer, bytes.indexOf(0, pointer)));
+        }
+        const prefix = "valareborn-ints:age,score:";
+        const state = put(prefix + "18,-2147483648");
+        assert.equal(api.vr_text_validate(state), 1);
+        assert.match(read(api.vr_text_view(state)), /age: 18; score: -2147483648/);
+        const after = api.vr_text_dispatch(state, 1, put(""));
+        assert.equal(read(after), prefix + "41,2147483647");
+        assert.match(read(api.vr_text_view(after)), /age: 41; score: 2147483647/);
+        for (const invalid of ["18", "valareborn-ints:score,age:18,0", prefix + "18,2147483648",
+                              prefix + "18,-0", prefix + "18,", prefix + "18,0,1"]) {
+            const pointer = put(invalid);
+            assert.equal(api.vr_text_validate(pointer), 0);
+            assert.equal(api.vr_text_dispatch(pointer, 1, put("")), 0);
+        }
+    """], input=multi_wasm, check=True, timeout=5)
+
     broken = wasm_source.replace("age = 41;", 'GLib.Environment.get_variable ("USER");')
     page.write_text(broken, encoding="utf-8")
     line = broken[:broken.index("GLib.")].count("\n") + 1
     wait_for(lambda: f"pages/home.vr:{line}" in log_text(log))
     home = request(port, "GET", "/")
-    assert module in home and "<h1>Bienvenue - age: 18</h1>" in home
+    assert multi_module in home and "age: 18; score: -2147483648" in home
     page.write_text(source, encoding="utf-8")
     wait_for(lambda: 'data-vr-mode="server"' in request(port, "GET", "/"))
 
