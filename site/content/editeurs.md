@@ -60,12 +60,26 @@ ou utilise le chemin défini par le réglage utilisateur
 `valaReborn.valaLanguageServerPath`. Aucun build Meson préalable n’est requis :
 le serveur travaille sur le Vala généré pour la page et utilise les bindings
 ValaReborn du paquet installé. Les suggestions restent disponibles pendant
-la saisie d’une interpolation ou d’un bloc `@code` incomplet. Les diagnostics
-Vala proviennent directement de `valac`, sur l’instantané du tampon en cours
-d’édition, même en l’absence du serveur de langage.
-Les symboles de `main.vala`, des autres pages et des dépendances ajoutées
-au projet ne sont pas inclus dans cette analyse. Les messages qui portent
-uniquement sur le code généré ne figurent pas dans **Problèmes**.
+la saisie d’une interpolation ou d’un bloc `@code` incomplet.
+Les diagnostics Vala proviennent directement de `valac`, sur l’instantané
+du tampon en cours d’édition, même en l’absence du serveur de langage.
+Avec l’extension construite à partir de ces sources, vous pouvez ajouter dans
+`.vscode/settings.json` les paquets Vala et les sources du projet à inclure
+dans l’analyse, par exemple :
+
+```json
+{
+  "valaReborn.valaPackages": ["json-glib-1.0"],
+  "valaReborn.diagnosticSources": ["main.vala", "pages/home.vr", "pages/counter.vr"]
+}
+```
+
+Les paquets servent aux diagnostics et à la complétion. Les chemins `.vala`
+et `.vr`, relatifs au dossier de travail ouvert, ajoutent leurs symboles
+aux diagnostics ; l’extension lit leurs versions enregistrées. La page
+active est analysée avec son tampon, même si elle figure dans cette liste.
+Les messages portant uniquement sur le code généré ne figurent pas dans
+**Problèmes**.
 
 Pour fabriquer le `.vsix` depuis les sources, avec Node.js 22+ et Python 3 :
 

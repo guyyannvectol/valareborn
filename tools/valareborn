@@ -4,6 +4,7 @@
 import argparse
 from graphlib import CycleError, TopologicalSorter
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
@@ -245,6 +246,28 @@ def column_rename(value):
     return table, old_column, new_column
 
 
+def column_default(value):
+    qualified, separator, literal = value.partition("=")
+    table, dot, column = qualified.partition(".")
+    if not separator or not dot or not all(IDENTIFIER.fullmatch(name) for name in (table, column)):
+        raise argparse.ArgumentTypeError("valeur par défaut attendue : TABLE.COLONNE=VALEUR")
+    return (table, column), literal
+
+
+def required_column_operation(table, column, kind, parameters, value):
+    if kind == "boolean" and value in ("true", "false"):
+        arguments = value
+    elif kind == "integer" and re.fullmatch(r"-?[0-9]{1,19}", value) and -(2**63) <= int(value) < 2**63:
+        # Vala requires the minus sign to be applied to a representable literal.
+        arguments = "int64.MIN" if int(value) == -(2**63) else f"{int(value)}L"
+    elif kind == "text" and value.strip(" \t\r\n\v\f") and len(value) <= int(parameters[0]) \
+            and all(char.isprintable() or char == " " for char in value):
+        arguments = f"{parameters[0]}, {json.dumps(value, ensure_ascii=False)}"
+    else:
+        raise RuntimeError(f"valeur par défaut invalide pour {table}.{column} ({kind})")
+    return f'        new SchemaOperation.add_required_{kind}_column ("{table}", "{column}", {arguments})'
+
+
 def read_snapshot(path):
     try:
         lines = path.read_text(encoding="ascii").removesuffix("\n").split("\n")
@@ -383,7 +406,7 @@ def validate_column_renames(old_tables, tables, renames):
     return mappings
 
 
-def migration_operations(previous, current, renames):
+def migration_operations(previous, current, renames, defaults, *, check):
     old_tables, old_relations, old_indexes = previous
     tables, relations, indexes = current
     removed_tables = old_tables.keys() - tables.keys()
@@ -396,6 +419,9 @@ def migration_operations(previous, current, renames):
         raise RuntimeError(f"relations modifiées : {', '.join(changed_relations)} ; migration manuelle requise")
 
     column_renames = validate_column_renames(old_tables, tables, renames)
+    defaults_by_column = dict(defaults)
+    if len(defaults_by_column) != len(defaults):
+        raise RuntimeError("plusieurs valeurs par défaut pour la même colonne")
     new_tables = tables.keys() - old_tables.keys()
     new_relations = relations.keys() - old_relations.keys()
     for table in sorted(new_tables | new_relations):
@@ -429,12 +455,26 @@ def migration_operations(previous, current, renames):
                                    " ; migration manuelle requise")
         for column in sorted(columns.keys() - old_columns.keys()):
             kind, nullability, *parameters = columns[column]
+            if nullability == "required" and kind in ("boolean", "integer", "text"):
+                key = (table, column)
+                if key in defaults_by_column:
+                    operations.append(required_column_operation(
+                        table, column, kind, parameters, defaults_by_column.pop(key)))
+                    continue
+                if check:
+                    operations.append("")  # Report drift without needing a value for the new column.
+                    continue
+                raise RuntimeError(f"ajout non pris en charge sans --default : {table}.{column}")
             if nullability != "nullable" or kind not in ("integer", "text", "foreign_key"):
                 raise RuntimeError(f"ajout non pris en charge : {table}.{column} ; migration manuelle requise")
             if kind == "foreign_key":
                 parameters = [f'"{parameters[0]}"']
             arguments = ", ".join([f'"{table}"', f'"{column}"', *parameters])
             operations.append(f"        new SchemaOperation.add_nullable_{kind}_column ({arguments})")
+
+    if defaults_by_column:
+        table, column = min(defaults_by_column)
+        raise RuntimeError(f"--default exige une nouvelle colonne obligatoire scalaire : {table}.{column}")
 
     for name in sorted(old_indexes):
         if name not in indexes:
@@ -464,8 +504,8 @@ def migration_operations(previous, current, renames):
     return operations
 
 
-def make_migration(previous, current, version, output, renames, *, check=False):
-    operations = migration_operations(read_snapshot(previous), read_snapshot(current), renames)
+def make_migration(previous, current, version, output, renames, defaults, *, check=False):
+    operations = migration_operations(read_snapshot(previous), read_snapshot(current), renames, defaults, check=check)
     if not operations:
         return
     if check:
@@ -511,6 +551,8 @@ def main():
     migrations.add_argument("--check", action="store_true", help="signaler les écarts sans écrire de migration")
     migrations.add_argument("--rename-column", metavar="TABLE.ANCIENNE:NOUVELLE", type=column_rename,
                             action="append", default=[], help="déclarer un renommage de colonne (répétable)")
+    migrations.add_argument("--default", metavar="TABLE.COLONNE=VALEUR", type=column_default,
+                            action="append", default=[], help="valeur SQL pour une nouvelle colonne obligatoire (répétable)")
     args = parser.parse_args()
     try:
         if args.command == "run":
@@ -519,9 +561,12 @@ def main():
             if args.check:
                 if args.version is not None or args.output is not None:
                     migrations.error("--check est incompatible avec --version et --output")
+                if args.default:
+                    migrations.error("--check est incompatible avec --default")
             elif args.version is None or args.output is None:
                 migrations.error("--version et --output sont requis hors --check")
-            make_migration(args.previous, args.current, args.version, args.output, args.rename_column, check=args.check)
+            make_migration(args.previous, args.current, args.version, args.output, args.rename_column, args.default,
+                           check=args.check)
         else:
             create_project(args.dossier.expanduser().absolute())
             print(f"Application créée dans {args.dossier}. Lancez valareborn run depuis ce dossier.")

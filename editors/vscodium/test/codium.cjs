@@ -253,6 +253,25 @@ async function run() {
         );
         assert(!result.items.some(item => item.kind === vscode.CompletionItemKind.Method));
     }
+    const helperUri = vscode.Uri.joinPath(root, 'helper.vala');
+    writeFileSync(helperUri.fsPath, 'string project_label () { return ""; }\n');
+    const config = vscode.workspace.getConfiguration('valaReborn', document);
+    await config.update('valaPackages', ['json-glib-1.0'], vscode.ConfigurationTarget.Workspace);
+    await setSource('@component CounterPage\n\n<p>{{ label () }}</p>\n' +
+        '@code {\n    string label () {\n        var parser = new Json.Parser ();\n' +
+        '        return parser.get_root () == null ? project_label () : "";\n    }\n}\n');
+    await diagnostics('project_label', 'valac', 'does not exist');
+    await config.update('diagnosticSources', ['helper.vala', 'pages/counter.vr'], vscode.ConfigurationTarget.Workspace);
+    await diagnostics();
+
+    const helper = await vscode.workspace.openTextDocument(helperUri);
+    const helperEditor = await vscode.window.showTextDocument(helper);
+    const nameStart = helper.getText().indexOf('project_label');
+    assert(await helperEditor.edit(edit => edit.replace(new vscode.Range(
+        helper.positionAt(nameStart), helper.positionAt(nameStart + 'project_label'.length),
+    ), 'renamed_label')));
+    assert(await helper.save());
+    await diagnostics('project_label', 'valac', 'does not exist');
     assert(document.isDirty);
     console.log(`VSCodium: VSIX, mode de rendu, HTML, diagnostics .vr/Vala${process.env.VR_TEST_VLS
         ? ', complétion VLS dans @code et interpolation' : ''}.`);

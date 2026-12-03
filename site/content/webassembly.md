@@ -51,8 +51,10 @@ build de cette page n’utilise aucun outil WebAssembly.
 
 ## Sous-ensemble de compilation automatique
 
-- Sans `@state`, le chemin du compteur accepte au plus un champ `int`,
-  une interpolation `{{ champ.to_string () }}` et des clics sans donnée.
+- Sans `@state`, le chemin du compteur accepte plusieurs champs `int`,
+  des interpolations `{{ champ.to_string () }}` et des clics sans donnée.
+  Avec plusieurs champs, renommer ou réordonner les déclarations rend
+  l’ancien état incompatible avec le nouveau module.
 - `@state items v1` déclare un unique tableau mutable `VrListItem[] items`,
   initialement vide. Le type généré a deux champs `string`, `id` et `text`.
   Le nom de collection est un identifiant Vala ; la version comporte 1 à
