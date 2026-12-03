@@ -158,14 +158,19 @@ Pour remplir des données existantes, ajouter une colonne obligatoire ou une con
 
 ### Proposer une migration à partir des modèles
 
-`valareborn makemigrations` compare deux instantanés produits par
-`ModelSnapshot.capture`. Pour un projet existant, capturez d’abord les modèles
-qui correspondent à son historique de migrations. Fournissez tous les modèles
-du projet et, le cas échéant, les relations `ManyToMany` en deuxième argument.
-Versionnez l’instantané de référence avec les migrations. La capture ignore les
-libellés d’affichage et l’ordre des déclarations ; elle n’ouvre aucune base.
-Le fichier texte liste les tables, colonnes et relations par nom et commence
-par un en-tête de format versionné.
+Depuis ValaReborn 0.6.0, `valareborn makemigrations` compare deux instantanés
+produits par `ModelSnapshot.capture`. Cette méthode lit les déclarations Vala
+et la CLI lit uniquement les deux fichiers : ni la capture ni la génération ne
+se connectent à une base. La proposition couvre uniquement les ajouts de
+colonnes entières nullables à des tables existantes.
+
+Pour établir la référence d’un projet existant, partez de la révision des
+modèles qui correspond à son historique de migrations avant votre
+modification. Fournissez tous les modèles du projet et, le cas échéant, les
+relations `ManyToMany` en deuxième argument. Versionnez l’instantané de
+référence avec les migrations. Le fichier texte liste les tables, colonnes et
+relations par nom et commence par un en-tête de format versionné. Les libellés
+d’affichage et l’ordre des déclarations n’influencent pas la comparaison.
 
 L’exemple ci-dessous ajoute `tasks.estimate`, un entier nullable, à une table
 déjà peuplée. Placez le code dans `exemple-taches.vala`. Les migrations 1 et 2
@@ -226,8 +231,18 @@ int main (string[] args) {
 }
 ```
 
-Depuis la racine du dépôt, avec ValaReborn compilé dans `build`, compilez
-l’exemple, peuplez une base de test neuve et créez l’instantané de référence :
+Avec le paquet Debian installé, définissez la commande de compilation comme
+suit dans le répertoire où vous avez enregistré l’exemple :
+
+```sh
+compiler_taches() {
+    valac --pkg=valareborn --pkg=gio-2.0 --pkg=libsoup-3.0 \
+        -o exemple-taches exemple-taches.vala "$@"
+}
+```
+
+Si vous utilisez plutôt les sources, placez l’exemple à la racine du dépôt,
+compilez ValaReborn dans `build`, puis utilisez cette variante :
 
 ```sh
 compiler_taches() {
@@ -235,10 +250,20 @@ compiler_taches() {
         -X -Ibuild -X -Lbuild -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto \
         -o exemple-taches exemple-taches.vala "$@"
 }
-compiler_taches
-./exemple-taches seed
-./exemple-taches snapshot > models.snapshot
 ```
+
+Compilez l’exemple et capturez l’instantané de référence avant de modifier le
+modèle. Ajoutez cet instantané au dépôt avec l’historique auquel il correspond :
+
+```sh
+compiler_taches
+./exemple-taches snapshot > models.snapshot
+git add models.snapshot
+```
+
+Vous pouvez ensuite exécuter `./exemple-taches seed` une fois pour peupler
+une base de test neuve avant la migration. Cette étape utilise SQLite ; elle
+n’est pas nécessaire pour générer la proposition.
 
 Dans `exemple-taches.vala`, ajoutez une virgule après `new ForeignKey (…)`
 puis ajoutez ce champ à `tasks` :
@@ -248,12 +273,13 @@ new IntegerField.optional ("estimate", "Estimation")
 ```
 
 Recompilez et capturez le nouvel état dans un **autre fichier**. Donnez à
-`--version` le prochain numéro dans votre historique :
+`--version` le prochain numéro dans votre historique. Si vous travaillez
+depuis les sources, remplacez `valareborn` par `./tools/valareborn` :
 
 ```sh
 compiler_taches
 ./exemple-taches snapshot > models.next.snapshot
-./tools/valareborn makemigrations models.snapshot models.next.snapshot \
+valareborn makemigrations models.snapshot models.next.snapshot \
     --version 3 --output migration_3.vala
 diff -u models.snapshot models.next.snapshot
 cat migration_3.vala
@@ -267,8 +293,11 @@ Cette opération préserve la contrainte d’entier signé 64 bits sur les deux
 moteurs, y compris le contrôle de type sur SQLite. Elle n’a pas de valeur par
 défaut : les tâches déjà présentes ont `NULL`.
 
-Une fois la proposition approuvée, compilez-la avec l’application et
-**appliquez-la explicitement** :
+Une fois la proposition approuvée, compilez-la avec l’application. La
+commande `migrate` de l’exemple ajoute `migration_3 ()` après les migrations
+1 et 2, inchangées, puis appelle **explicitement** `db.migrate (history)`.
+Si vous avez peuplé la base de test, vérifiez que la ligne et sa relation
+sont conservées :
 
 ```sh
 compiler_taches -D MIGRATION_RELUE migration_3.vala
@@ -282,18 +311,23 @@ Le résultat est `Maquette|Refonte|NULL`. Le second lancement ne réapplique
 aucune migration. Le même fichier Vala fonctionne avec `Database.postgres`
 en utilisant la configuration PostgreSQL de l’application.
 
-Après validation, promouvez le nouvel instantané avec
-`mv models.next.snapshot models.snapshot`. Versionnez **`models.snapshot`
-et `migration_3.vala`** avec la modification du modèle ; l’ancien état reste
-dans Git. La commande de génération ne modifie aucun instantané, n’écrase
-aucun fichier de migration et n’applique jamais la proposition. Deux états
+Après validation, remplacez l’instantané de référence par le nouvel état et
+versionnez-le avec la migration relue et la modification du modèle :
+
+```sh
+mv models.next.snapshot models.snapshot
+git add models.snapshot migration_3.vala exemple-taches.vala
+```
+
+La référence versionnée servira à la prochaine comparaison. La commande ne
+modifie aucun instantané et n’écrase aucun fichier de migration. Deux états
 identiques ne produisent aucun fichier.
 
-Seuls les ajouts d’entiers nullables à des tables existantes sont proposés.
-Une suppression, un renommage (vu comme un nom disparu), un changement de
-type, de contrainte ou de relation, ou un autre ajout non pris en charge
-fait échouer toute la génération. Les index et autres objets SQL qui ne
-sont pas décrits par les modèles relèvent des migrations écrites à la main.
+Une table ajoutée ou supprimée, une colonne supprimée ou renommée, un
+changement de type, de contrainte ou de relation, ou un autre ajout non pris
+en charge fait échouer toute la génération. Écrivez alors une nouvelle
+migration à la main. Les index et autres objets SQL qui ne sont pas décrits
+par les modèles relèvent eux aussi des migrations écrites à la main.
 
 ### Mettre à niveau la démo vers 0.4.0
 
