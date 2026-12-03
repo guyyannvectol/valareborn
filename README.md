@@ -743,6 +743,13 @@ existantes, créer un `AuthStore` avec la base migrée, puis partager un `AdminA
 entre les appels à `mount_admin` sous un même préfixe. Monter la page d’accueil
 de l’administration à ce préfixe : c’est la destination après connexion.
 
+Pour ajouter des colonnes entières nullables à des tables existantes,
+`ModelSnapshot.capture` et `valareborn makemigrations` permettent de préparer
+une proposition sans connexion à une base. Le
+[guide des données](site/content/donnees.md#proposer-une-migration-à-partir-des-modèles)
+montre comment versionner l’instantané, relire la proposition et appliquer
+explicitement la migration avec `Database.migrate`.
+
 ### Travail SQL hors de la boucle serveur
 
 La connexion admin (y compris PBKDF2), la déconnexion, les listes
