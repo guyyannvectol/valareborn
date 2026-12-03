@@ -40,9 +40,9 @@ def check_proposals(work, cli, fixture):
         state.write_bytes(subprocess.check_output([fixture, "snapshot", variant], cwd=work))
         return state
 
-    def propose(previous, current, output):
+    def propose(previous, current, output, *options, version=5):
         return subprocess.run(
-            [*cli, "makemigrations", previous, current, "--version", "5", "--output", output],
+            [*cli, "makemigrations", previous, current, "--version", str(version), "--output", output, *options],
             cwd=work, capture_output=True, text=True,
         )
 
@@ -113,7 +113,8 @@ def check_proposals(work, cli, fixture):
     assert multiple.count("new SchemaOperation.") == 3
     assert multiple.index('"cost"') < multiple.index('"estimate"') < multiple.index('"notes"')
     indexed = check_index_proposals(work, fixture, propose, snapshot, previous)
-    return check_table_proposals(work, propose, snapshot, previous, indexed)
+    migration, tables = check_table_proposals(work, propose, snapshot, previous, indexed)
+    return migration, check_column_renames(work, propose, tables)
 
 
 def check_index_proposals(work, fixture, propose, snapshot, previous):
@@ -244,6 +245,64 @@ def check_table_proposals(work, propose, snapshot, previous, indexed):
     assert relation_source.count("new SchemaOperation.") == 2
     assert 'create_many_to_many_table ("project_tags", "projects", "tags")' in relation_source
     assert 'create_index ("project_tags", "project_tags_target_idx", { "target_id" })' in relation_source
+    return output, current
+
+
+def check_column_renames(work, propose, tables):
+    renamed = work / "renamed-columns.snapshot"
+    contents = tables.read_bytes().replace(b"\tnotes\t", b"\tdetails\t").replace(b"\testimate\t", b"\tduration\t")
+    renamed.write_bytes(contents)
+    rejected = work / "rejected-rename.vala"
+    result = propose(tables, renamed, rejected, version=6)
+    assert result.returncode != 0 and "colonne supprimée" in result.stderr and not rejected.exists(), result
+
+    text = ("--rename-column", "tasks.notes:details")
+    integer = ("--rename-column", "tasks.estimate:duration")
+    output = work / "migration_6.vala"
+    result = propose(tables, renamed, output, *text, *integer, version=6)
+    assert result.returncode == 0, result
+    source = output.read_text(encoding="utf-8")
+    assert source.count("new SchemaOperation.") == 2
+    estimate = 'new SchemaOperation.rename_column ("tasks", "estimate", "duration")'
+    notes = 'new SchemaOperation.rename_column ("tasks", "notes", "details")'
+    assert source.index(estimate) < source.index(notes)
+    copy = work / "rename-copy.vala"
+    result = propose(tables, renamed, copy, *integer, *text, version=6)
+    assert result.returncode == 0 and copy.read_bytes() == output.read_bytes(), result
+    result = propose(tables, renamed, output, *text, *integer, version=6)
+    assert result.returncode != 0 and output.read_text(encoding="utf-8") == source, result
+
+    for options, message in (
+        (("--rename-column", "tasks:details"), "renommage attendu"),
+        (("--rename-column", "tasks.notes:notes"), "noms de colonnes"),
+        (("--rename-column", "tasks.id:details"), "différents de id"),
+        (("--rename-column", "tasks.summary:details"), "la source"),
+        (("--rename-column", "tasks.project_id:details"), "la source"),
+        (("--rename-column", "tasks.notes:project_id"), "la destination"),
+        (("--rename-column", "tasks.notes:missing"), "la destination"),
+        (("--rename-column", "tasks.notes:estimate", *integer), "la destination"),
+        ((*text, *text), "déclaration en double ou ambiguë"),
+        ((*integer, "--rename-column", "tasks.notes:duration"), "déclaration en double ou ambiguë"),
+    ):
+        result = propose(tables, renamed, rejected, *options, version=6)
+        assert result.returncode != 0 and message in result.stderr and not rejected.exists(), result
+
+    modified = work / "modified-rename.snapshot"
+    for candidate, message in (
+        (contents.replace(b"details\ttext\tnullable\t4\n", b"details\ttext\tnullable\t5\n"),
+         "la définition de la colonne a changé"),
+        (contents.replace(b"details\tproject_id\n", b"project_id\tdetails\n"), "index modifié : tasks_notes_idx"),
+    ):
+        modified.write_bytes(candidate)
+        result = propose(tables, modified, rejected, *text, *integer, version=6)
+        assert result.returncode != 0 and message in result.stderr and not rejected.exists(), result
+
+    modified.write_bytes(contents + b"index\ttasks\ttasks_duration_idx\tduration\n")
+    mixed = work / "mixed-rename.vala"
+    result = propose(tables, modified, mixed, *text, *integer, version=6)
+    assert result.returncode == 0, result
+    mixed_source = mixed.read_text(encoding="utf-8")
+    assert mixed_source.index(estimate) < mixed_source.index('create_index ("tasks", "tasks_duration_idx"')
     return output
 
 
@@ -256,12 +315,14 @@ def main(compiler, cli, fixture):
         schema = "proposals_" + uuid4().hex
         fresh_schema = "proposals_" + uuid4().hex
         try:
-            migration = check_proposals(work, cli, snapshot_fixture)
+            migration, rename = check_proposals(work, cli, snapshot_fixture)
             upgraded_fixture = work / "upgraded-fixture"
-            build_fixture(compiler, fixture, upgraded_fixture, "-D", "GENERATED", migration)
+            build_fixture(compiler, fixture, upgraded_fixture, "-D", "GENERATED", migration, rename)
             subprocess.run([snapshot_fixture, "seed", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "apply", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "again", schema], cwd=work, check=True)
+            subprocess.run([upgraded_fixture, "rename", schema], cwd=work, check=True)
+            subprocess.run([upgraded_fixture, "rename", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "fresh", fresh_schema], cwd=work, check=True)
         finally:
             if postgres:
