@@ -49,7 +49,7 @@ for backend in sqlite postgres; do
     compile -D CANDIDATE -o capture
     ./capture snapshot > current.snapshot
     valareborn makemigrations previous.snapshot current.snapshot --default tasks.archived=false \
-        --default tasks.priority=3 "--default tasks.status=À relire" \
+        --default tasks.priority=3 --default "tasks.status=À relire" \
         --version 3 --output migration_3.vala
     ./legacy-project before-upgrade
     compile -D CANDIDATE -D REVIEWED -o upgraded-project migration_3.vala
