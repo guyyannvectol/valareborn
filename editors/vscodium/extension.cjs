@@ -306,7 +306,8 @@ function activate(context) {
             const folder = vscode.workspace.getWorkspaceFolder(saved.uri);
             if (folder) {
                 for (const document of states.keys()) {
-                    if (document !== saved && vscode.workspace.getWorkspaceFolder(document.uri) === folder &&
+                    const documentFolder = vscode.workspace.getWorkspaceFolder(document.uri);
+                    if (document !== saved && documentFolder?.uri.toString() === folder.uri.toString() &&
                         vscode.workspace.getConfiguration('valaReborn', document).get('diagnosticSources')?.length) {
                         schedule(document, 0);
                     }
