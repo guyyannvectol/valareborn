@@ -379,6 +379,66 @@ def check_required_columns(work, cli):
     return output
 
 
+def check_unique_indexes(work, cli, fixture):
+    previous = work / "unique-before.snapshot"
+    current = work / "unique-after.snapshot"
+    output = work / "migration_8.vala"
+    captured = subprocess.check_output([fixture, "snapshot", "unique-indexes"], cwd=work)
+    assert captured.startswith(b"valareborn-model-snapshot\t3\n")
+    ordinary = b"index\ttasks\ttasks_notes_idx\tdetails\tproject_id\n"
+    simple = b"unique_index\tprojects\tprojects_name_unique\tname\n"
+    compound = b"unique_index\ttasks\ttasks_project_details_unique\tproject_id\tdetails\n"
+    assert captured.endswith(simple + ordinary + compound)
+    baseline = captured.replace(simple, b"").replace(compound, b"").replace(b"snapshot\t3\n", b"snapshot\t2\n")
+    previous.write_bytes(baseline)
+    current.write_bytes(captured)
+    command = [*cli, "makemigrations", previous, current]
+    drift = subprocess.run([*command, "--check"], capture_output=True, text=True)
+    assert drift.returncode == 1 and "une migration est nécessaire" in drift.stderr, drift
+    subprocess.run([*command, "--version", "8", "--output", output], check=True)
+    source = output.read_text(encoding="utf-8")
+    assert source.count("new SchemaOperation.") == 2
+    assert 'create_unique_index ("projects", "projects_name_unique", { "name" })' in source
+    assert 'create_unique_index ("tasks", "tasks_project_details_unique", { "project_id", "details" })' in source
+
+    before_backwards = work / "unique-equivalent-v3.snapshot"
+    before_backwards.write_bytes(baseline.replace(b"snapshot\t2\n", b"snapshot\t3\n"))
+    subprocess.run([*cli, "makemigrations", previous, before_backwards, "--check"], check=True)
+
+    extended = work / "unique-new-table.snapshot"
+    extended.write_bytes(captured + b"table\treleases\ncolumn\treleases\tname\ttext\trequired\t200\n"
+                         b"unique_index\treleases\treleases_name_unique\tname\n")
+    new_table = work / "unique-new-table.vala"
+    subprocess.run([*cli, "makemigrations", current, extended, "--version", "9", "--output", new_table], check=True)
+    operations = new_table.read_text(encoding="utf-8")
+    assert operations.index('create_table ("releases"') < operations.index('create_unique_index ("releases"')
+
+    renamed = work / "unique-rename.snapshot"
+    renamed.write_bytes(captured.replace(b"\tdetails\t", b"\tremark\t").replace(b"\tdetails\n", b"\tremark\n"))
+    renamed_file = work / "unique-rename.vala"
+    subprocess.run([*cli, "makemigrations", current, renamed, "--rename-column", "tasks.details:remark",
+                    "--version", "9", "--output", renamed_file], check=True)
+    operations = renamed_file.read_text(encoding="utf-8")
+    assert operations.count("new SchemaOperation.") == 1
+    assert 'rename_column ("tasks", "details", "remark")' in operations
+
+    for candidate, message in (
+        (captured.replace(compound, compound.replace(b"unique_index", b"index")), "index modifié"),
+        (captured.replace(compound, compound.replace(b"project_id\tdetails", b"details\tproject_id")), "index modifié"),
+        (captured + simple.replace(b"unique_index", b"index"), "index invalide ou en double"),
+        (captured.replace(b"snapshot\t3\n", b"snapshot\t2\n"), "entrée d’instantané inconnue"),
+    ):
+        changed = work / "unique-invalid.snapshot"
+        changed.write_bytes(candidate)
+        refused = subprocess.run([*cli, "makemigrations", current, changed, "--check"],
+                                 capture_output=True, text=True)
+        assert refused.returncode == 1 and message in refused.stderr, refused
+    collision = subprocess.run([fixture, "snapshot", "unique-index-collision"], cwd=work,
+                               capture_output=True, text=True)
+    assert collision.returncode != 0 and "tasks_title_idx" in collision.stderr and not collision.stdout
+    return output
+
+
 def main(compiler, cli, fixture):
     with tempfile.TemporaryDirectory(prefix="valareborn-proposals-") as directory:
         work = Path(directory)
@@ -391,8 +451,9 @@ def main(compiler, cli, fixture):
         try:
             migration, rename = check_proposals(work, cli, snapshot_fixture)
             required = check_required_columns(work, cli)
+            unique = check_unique_indexes(work, cli, snapshot_fixture)
             upgraded_fixture = work / "upgraded-fixture"
-            build_fixture(compiler, fixture, upgraded_fixture, "-D", "GENERATED", migration, rename, required)
+            build_fixture(compiler, fixture, upgraded_fixture, "-D", "GENERATED", migration, rename, required, unique)
             subprocess.run([snapshot_fixture, "seed", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "apply", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "again", schema], cwd=work, check=True)
@@ -400,6 +461,7 @@ def main(compiler, cli, fixture):
             subprocess.run([upgraded_fixture, "rename", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "fresh", fresh_schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "required", schema], cwd=work, check=True)
+            subprocess.run([upgraded_fixture, "unique", schema], cwd=work, check=True)
         finally:
             if postgres:
                 for test_schema in (schema, fresh_schema):

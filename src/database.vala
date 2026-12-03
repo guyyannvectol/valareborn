@@ -215,6 +215,17 @@ namespace ValaReborn {
 
         public SchemaOperation.create_index (string table, string index_name, string[] columns)
                                              throws DatabaseError {
+            this.index (table, index_name, columns, false);
+        }
+
+        /** Creates a unique index, failing if existing non-NULL keys are duplicated. */
+        public SchemaOperation.create_unique_index (string table, string index_name, string[] columns)
+                                                    throws DatabaseError {
+            this.index (table, index_name, columns, true);
+        }
+
+        private SchemaOperation.index (string table, string index_name, string[] columns, bool unique)
+                                       throws DatabaseError {
             string quoted_table = quote_table (table);
             string quoted_index = quote_identifier (index_name);
             if (index_name == "vr_migrations")
@@ -229,7 +240,7 @@ namespace ValaReborn {
                 // SQLite can interpret an unknown double-quoted column as a string literal.
                 sqlite_columns[i] = "[" + columns[i] + "]";
             }
-            string prefix = "CREATE INDEX %s ON %s (".printf (quoted_index, quoted_table);
+            string prefix = "CREATE %sINDEX %s ON %s (".printf (unique ? "UNIQUE " : "", quoted_index, quoted_table);
             sqlite = prefix + string.joinv (", ", sqlite_columns) + ")";
             postgres = prefix + string.joinv (", ", postgres_columns) + ")";
         }
@@ -726,10 +737,12 @@ namespace ValaReborn {
     internal sealed class ModelIndex : Object {
         internal string name;
         internal string[] columns;
+        internal bool unique;
 
-        internal ModelIndex (string name, string[] columns) {
+        internal ModelIndex (string name, string[] columns, bool unique) {
             this.name = name;
             this.columns = columns;
+            this.unique = unique;
         }
     }
 
@@ -790,6 +803,15 @@ namespace ValaReborn {
 
         /** Declares an ordinary index for ModelSnapshot; creation requires a migration. */
         public void add_index (string name, string[] index_columns) throws DatabaseError {
+            declare_index (name, index_columns, false);
+        }
+
+        /** Declares a unique index for ModelSnapshot; creation requires a migration. */
+        public void add_unique_index (string name, string[] index_columns) throws DatabaseError {
+            declare_index (name, index_columns, true);
+        }
+
+        private void declare_index (string name, string[] index_columns, bool unique) throws DatabaseError {
             if (!is_identifier (name) || name == "vr_migrations" || name.has_prefix ("sqlite_")
                 || name == table_name || indexes.contains (name) || index_columns.length == 0)
                 throw new DatabaseError.INVALID_MODEL ("Index invalide ou en double : " + name);
@@ -798,7 +820,7 @@ namespace ValaReborn {
                 if (column == null || (column != "id" && !field_by_name.contains (column)) || !seen.add (column))
                     throw new DatabaseError.INVALID_MODEL ("Colonne d’index invalide ou en double : " + (column ?? ""));
             }
-            indexes.insert (name, new ModelIndex (name, index_columns));
+            indexes.insert (name, new ModelIndex (name, index_columns, unique));
         }
 
         internal List<unowned ModelIndex> get_indexes () { return indexes.get_values (); }

@@ -23,7 +23,8 @@ private Model make_tasks (Model projects, string variant, Model? releases = null
         fields += new IntegerField.optional ("cost", "Coût");
     if (variant != "before" && variant != "integer-only") {
         fields += variant == "required-text" ? new TextField ("notes", "Notes", NOTES_MAX)
-            : new TextField.optional ("notes", "Notes", variant == "optional-length" ? NOTES_MAX + 1 : NOTES_MAX);
+            : new TextField.optional (variant == "unique-indexes" ? "details" : "notes", "Notes",
+                variant == "optional-length" ? NOTES_MAX + 1 : NOTES_MAX);
     }
     if (variant == "reverse" || variant == "indexes-reverse") {
         fields = { fields[3], fields[2], fields[1], fields[0] };
@@ -73,6 +74,13 @@ private void snapshot (Model projects, Model tags, string variant) throws Databa
     } else if (variant == "index-duplicate-name") {
         tasks.add_index ("shared_idx", { "title" });
         project_model.add_index ("shared_idx", { "id" });
+    } else if (variant == "unique-indexes") {
+        tasks.add_index ("tasks_notes_idx", { "details", "project_id" });
+        tasks.add_unique_index ("tasks_project_details_unique", { "project_id", "details" });
+        project_model.add_unique_index ("projects_name_unique", { "name" });
+    } else if (variant == "unique-index-collision") {
+        tasks.add_index ("tasks_title_idx", { "title" });
+        tasks.add_unique_index ("tasks_title_idx", { "title" });
     }
     var links = new ManyToMany ("task_tags", tasks, variant == "relation" ? project_model : tags);
     ManyToMany[] relations = { links };
@@ -99,11 +107,12 @@ private void snapshot (Model projects, Model tags, string variant) throws Databa
 }
 
 #if GENERATED
-private void check_index (Database db, bool sqlite, string table, string name, string[] expected_columns)
+private void check_index (Database db, bool sqlite, string table, string name, string[] expected_columns,
+                          bool unique = false)
                           throws DatabaseError {
     if (sqlite) {
         var index = db.query ("SELECT [unique] FROM pragma_index_list($1) WHERE name = $2", { table, name });
-        assert (index.length == 1 && index[0].get_integer (0) == 0);
+        assert (index.length == 1 && index[0].get_integer (0) == (unique ? 1 : 0));
         var columns = db.query ("SELECT name FROM pragma_index_info($1) ORDER BY seqno", { name });
         assert (columns.length == expected_columns.length);
         for (int i = 0; i < columns.length; i++)
@@ -111,7 +120,7 @@ private void check_index (Database db, bool sqlite, string table, string name, s
     } else {
         var index = db.query ("SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema()"
             + " AND tablename = $1 AND indexname = $2", { table, name });
-        assert (index.length == 1 && index[0].get (0).has_prefix ("CREATE INDEX ")
+        assert (index.length == 1 && index[0].get (0).has_prefix (unique ? "CREATE UNIQUE INDEX " : "CREATE INDEX ")
             && index[0].get (0).has_suffix (" USING btree (" + string.joinv (", ", expected_columns) + ")"));
     }
 }
@@ -295,6 +304,41 @@ private void check_rename (Database db, bool sqlite) throws DatabaseError {
         assert_not_reached ();
     } catch (DatabaseError.CONSTRAINT expected) {}
 }
+
+private void check_unique_indexes (Database db, bool sqlite, Migration[] history) throws DatabaseError {
+    db.query ("UPDATE tasks SET details = $1 WHERE id = 2", { NOTES_AT_LIMIT });
+    try {
+        db.migrate (history);
+        assert_not_reached ();
+    } catch (DatabaseError.CONSTRAINT expected) {}
+    var versions = db.query ("SELECT version FROM vr_migrations ORDER BY version");
+    assert (versions.length == 7 && versions[6].get_integer (0) == 7);
+    assert (db.query ("SELECT id FROM tasks WHERE details = $1", { NOTES_AT_LIMIT }).length == 2);
+    string index_query = sqlite ? "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ($1, $2)"
+        : "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexname IN ($1, $2)";
+    assert (db.query (index_query, { "projects_name_unique", "tasks_project_details_unique" }).length == 0);
+
+    db.query ("UPDATE tasks SET details = NULL WHERE id = 2");
+    db.migrate (history);
+    db.migrate (history);
+    versions = db.query ("SELECT version FROM vr_migrations ORDER BY version");
+    assert (versions.length == 8 && versions[7].get_integer (0) == 8);
+    check_index (db, sqlite, "projects", "projects_name_unique", { "name" }, true);
+    check_index (db, sqlite, "tasks", "tasks_project_details_unique", { "project_id", "details" }, true);
+    try {
+        db.query ("INSERT INTO projects (name) VALUES ('Refonte')");
+        assert_not_reached ();
+    } catch (DatabaseError.CONSTRAINT expected) {}
+    try {
+        db.query ("INSERT INTO tasks (title, project_id, details) VALUES ('Doublon', 1, $1)", { NOTES_AT_LIMIT });
+        assert_not_reached ();
+    } catch (DatabaseError.CONSTRAINT expected) {}
+    var project = db.query ("INSERT INTO projects (name) VALUES ('Autre projet') RETURNING id");
+    db.query ("INSERT INTO tasks (title, project_id, details) VALUES ('Autre projet', $1, $2)",
+        { project[0].get (0), NOTES_AT_LIMIT });
+    db.query ("INSERT INTO tasks (title, project_id) VALUES ('Détails facultatifs', 1)");
+    assert (db.query ("SELECT id FROM tasks WHERE project_id = 1 AND details IS NULL").length == 3);
+}
 #endif
 
 private void exercise (Model projects, Model tags, string command, string schema) throws Error {
@@ -335,6 +379,13 @@ private void exercise (Model projects, Model tags, string command, string schema
         }
         var links = new ManyToMany ("task_tags", tasks, tags);
         history += migration_5 ();
+        if (command == "unique") {
+            history += migration_6 ();
+            history += migration_7 ();
+            history += migration_8 ();
+            check_unique_indexes (db, dsn == null, history);
+            return;
+        }
         if (command == "rename" || command == "required") {
             history += migration_6 ();
             db.migrate (history);
