@@ -179,16 +179,19 @@ def check_table_proposals(work, propose, snapshot, previous, indexed):
     result = propose(previous, current, output)
     assert result.returncode == 0, result
     source = output.read_text(encoding="utf-8")
-    assert source.count("new SchemaOperation.") == 8
+    assert source.count("new SchemaOperation.") == 11
     table_order = [source.index(f'create_table ("{table}"') for table in ("other", "releases", "artifacts")]
     assert table_order == sorted(table_order)
     first_index = source.index('create_index ("artifacts"')
     assert table_order[-1] < first_index and source.index("add_nullable_text_column") < first_index
+    release = 'add_nullable_foreign_key_column ("tasks", "release_id", "releases")'
+    project = 'add_nullable_foreign_key_column ("tasks", "review_project_id", "projects")'
+    assert table_order[-1] < source.index(release) < source.index(project) < first_index
 
-    tables_only = work / "tables-only.vala"
-    result = propose(indexed, current, tables_only)
+    without_other_additions = work / "tables-and-foreign-keys.vala"
+    result = propose(indexed, current, without_other_additions)
     assert result.returncode == 0, result
-    assert tables_only.read_text(encoding="utf-8").count("new SchemaOperation.") == 4
+    assert without_other_additions.read_text(encoding="utf-8").count("new SchemaOperation.") == 7
     result = propose(previous, current, output)
     assert result.returncode != 0 and output.read_text(encoding="utf-8") == source, result
 
@@ -203,11 +206,22 @@ def check_table_proposals(work, propose, snapshot, previous, indexed):
         (contents.replace(b"\ttags", b"\tlabels"), ("tables supprimées ou renommées", "tags")),
         (contents + b"relation\tartifact_tags\tartifacts\ttags\n", ("relations modifiées", "artifact_tags")),
         (contents.replace(b"relation\ttask_tags\ttasks\ttags\n", b""), ("relations modifiées", "task_tags")),
+        (contents.replace(b"review_project_id\tforeign_key\tnullable\tprojects\n",
+                          b"review_project_id\tforeign_key\trequired\tprojects\n"),
+         ("ajout non pris en charge", "tasks.review_project_id")),
+        (contents.replace(b"review_project_id\tforeign_key\tnullable\tprojects\n",
+                          b"review_project_id\tforeign_key\tnullable\tmissing\n"),
+         ("cible absente", "tasks.review_project_id")),
     ):
         modified.write_bytes(candidate)
         result = propose(previous, modified, rejected)
         assert result.returncode != 0 and not rejected.exists(), result
         assert all(fragment in result.stderr for fragment in fragments), result
+    modified.write_bytes(contents.replace(b"review_project_id\tforeign_key\tnullable\tprojects\n",
+                                          b"review_project_id\tforeign_key\tnullable\ttags\n"))
+    result = propose(current, modified, rejected)
+    assert result.returncode != 0 and not rejected.exists(), result
+    assert "cible de clé étrangère modifiée : tasks.review_project_id" in result.stderr, result
     return output
 
 
