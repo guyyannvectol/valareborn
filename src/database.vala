@@ -112,6 +112,15 @@ namespace ValaReborn {
             return "CREATE TABLE " + quoted_table + " (id " + primary_key + ", " + string.joinv (", ", columns) + ")";
         }
 
+        /** Creates a junction table with cascading foreign keys and a composite primary key. */
+        public SchemaOperation.create_many_to_many_table (string table, string source, string target)
+                                                          throws DatabaseError {
+            if (table == source || table == target || table.has_prefix ("sqlite_"))
+                throw new DatabaseError.MIGRATION ("Table de liaison invalide : " + table);
+            sqlite = ManyToMany.table_statement (quote_table (table), quote_table (source), quote_table (target));
+            postgres = sqlite;
+        }
+
         public SchemaOperation.add_nullable_column (string table, string column, SchemaColumnType type)
                                                     throws DatabaseError {
             string quoted_table = quote_table (table);
@@ -575,12 +584,16 @@ namespace ValaReborn {
                 index_name = table_name.substring (0, 35) + "_"
                     + Checksum.compute_for_string (ChecksumType.SHA256, table_name).substring (0, 16) + "_target_idx";
             return new Migration (version, {
-                "CREATE TABLE " + table
-                    + " (source_id BIGINT NOT NULL REFERENCES " + source.table + " (id) ON DELETE CASCADE,"
-                    + " target_id BIGINT NOT NULL REFERENCES " + target.table + " (id) ON DELETE CASCADE,"
-                    + " PRIMARY KEY (source_id, target_id))",
+                table_statement (table, source.table, target.table),
                 "CREATE INDEX " + Model.quote (index_name) + " ON " + table + " (target_id)"
             });
+        }
+
+        internal static string table_statement (string quoted_table, string quoted_source, string quoted_target) {
+            return "CREATE TABLE " + quoted_table
+                + " (source_id BIGINT NOT NULL REFERENCES " + quoted_source + " (id) ON DELETE CASCADE,"
+                + " target_id BIGINT NOT NULL REFERENCES " + quoted_target + " (id) ON DELETE CASCADE,"
+                + " PRIMARY KEY (source_id, target_id))";
         }
 
         /** Target rows in ascending target ID order, with the usual Model column layout. */

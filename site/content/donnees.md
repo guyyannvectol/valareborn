@@ -163,7 +163,8 @@ Pour remplir des données existantes, ajouter une colonne obligatoire ou une con
 uniquement les deux fichiers : ni la capture ni la génération ne se connectent
 à une base. La proposition couvre l’ajout de colonnes entières, texte ou
 clés étrangères nullables, la création de tables pour les nouveaux modèles
-et la création d’index ordinaires sur les tables nouvelles ou existantes.
+ou relations `ManyToMany` et la création d’index ordinaires sur les tables
+nouvelles ou existantes.
 Les instantanés de ValaReborn 0.6.0 et 0.7.0 restent lisibles. Pour le texte,
 l’instantané enregistre le type, la nullabilité et la longueur maximale.
 
@@ -382,10 +383,10 @@ si la comparaison contient aussi un ajout pris en charge. Écrivez une nouvelle
 migration à la main pour modifier la contrainte.
 
 Les suppressions ou renommages de tables ou de colonnes, les changements de
-type ou de nullabilité et les changements de relations `ManyToMany` font
-également échouer la génération. Un index renommé, supprimé ou modifié (y
-compris un changement d’ordre de ses colonnes) est signalé sans produire de
-migration, même si d’autres ajouts sont possibles.
+type ou de nullabilité et les modifications, suppressions ou renommages de
+relations `ManyToMany` font également échouer la génération. Un index
+renommé, supprimé ou modifié (y compris un changement d’ordre de ses colonnes)
+est signalé sans produire de migration, même si d’autres ajouts sont possibles.
 Écrivez les migrations d’index uniques, partiels ou d’expression à la main.
 La génération n’inspecte pas la base existante : vérifiez à la relecture que
 l’index proposé ne figure pas déjà dans une migration SQL de votre historique.
@@ -515,6 +516,58 @@ par la même proposition : sa création précède l’ajout de la clé étrangè
 L’ajout d’une clé étrangère obligatoire ou la modification de la cible d’une
 clé existante requiert une migration manuelle. Après validation, versionnez le
 nouvel instantané avec la migration et le modèle.
+
+#### Ajouter une relation `ManyToMany`
+
+Après la migration 5 et la mise à jour de `models.snapshot`, associez chaque
+tâche à plusieurs artefacts en déclarant cette relation avant la commande
+`snapshot` :
+
+```vala
+var task_artifacts = new ManyToMany ("task_artifacts", tasks, artifacts);
+```
+
+Passez la relation à la capture avec les modèles :
+
+```vala
+print ("%s", ModelSnapshot.capture ({ projects, tasks, releases, artifacts }, { task_artifacts }));
+```
+
+Capturez le nouvel état, générez la migration et relisez-la :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala migration_5.vala
+./exemple-taches snapshot > models.next.snapshot
+valareborn makemigrations models.snapshot models.next.snapshot \
+    --version 6 --output migration_6.vala
+diff -u models.snapshot models.next.snapshot
+cat migration_6.vala
+```
+
+La migration contient les deux opérations suivantes :
+
+```vala
+new SchemaOperation.create_many_to_many_table ("task_artifacts", "tasks", "artifacts"),
+new SchemaOperation.create_index ("task_artifacts", "task_artifacts_target_idx", { "target_id" })
+```
+
+Lorsque les tables référencées sont elles aussi nouvelles, la commande les
+place avant la table de liaison. La paire `(source_id, target_id)` constitue
+la clé primaire. Les deux clés étrangères suppriment la liaison en cascade
+quand une tâche ou un artefact est supprimé. L’index ordinaire sur `target_id`
+est créé après les tables.
+
+Après relecture, ajoutez `history += migration_6 ();` après la migration 5
+dans la commande `migrate` et appliquez explicitement la migration :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala migration_5.vala migration_6.vala
+./exemple-taches migrate
+```
+
+La table `task_artifacts` est initialement vide. Les tâches et les artefacts
+existants sont conservés. Versionnez le nouvel instantané avec la migration
+relue et la déclaration de la relation.
 
 ### Mettre à niveau la démo vers 0.4.0
 

@@ -3,6 +3,7 @@
 
 import argparse
 from graphlib import CycleError, TopologicalSorter
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -344,6 +345,15 @@ def create_table_operation(table, columns):
             + ",\n".join(definitions) + "\n        })")
 
 
+def junction_index_name(table):
+    # Keep the implicit name consistent with ManyToMany.create_table.
+    suffix = "_target_idx"
+    if len(table) + len(suffix) <= 63:
+        return table + suffix
+    digest = sha256(table.encode("ascii")).hexdigest()
+    return f"{table[:35]}_{digest[:16]}{suffix}"
+
+
 def migration_operations(previous, current):
     old_tables, old_relations, old_indexes = previous
     tables, relations, indexes = current
@@ -351,8 +361,8 @@ def migration_operations(previous, current):
     if removed_tables:
         raise RuntimeError(f"tables supprimées ou renommées : {', '.join(sorted(removed_tables))}"
                            " ; migration manuelle requise")
-    changed_relations = [table for table in sorted(old_relations.keys() | relations.keys())
-                         if old_relations.get(table) != relations.get(table)]
+    changed_relations = [table for table in sorted(old_relations)
+                         if old_relations[table] != relations.get(table)]
     if changed_relations:
         raise RuntimeError(f"relations modifiées : {', '.join(changed_relations)} ; migration manuelle requise")
 
@@ -363,11 +373,15 @@ def migration_operations(previous, current):
             raise RuntimeError(f"index modifié : {name} ; migration manuelle requise")
 
     new_tables = tables.keys() - old_tables.keys()
-    for table in sorted(new_tables):
+    new_relations = relations.keys() - old_relations.keys()
+    for table in sorted(new_tables | new_relations):
         if table.startswith("sqlite_"):
             raise RuntimeError(f"nom de table réservé par SQLite : {table}")
     operations = [create_table_operation(table, tables[table])
                   for table in order_new_tables(tables, new_tables)]
+    for table in sorted(new_relations):
+        source, target = relations[table]
+        operations.append(f'        new SchemaOperation.create_many_to_many_table ("{table}", "{source}", "{target}")')
     for table in sorted(old_tables):
         old_columns = old_tables[table]
         columns = tables[table]
@@ -396,8 +410,20 @@ def migration_operations(previous, current):
             operations.append(f"        new SchemaOperation.add_nullable_{kind}_column ({arguments})")
 
     # Indexes may reference tables or columns added by this same migration.
-    for name in sorted(indexes.keys() - old_indexes.keys()):
-        table, columns = indexes[name]
+    new_indexes = {name: indexes[name] for name in indexes.keys() - old_indexes.keys()}
+    old_junction_indexes = {junction_index_name(table) for table in old_relations}
+    collisions = (new_tables | new_relations | new_indexes.keys()) & old_junction_indexes
+    if collisions:
+        raise RuntimeError(f"nom d’index de liaison déjà utilisé : {', '.join(sorted(collisions))}")
+    used_names = tables.keys() | relations.keys() | indexes.keys() | old_junction_indexes
+    for table in sorted(new_relations):
+        name = junction_index_name(table)
+        if name in used_names:
+            raise RuntimeError(f"nom d’index de liaison déjà utilisé : {name}")
+        used_names.add(name)
+        new_indexes[name] = (table, ["target_id"])
+
+    for name, (table, columns) in sorted(new_indexes.items()):
         arguments = ", ".join(f'"{column}"' for column in columns)
         operations.append(f'        new SchemaOperation.create_index ("{table}", "{name}", {{ {arguments} }})')
     return operations
