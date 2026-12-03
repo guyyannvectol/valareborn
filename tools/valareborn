@@ -464,10 +464,12 @@ def migration_operations(previous, current, renames):
     return operations
 
 
-def make_migration(previous, current, version, output, renames):
+def make_migration(previous, current, version, output, renames, *, check=False):
     operations = migration_operations(read_snapshot(previous), read_snapshot(current), renames)
     if not operations:
         return
+    if check:
+        raise RuntimeError("écart entre les instantanés : une migration est nécessaire")
     if output.resolve() in (previous.resolve(), current.resolve()):
         raise RuntimeError(f"la sortie {output} désigne un instantané d’entrée")
 
@@ -502,8 +504,11 @@ def main():
     migrations = commands.add_parser("makemigrations", help="proposer une migration à partir de deux instantanés")
     migrations.add_argument("previous", metavar="PREVIOUS", type=Path)
     migrations.add_argument("current", metavar="CURRENT", type=Path)
-    migrations.add_argument("--version", metavar="N", type=migration_version, required=True)
-    migrations.add_argument("--output", metavar="FILE", type=Path, required=True)
+    migrations.add_argument("--version", metavar="N", type=migration_version,
+                            help="numéro de la migration (requis hors --check)")
+    migrations.add_argument("--output", metavar="FILE", type=Path,
+                            help="fichier de la migration (requis hors --check)")
+    migrations.add_argument("--check", action="store_true", help="signaler les écarts sans écrire de migration")
     migrations.add_argument("--rename-column", metavar="TABLE.ANCIENNE:NOUVELLE", type=column_rename,
                             action="append", default=[], help="déclarer un renommage de colonne (répétable)")
     args = parser.parse_args()
@@ -511,7 +516,12 @@ def main():
         if args.command == "run":
             run_project(args.no_reload)
         elif args.command == "makemigrations":
-            make_migration(args.previous, args.current, args.version, args.output, args.rename_column)
+            if args.check:
+                if args.version is not None or args.output is not None:
+                    migrations.error("--check est incompatible avec --version et --output")
+            elif args.version is None or args.output is None:
+                migrations.error("--version et --output sont requis hors --check")
+            make_migration(args.previous, args.current, args.version, args.output, args.rename_column, check=args.check)
         else:
             create_project(args.dossier.expanduser().absolute())
             print(f"Application créée dans {args.dossier}. Lancez valareborn run depuis ce dossier.")

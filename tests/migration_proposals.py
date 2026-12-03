@@ -34,6 +34,51 @@ def build_fixture(compiler, fixture, executable, *generated):
     )
 
 
+def check_read_only_mode(work, cli):
+    directory = work / "check-mode"
+    directory.mkdir()
+    files = {
+        "previous.snapshot": BASELINE_V060,
+        "equivalent.snapshot": BASELINE_V060.replace(b"snapshot\t1\n", b"snapshot\t2\n"),
+        "changed.snapshot": BASELINE_V070,
+        "renamed.snapshot": BASELINE_V060.replace(b"\ttitle\ttext\t", b"\tsummary\ttext\t"),
+        "invalid.snapshot": b"not a snapshot\n",
+        "migration.vala": b"Migration already reviewed\n",
+    }
+    for name, contents in files.items():
+        (directory / name).write_bytes(contents)
+
+    def run(current, *options):
+        return subprocess.run([*cli, "makemigrations", "previous.snapshot", current, *options],
+                              cwd=directory, capture_output=True, text=True)
+
+    for equivalent in ("previous.snapshot", "equivalent.snapshot"):
+        result = run(equivalent, "--check")
+        assert result.returncode == 0 and not result.stdout and not result.stderr, result
+
+    for current, options, message in (
+        ("changed.snapshot", (), "une migration est nécessaire"),
+        ("renamed.snapshot", ("--rename-column", "tasks.title:summary"), "une migration est nécessaire"),
+        ("renamed.snapshot", (), "colonne supprimée : tasks.title"),
+        ("invalid.snapshot", (), "format ou version d’instantané inconnu"),
+        ("missing.snapshot", (), "missing.snapshot"),
+    ):
+        result = run(current, "--check", *options)
+        assert result.returncode == 1 and message in result.stderr and not result.stdout, result
+
+    for options, message in (
+        (("--check", "--version", "5"), "--check est incompatible"),
+        (("--check", "--output", "migration.vala"), "--check est incompatible"),
+        (("--version", "5"), "--version et --output sont requis"),
+        (("--output", "migration.vala"), "--version et --output sont requis"),
+        ((), "--version et --output sont requis"),
+    ):
+        result = run("changed.snapshot", *options)
+        assert result.returncode == 2 and message in result.stderr and not result.stdout, result
+
+    assert {path.name: path.read_bytes() for path in directory.iterdir()} == files
+
+
 def check_proposals(work, cli, fixture):
     def snapshot(variant):
         state = work / f"{variant}.snapshot"
@@ -309,6 +354,7 @@ def check_column_renames(work, propose, tables):
 def main(compiler, cli, fixture):
     with tempfile.TemporaryDirectory(prefix="valareborn-proposals-") as directory:
         work = Path(directory)
+        check_read_only_mode(work, cli)
         snapshot_fixture = work / "snapshot-fixture"
         build_fixture(compiler, fixture, snapshot_fixture)
         postgres = "VR_TEST_POSTGRES" in os.environ
