@@ -68,6 +68,11 @@ namespace ValaReborn {
             postgres = prefix + sql_type;
         }
 
+        public SchemaOperation.add_nullable_integer_column (string table, string column) throws DatabaseError {
+            this.add_nullable_column (table, column, SchemaColumnType.BIGINT);
+            sqlite += IntegerField.sqlite_integer_check (Model.quote (column), true);
+        }
+
         public SchemaOperation.rename_column (string table, string old_column, string new_column)
                                               throws DatabaseError {
             sqlite = "ALTER TABLE %s RENAME COLUMN %s TO %s".printf (
@@ -374,10 +379,17 @@ namespace ValaReborn {
     public class IntegerField : Field {
         public IntegerField (string name, string label) { base (name, label); }
 
+        public IntegerField.optional (string name, string label) { base (name, label, true); }
+
         protected override string sql_type () { return "BIGINT"; }
 
         protected override string constraints (bool sqlite) {
-            return sqlite ? " CHECK (typeof(%s) = 'integer')".printf (quoted_name ()) : "";
+            return sqlite ? sqlite_integer_check (quoted_name (), nullable) : "";
+        }
+
+        internal static string sqlite_integer_check (string column, bool allows_null) {
+            string null_check = allows_null ? column + " IS NULL OR " : "";
+            return " CHECK (%stypeof(%s) = 'integer')".printf (null_check, column);
         }
 
         protected override string? normalize_value (string value) {
@@ -436,7 +448,7 @@ namespace ValaReborn {
         public Model source { get; private set; }
         public Model target { get; private set; }
         internal string table { get; private set; }
-        private string table_name;
+        internal string table_name { get; private set; }
 
         public ManyToMany (string table, Model source, Model target) throws DatabaseError {
             if (!Model.is_identifier (table) || table == "vr_migrations"

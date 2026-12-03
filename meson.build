@@ -17,7 +17,7 @@ runtime_resources = gnome.compile_resources('valareborn-runtime', 'web/runtime.x
 framework = static_library('valareborn',
   'src/render.vala', 'src/application.vala', 'src/http_router.vala', 'src/database.vala', 'src/auth.vala',
   'src/admin_auth.vala', 'src/admin.vala', 'src/channels.vala', 'src/database_executor.vala', 'src/forms.vala',
-  'src/development.vala',
+  'src/development.vala', 'src/model_snapshot.vala',
   runtime_resources,
   dependencies: core_dependencies,
   include_directories: include_directories('.'),
@@ -122,6 +122,11 @@ if get_option('tests').disable_auto_if(meson.is_subproject()).allowed()
   test('core', core_test)
   python = find_program('python3')
   test_env = ['PYTHONDONTWRITEBYTECODE=1']
+  test('migration-proposals', python,
+    args: [files('tests/migration_proposals.py'), find_program('valac').full_path(), framework,
+           files('tools/valareborn', 'tests/migration_proposals.vala')],
+    env: test_env, timeout: 60,
+  )
   if build_demo
     test('async-admin', python, args: [files('tests/async_admin.py'), demo], env: test_env)
     test('forms-http', python, args: [files('tests/forms.py'), demo], env: test_env)

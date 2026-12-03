@@ -1,16 +1,17 @@
-# ValaReborn 0.5.0
+# ValaReborn 0.6.0
 
-Sur SQLite et PostgreSQL, `Model.list_related` peut suivre plusieurs clés
-étrangères. Une requête peut projeter le nom de l’organisation d’une tâche,
-filtrer dessus et trier par ce même nom avec le chemin
-`project_id.organization_id.name`.
+`ModelSnapshot.capture` enregistre le schéma déclaré par les modèles dans un
+instantané texte à versionner. `valareborn makemigrations` compare l’instantané
+de référence et le nouvel état pour proposer une migration Vala. Ces deux
+étapes ne se connectent à aucune base.
 
-Si une relation facultative manque à un niveau du chemin, la colonne projetée
-vaut `NULL` et la tâche reste visible en l’absence de filtre qui l’écarte.
-Le tri place les `NULL` en dernier et départage les égalités par identifiant de
-la tâche décroissant pour la pagination. Le
-[guide des données](https://valareborn.com/docs/donnees/#projeter-filtrer-et-trier-des-relations)
-donne un exemple complet.
+La génération couvre uniquement l’ajout de colonnes entières nullables à
+des tables existantes. Relisez la proposition, ajoutez-la à la suite de
+l’historique sans modifier les migrations publiées, puis appliquez-la
+explicitement avec `Database.migrate` sur SQLite ou PostgreSQL. Les lignes
+existantes conservent leurs données et reçoivent `NULL` dans la nouvelle
+colonne. Le [guide des données](https://github.com/guyyannvectol/valareborn/blob/v0.6.0/site/content/donnees.md#proposer-une-migration-à-partir-des-modèles)
+décrit le parcours complet.
 
 Aucune migration n’est ajoutée à la démo depuis 0.4.0. Si votre base n’a pas
 encore reçu la migration 7, suivez les
@@ -25,8 +26,8 @@ Fichiers préparés pour cette version :
 
 | Fichier | Usage |
 | --- | --- |
-| `valareborn_0.5.0_amd64.deb` | Installation sur Debian 13 amd64 (version APT `0.5.0`, CLI `valareborn 0.5.0`) |
-| `valareborn-0.5.0.tar.gz` | Compilation depuis les sources |
+| `valareborn_0.6.0_amd64.deb` | Installation sur Debian 13 amd64 (version APT `0.6.0`, CLI `valareborn 0.6.0`) |
+| `valareborn-0.6.0.tar.gz` | Compilation depuis les sources |
 
 Chaque fichier est accompagné de sa somme SHA-256 (`.sha256`).
 

@@ -431,7 +431,7 @@ def main():
 
         def postgresql_tests():
             with postgres(work / "pg") as dsn:
-                run("meson", "test", "-C", build_dir, "core", "async-admin", "--print-errorlogs",
+                run("meson", "test", "-C", build_dir, "core", "async-admin", "migration-proposals", "--print-errorlogs",
                     env={**ENV, "VR_TEST_POSTGRES": dsn["core"], "VR_TEST_ASYNC_POSTGRES": dsn["async_admin"]})
                 if legacy_ok:
                     admin_migration(dsn["admin"])

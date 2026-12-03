@@ -94,6 +94,7 @@ jobs:
           mkdir -p "$test_dir/tools" "$test_dir/tests"
           cp tools/validate-release.py "$test_dir/tools/"
            cp tests/standalone_app.py tests/installed-starter.cjs "$test_dir/tests/"
+           cp tests/migration_proposals.{py,vala} "$test_dir/tests/"
            cp examples/declarative_list.vr "$test_dir/tests/"
           legacy=valareborn_0.1.0-rc.2_amd64.deb
           curl -fsSL "https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.2/$legacy" \
@@ -107,6 +108,14 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends python3
               python3 /validation/tools/validate-release.py --deb /packages/*.deb
+
+              cd "$(mktemp -d)"
+              echo "Proposition du paquet installé et migration explicite sur SQLite"
+              python3 /validation/tests/migration_proposals.py --installed
+              apt-get install -y --no-install-recommends postgresql
+              echo "Proposition du paquet installé et migration explicite sur PostgreSQL"
+              pg_virtualenv -t env VR_TEST_POSTGRES=postgresql:///postgres \
+                python3 /validation/tests/migration_proposals.py --installed
 
               apt-get install -y --no-install-recommends nodejs npm
               npm install --prefix /tmp/browser --no-save --no-audit --no-fund playwright-core@1.65.1
@@ -173,7 +182,7 @@ jobs:
           npm ci
           npm test
           framework_version=$(cat ../../VERSION)
-          if [[ "$GITHUB_REF" != refs/tags/pages-v* && ( "$framework_version" == 0.3.0 || "$framework_version" == 0.4.0 || "$framework_version" == 0.5.0 ) ]]; then
+          if [[ "$GITHUB_REF" != refs/tags/pages-v* && ( "$framework_version" == 0.3.0 || "$framework_version" == 0.4.0 || "$framework_version" == 0.5.0 || "$framework_version" == 0.6.0 ) ]]; then
             # Ces versions conservent l’extension publiée avec ValaReborn 0.2.0.
             test "$version" = 0.1.8
             curl --fail --silent --show-error --location \
