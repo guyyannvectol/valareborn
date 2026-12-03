@@ -145,17 +145,22 @@ jobs:
                cd listes
                NODE_PATH=/tmp/browser/node_modules node /validation/tests/installed-starter.cjs \
                  /validation/tests/declarative_list.vr
+
+               cd "$(mktemp -d)"
+               valareborn new compteurs
+               PYTHONPATH=/validation/tests python3 -c \
+                 "from pathlib import Path; from shutil import which; from standalone_app import check_http; check_http(Path(\"compteurs\"), cli=\"valareborn\", reload=True, node=which(\"node\"))"
              '
 
-      - name: Mettre à niveau un projet peuplé depuis le paquet 0.7.0
+      - name: Mettre à niveau un projet peuplé depuis le paquet 0.8.0
         run: |
           test_dir="$RUNNER_TEMP/valareborn-deb-upgrade"
           mkdir -p "$test_dir"
           cp tests/debian-migration-upgrade.{sh,vala} "$test_dir/"
-          previous=valareborn_0.7.0_amd64.deb
-          curl -fsSL "https://github.com/guyyannvectol/valareborn/releases/download/v0.7.0/$previous" \
+          previous=valareborn_0.8.0_amd64.deb
+          curl -fsSL "https://github.com/guyyannvectol/valareborn/releases/download/v0.8.0/$previous" \
             -o "$test_dir/$previous"
-          printf '%s  %s\n' ae94ca1790c2f9f5a770ace9d3ccaaae2670a927926d1e418779db49b44480ee "$previous" \
+          printf '%s  %s\n' a1288c9dd40fe80f7c38cb03f4b68df97e04305808eba9266fc96ca650171620 "$previous" \
             | (cd "$test_dir" && sha256sum --check --strict)
           docker run --rm \
             -v "$test_dir:/validation:ro" \
@@ -164,7 +169,7 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends postgresql
               pg_virtualenv -t -i "--locale=C.UTF-8" env VR_TEST_POSTGRES=postgresql:///postgres \
-                bash /validation/debian-migration-upgrade.sh /validation/valareborn_0.7.0_amd64.deb /packages/*.deb
+                bash /validation/debian-migration-upgrade.sh /validation/valareborn_0.8.0_amd64.deb /packages/*.deb
             '
 
       - name: Mettre le paquet testé et sa somme à disposition
