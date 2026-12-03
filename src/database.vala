@@ -168,6 +168,44 @@ namespace ValaReborn {
             postgres = prefix + definition.definition (false);
         }
 
+        /** Adds a required integer with a permanent SQL default, including for existing rows. */
+        public SchemaOperation.add_required_integer_column (string table, string column, int64 default_value)
+                                                            throws DatabaseError {
+            string prefix = "ALTER TABLE " + quote_table (table) + " ADD COLUMN " + quote_identifier (column);
+            string required_default = " NOT NULL DEFAULT " + default_value.to_string ();
+            sqlite = prefix + " INTEGER" + required_default
+                + IntegerField.sqlite_integer_check (Model.quote (column), false);
+            postgres = prefix + " BIGINT" + required_default;
+        }
+
+        /** Adds a required boolean with a permanent SQL default. */
+        public SchemaOperation.add_required_boolean_column (string table, string column, bool default_value)
+                                                            throws DatabaseError {
+            this.add_required_field (table, new BooleanField (column, column), default_value ? "1" : "0");
+        }
+
+        /** Adds required text with a permanent SQL default validated against the field. */
+        public SchemaOperation.add_required_text_column (string table, string column, int max_length,
+                                                         string default_value) throws DatabaseError {
+            this.add_required_field (table, new TextField (column, column, max_length), default_value);
+        }
+
+        private SchemaOperation.add_required_field (string table, Field field, string default_value)
+                                                    throws DatabaseError {
+            string prefix = "ALTER TABLE " + quote_table (table) + " ADD COLUMN ";
+            quote_identifier (field.name);
+            string value = field.normalize (default_value);
+            if (field is TextField) {
+                string literal = value.replace ("'", "''");
+                sqlite = prefix + field.column_definition (true) + " DEFAULT '" + literal + "'";
+                postgres = prefix + field.column_definition (false) + " DEFAULT E'"
+                    + literal.replace ("\\", "\\\\") + "'";
+            } else {
+                sqlite = prefix + field.column_definition (true) + " DEFAULT " + value;
+                postgres = sqlite;
+            }
+        }
+
         public SchemaOperation.rename_column (string table, string old_column, string new_column)
                                               throws DatabaseError {
             sqlite = "ALTER TABLE %s RENAME COLUMN %s TO %s".printf (
