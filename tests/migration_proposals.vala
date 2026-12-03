@@ -24,7 +24,7 @@ private Model make_tasks (Model projects, string variant) throws DatabaseError {
         fields += variant == "required-text" ? new TextField ("notes", "Notes", NOTES_MAX)
             : new TextField.optional ("notes", "Notes", variant == "optional-length" ? NOTES_MAX + 1 : NOTES_MAX);
     }
-    if (variant == "reverse") {
+    if (variant == "reverse" || variant == "indexes-reverse") {
         fields = { fields[3], fields[2], fields[1], fields[0] };
     }
     return new Model.with_fields ("tasks", "Tâches", fields);
@@ -36,19 +36,58 @@ private void snapshot (Model projects, Model tags, string variant) throws Databa
             new TextField.optional ("summary", "Résumé") })
         : projects;
     var tasks = make_tasks (project_model, variant);
+    if (variant == "indexes" || variant == "indexes-reverse") {
+        if (variant == "indexes-reverse") {
+            tasks.add_index ("tasks_title_idx", { "title" });
+            tasks.add_index ("tasks_notes_idx", { "notes", "project_id" });
+        } else {
+            tasks.add_index ("tasks_notes_idx", { "notes", "project_id" });
+            tasks.add_index ("tasks_title_idx", { "title" });
+        }
+    } else if (variant == "index-renamed") {
+        tasks.add_index ("tasks_notes_v2_idx", { "notes", "project_id" });
+        tasks.add_index ("tasks_title_idx", { "title" });
+    } else if (variant == "index-changed") {
+        tasks.add_index ("tasks_notes_idx", { "project_id", "notes" });
+        tasks.add_index ("tasks_title_idx", { "title" });
+    } else if (variant == "index-removed") {
+        tasks.add_index ("tasks_title_idx", { "title" });
+        tasks.add_index ("tasks_project_idx", { "project_id" });
+    } else if (variant == "index-collision") {
+        tasks.add_index ("task_tags", { "title" });
+    } else if (variant == "index-unknown-column") {
+        tasks.add_index ("tasks_missing_idx", { "missing" });
+    } else if (variant == "index-duplicate-name") {
+        tasks.add_index ("shared_idx", { "title" });
+        project_model.add_index ("shared_idx", { "id" });
+    }
     var links = new ManyToMany ("task_tags", tasks, variant == "relation" ? project_model : tags);
     Model[] models = { project_model, tags, tasks };
     if (variant == "added-table")
         models += new Model ("other", "Autre", { new TextField ("name", "Nom") });
     else if (variant == "removed-table")
         models = { project_model, tasks };
-    else if (variant == "reverse")
+    else if (variant == "reverse" || variant == "indexes-reverse")
         models = { tasks, tags, project_model };
     print ("%s", ModelSnapshot.capture (models, variant == "removed-table"
         ? new ManyToMany[0] : new ManyToMany[] { links }));
 }
 
 #if GENERATED
+private void check_index (Database db, bool sqlite) throws DatabaseError {
+    if (sqlite) {
+        var index = db.query ("SELECT [unique] FROM pragma_index_list('tasks') WHERE name = 'tasks_notes_idx'");
+        assert (index.length == 1 && index[0].get_integer (0) == 0);
+        var columns = db.query ("SELECT name FROM pragma_index_info('tasks_notes_idx') ORDER BY seqno");
+        assert (columns.length == 2 && columns[0].get (0) == "notes" && columns[1].get (0) == "project_id");
+    } else {
+        var index = db.query ("SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema()"
+            + " AND tablename = 'tasks' AND indexname = 'tasks_notes_idx'");
+        assert (index.length == 1 && index[0].get (0).has_prefix ("CREATE INDEX ")
+            && index[0].get (0).has_suffix (" USING btree (notes, project_id)"));
+    }
+}
+
 private void check_upgrade (Database db, Model tasks, ManyToMany links, bool repeat) throws DatabaseError {
     var rows = tasks.list_related (db, { "project_id.name" }, 10, 0, {}, "id", false);
     assert (rows.length == 2);
@@ -161,6 +200,7 @@ private void exercise (Model projects, Model tags, string command, string schema
         var links = new ManyToMany ("task_tags", tasks, tags);
         history += migration_5 ();
         db.migrate (history);
+        check_index (db, dsn == null);
         check_upgrade (db, tasks, links, command == "again");
         if (command == "apply") {
             check_optional_text (db, tasks, dsn == null);

@@ -20,6 +20,11 @@ BASELINE_V060 = (
     b"column\ttasks\ttitle\ttext\trequired\t200\n"
     b"relation\ttask_tags\ttasks\ttags\n"
 )
+BASELINE_V070 = BASELINE_V060.replace(
+    b"table\ttasks\n",
+    b"table\ttasks\ncolumn\ttasks\testimate\tinteger\tnullable\n"
+    b"column\ttasks\tnotes\ttext\tnullable\t4\n",
+)
 
 
 def build_fixture(compiler, fixture, executable, *generated):
@@ -45,7 +50,7 @@ def check_proposals(work, cli, fixture):
     previous.write_bytes(BASELINE_V060)
     assert previous.read_bytes() == snapshot("before").read_bytes()
     current = snapshot("after")
-    assert b"column\ttasks\tnotes\ttext\tnullable\t4\n" in current.read_bytes()
+    assert current.read_bytes() == BASELINE_V070
     assert current.read_bytes() == snapshot("reverse").read_bytes()
     output = work / "migration_5.vala"
     for unchanged in (previous, current):
@@ -107,7 +112,64 @@ def check_proposals(work, cli, fixture):
     multiple = (work / "multiple.vala").read_text(encoding="utf-8")
     assert multiple.count("new SchemaOperation.") == 3
     assert multiple.index('"cost"') < multiple.index('"estimate"') < multiple.index('"notes"')
-    return output
+    return check_index_proposals(work, fixture, propose, snapshot, previous)
+
+
+def check_index_proposals(work, fixture, propose, snapshot, previous):
+    baseline = work / "v0.7.0.snapshot"
+    baseline.write_bytes(BASELINE_V070)
+    indexed = snapshot("indexes")
+    expected = BASELINE_V070.replace(b"snapshot\t1\n", b"snapshot\t2\n") + (
+        b"index\ttasks\ttasks_notes_idx\tnotes\tproject_id\n"
+        b"index\ttasks\ttasks_title_idx\ttitle\n"
+    )
+    assert indexed.read_bytes() == snapshot("indexes-reverse").read_bytes() == expected
+
+    isolated = work / "index-only.vala"
+    result = propose(baseline, indexed, isolated)
+    assert result.returncode == 0, result
+    notes = 'new SchemaOperation.create_index ("tasks", "tasks_notes_idx", { "notes", "project_id" })'
+    title = 'new SchemaOperation.create_index ("tasks", "tasks_title_idx", { "title" })'
+    proposed = isolated.read_text(encoding="utf-8")
+    assert proposed.count("new SchemaOperation.") == 2 and proposed.index(notes) < proposed.index(title)
+    result = propose(indexed, indexed, isolated)
+    assert result.returncode == 0 and isolated.read_text(encoding="utf-8") == proposed, result
+    result = propose(baseline, indexed, isolated)
+    assert result.returncode != 0 and isolated.read_text(encoding="utf-8") == proposed, result
+
+    rejected = work / "rejected.vala"
+    for variant, message in (("index-renamed", "index supprimé ou renommé"),
+                             ("index-changed", "index modifié"),
+                             ("index-removed", "index supprimé ou renommé")):
+        result = propose(indexed, snapshot(variant), rejected)
+        assert result.returncode != 0 and f"{message} : tasks_notes_idx" in result.stderr, result
+        assert not rejected.exists()
+
+    for variant, name in (("index-collision", "task_tags"), ("index-unknown-column", "missing"),
+                          ("index-duplicate-name", "shared_idx")):
+        result = subprocess.run([fixture, "snapshot", variant], cwd=work, capture_output=True, text=True)
+        assert result.returncode != 0 and name in result.stderr and not result.stdout, result
+
+    invalid = work / "invalid-index.snapshot"
+    for contents in (expected.replace(b"notes\tproject_id\n", b"notes\tmissing\n"),
+                     expected.replace(b"notes\tproject_id\n", b"notes\tnotes\n"),
+                     expected.replace(b"index\ttasks", b"unique_index\ttasks"),
+                     expected + b"index\ttasks\ttasks_notes_idx\ttitle\n"):
+        invalid.write_bytes(contents)
+        result = propose(baseline, invalid, rejected)
+        assert result.returncode != 0 and not rejected.exists(), result
+
+    combined = work / "combined.vala"
+    result = propose(previous, indexed, combined)
+    assert result.returncode == 0, result
+    source = combined.read_text(encoding="utf-8")
+    assert source.count("new SchemaOperation.") == 4
+    assert source.index("add_nullable_integer_column") < source.index("add_nullable_text_column")
+    assert source.index("add_nullable_text_column") < source.index(notes) < source.index(title)
+    copy = work / "combined-copy.vala"
+    result = propose(previous, snapshot("indexes-reverse"), copy)
+    assert result.returncode == 0 and copy.read_bytes() == combined.read_bytes(), result
+    return combined
 
 
 def main(compiler, cli, fixture):
