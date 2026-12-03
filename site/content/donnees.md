@@ -162,7 +162,8 @@ Pour remplir des données existantes, ajouter une colonne obligatoire ou une con
 `ModelSnapshot.capture`. Cette méthode lit les déclarations Vala et la CLI lit
 uniquement les deux fichiers : ni la capture ni la génération ne se connectent
 à une base. La proposition couvre l’ajout de colonnes entières ou texte
-nullables ainsi que la création d’index ordinaires sur des tables existantes.
+nullables, la création de tables pour les nouveaux modèles et la création
+d’index ordinaires sur les tables nouvelles ou existantes.
 Les instantanés de ValaReborn 0.6.0 et 0.7.0 restent lisibles. Pour le texte,
 l’instantané enregistre le type, la nullabilité et la longueur maximale.
 
@@ -380,14 +381,100 @@ Une fois `notes` dans l’instantané de référence, passer sa longueur maximal
 si la comparaison contient aussi un ajout pris en charge. Écrivez une nouvelle
 migration à la main pour modifier la contrainte.
 
-Les ajouts ou suppressions de tables, les suppressions ou renommages de
-colonnes, les changements de type, de nullabilité ou de relation et les autres
-ajouts non pris en charge font également échouer la génération. Un index
-renommé, supprimé ou modifié (y compris un changement d’ordre de ses colonnes)
-est signalé sans produire de migration, même si d’autres ajouts sont possibles.
+Les suppressions ou renommages de tables ou de colonnes, les changements de
+type ou de nullabilité et les changements de relations `ManyToMany` font
+également échouer la génération. Un index renommé, supprimé ou modifié (y
+compris un changement d’ordre de ses colonnes) est signalé sans produire de
+migration, même si d’autres ajouts sont possibles.
 Écrivez les migrations d’index uniques, partiels ou d’expression à la main.
 La génération n’inspecte pas la base existante : vérifiez à la relecture que
 l’index proposé ne figure pas déjà dans une migration SQL de votre historique.
+
+#### Ajouter deux modèles liés
+
+Reprenez `exemple-taches.vala` après l’application de `migration_3.vala`. La
+base contient déjà le projet `Refonte` et ses tâches. Capturez l’état complet
+avant de déclarer les nouveaux modèles (il correspond à `models.snapshot`
+si vous avez suivi l’exemple précédent) :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala
+./exemple-taches snapshot > models.before-tables.snapshot
+```
+
+Après la déclaration de l’index `tasks_notes_idx` et avant la branche
+`snapshot`, ajoutez une version et un artefact. L’artefact dépend à la fois
+de la nouvelle table `releases` et de la table existante `projects` :
+
+```vala
+var releases = new Model ("releases", "Versions", {
+    new TextField ("name", "Nom", 80)
+});
+var artifacts = new Model.with_fields ("artifacts", "Artefacts", {
+    new TextField ("name", "Nom", 120),
+    new ForeignKey ("release_id", "Version", releases),
+    new ForeignKey ("project_id", "Projet", projects)
+});
+artifacts.add_index ("artifacts_project_release_idx", { "project_id", "release_id" });
+```
+
+Dans la branche `snapshot`, passez les quatre modèles à la capture :
+
+```vala
+print ("%s", ModelSnapshot.capture ({ projects, tasks, releases, artifacts }));
+```
+
+Recompilez, capturez le nouvel état, générez puis relisez la proposition :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala
+./exemple-taches snapshot > models.with-tables.snapshot
+valareborn makemigrations models.before-tables.snapshot models.with-tables.snapshot \
+    --version 4 --output migration_4.vala
+diff -u models.before-tables.snapshot models.with-tables.snapshot
+cat migration_4.vala
+```
+
+Vérifiez que `migration_4 ()` contient les opérations suivantes, dans cet
+ordre :
+
+```vala
+new SchemaOperation.create_table ("releases", {
+    new SchemaColumn.text ("name", 80)
+}),
+new SchemaOperation.create_table ("artifacts", {
+    new SchemaColumn.text ("name", 120),
+    new SchemaColumn.foreign_key ("project_id", "projects"),
+    new SchemaColumn.foreign_key ("release_id", "releases")
+}),
+new SchemaOperation.create_index ("artifacts", "artifacts_project_release_idx", { "project_id", "release_id" })
+```
+
+Chaque table reçoit automatiquement sa clé primaire `id`. Les définitions
+de colonnes, les clés étrangères et l’index sont inscrits dans la migration :
+modifier ensuite les modèles ne la change pas. Les tables référencées sont
+créées avant celles qui en dépendent ; les index viennent après toutes les
+créations de tables et tous les ajouts de colonnes. En cas de cycle entre
+nouvelles tables, la commande signale la chaîne de dépendances et ne produit
+aucun fichier. Écrivez alors la migration à la main.
+
+Après relecture, ajoutez `history += migration_4 ();` juste après
+`history += migration_3 ();` dans la commande `migrate` de l’exemple.
+Compilez les deux fichiers générés, puis appliquez l’historique à la **même
+base peuplée**, sans relancer `seed` :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala
+./exemple-taches migrate
+./exemple-taches migrate
+./exemple-taches verify
+```
+
+Les deux nouvelles tables sont initialement vides. `verify` affiche encore
+`Maquette|Refonte|NULL` et `tasks_notes_idx` ; la seconde commande `migrate`
+ne rejoue pas la création. Après validation, remplacez `models.snapshot` par
+`models.with-tables.snapshot` et versionnez-le avec `migration_4.vala` et les
+déclarations mises à jour.
 
 ### Mettre à niveau la démo vers 0.4.0
 

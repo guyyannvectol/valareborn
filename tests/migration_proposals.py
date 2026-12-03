@@ -60,7 +60,7 @@ def check_proposals(work, cli, fixture):
     for variant, name in {"removed": "title", "renamed": "title", "type": "title",
                           "length": "title", "nullability": "project_id", "unsupported": "estimate",
                           "required-text": "notes", "relation": "task_tags",
-                          "added-table": "other", "removed-table": "tags"}.items():
+                          "removed-table": "tags"}.items():
         result = propose(previous, snapshot(variant), output)
         assert result.returncode != 0 and name in result.stderr and not output.exists(), (variant, result)
 
@@ -112,7 +112,8 @@ def check_proposals(work, cli, fixture):
     multiple = (work / "multiple.vala").read_text(encoding="utf-8")
     assert multiple.count("new SchemaOperation.") == 3
     assert multiple.index('"cost"') < multiple.index('"estimate"') < multiple.index('"notes"')
-    return check_index_proposals(work, fixture, propose, snapshot, previous)
+    indexed = check_index_proposals(work, fixture, propose, snapshot, previous)
+    return check_table_proposals(work, propose, snapshot, previous, indexed)
 
 
 def check_index_proposals(work, fixture, propose, snapshot, previous):
@@ -169,7 +170,45 @@ def check_index_proposals(work, fixture, propose, snapshot, previous):
     copy = work / "combined-copy.vala"
     result = propose(previous, snapshot("indexes-reverse"), copy)
     assert result.returncode == 0 and copy.read_bytes() == combined.read_bytes(), result
-    return combined
+    return indexed
+
+
+def check_table_proposals(work, propose, snapshot, previous, indexed):
+    current = snapshot("tables")
+    output = work / "create-tables.vala"
+    result = propose(previous, current, output)
+    assert result.returncode == 0, result
+    source = output.read_text(encoding="utf-8")
+    assert source.count("new SchemaOperation.") == 8
+    table_order = [source.index(f'create_table ("{table}"') for table in ("other", "releases", "artifacts")]
+    assert table_order == sorted(table_order)
+    first_index = source.index('create_index ("artifacts"')
+    assert table_order[-1] < first_index and source.index("add_nullable_text_column") < first_index
+
+    tables_only = work / "tables-only.vala"
+    result = propose(indexed, current, tables_only)
+    assert result.returncode == 0, result
+    assert tables_only.read_text(encoding="utf-8").count("new SchemaOperation.") == 4
+    result = propose(previous, current, output)
+    assert result.returncode != 0 and output.read_text(encoding="utf-8") == source, result
+
+    contents = current.read_bytes()
+    modified = work / "modified-tables.snapshot"
+    rejected = work / "rejected-tables.vala"
+    for candidate, fragments in (
+        (contents + b"column\treleases\tartifact_id\tforeign_key\trequired\tartifacts\n",
+         ("dépendance cyclique", "artifacts", "releases")),
+        (contents + b"column\tother\tparent_id\tforeign_key\tnullable\tother\n",
+         ("dépendance cyclique", "other")),
+        (contents.replace(b"\ttags", b"\tlabels"), ("tables supprimées ou renommées", "tags")),
+        (contents + b"relation\tartifact_tags\tartifacts\ttags\n", ("relations modifiées", "artifact_tags")),
+        (contents.replace(b"relation\ttask_tags\ttasks\ttags\n", b""), ("relations modifiées", "task_tags")),
+    ):
+        modified.write_bytes(candidate)
+        result = propose(previous, modified, rejected)
+        assert result.returncode != 0 and not rejected.exists(), result
+        assert all(fragment in result.stderr for fragment in fragments), result
+    return output
 
 
 def main(compiler, cli, fixture):
