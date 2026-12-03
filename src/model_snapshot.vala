@@ -15,6 +15,7 @@ namespace ValaReborn {
 
             var snapshot = new StringBuilder ();
             var indexes = new HashTable<string, string> (str_hash, str_equal);
+            int format_version = 1;
             foreach (unowned string table in model_tables) {
                 unowned Model model = models_by_table[table];
                 snapshot.append_printf ("table\t%s\n", table);
@@ -27,7 +28,9 @@ namespace ValaReborn {
                 foreach (unowned ModelIndex index in model.get_indexes ()) {
                     if (models_by_table.contains (index.name) || indexes.contains (index.name))
                         throw new DatabaseError.INVALID_MODEL ("Nom d’index déjà utilisé : " + index.name);
-                    indexes.insert (index.name, "index\t%s\t%s\t%s\n".printf (table, index.name,
+                    format_version = int.max (format_version, index.unique ? 3 : 2);
+                    indexes.insert (index.name, "%s\t%s\t%s\t%s\n".printf (index.unique ? "unique_index" : "index",
+                        table, index.name,
                         string.joinv ("\t", index.columns)));
                 }
             }
@@ -54,7 +57,7 @@ namespace ValaReborn {
             index_names.sort (strcmp);
             foreach (unowned string name in index_names)
                 snapshot.append (indexes[name]);
-            return "valareborn-model-snapshot\t%d\n".printf (indexes.size () == 0 ? 1 : 2) + snapshot.str;
+            return "valareborn-model-snapshot\t%d\n".printf (format_version) + snapshot.str;
         }
 
         private static string describe_column (string table, Field field, HashTable<string, Model> models)

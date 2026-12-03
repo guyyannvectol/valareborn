@@ -163,9 +163,10 @@ Pour calculer une valeur différente pour chaque ligne existante, ajouter une co
 uniquement les deux fichiers : ni la capture ni la génération ne se connectent
 à une base. La proposition couvre l’ajout de colonnes entières, texte ou
 clés étrangères nullables, la création de tables pour les nouveaux modèles
-ou relations `ManyToMany`, la création d’index ordinaires sur les tables
-nouvelles ou existantes et les renommages de colonnes déclarés explicitement.
-Les instantanés de ValaReborn 0.6.0 et 0.7.0 restent lisibles. Pour le texte,
+ou relations `ManyToMany`, la création d’index ordinaires ou uniques sur les
+tables nouvelles ou existantes et les renommages de colonnes déclarés explicitement.
+Les instantanés aux formats 1 et 2 restent lisibles ; la capture utilise le
+format 3 lorsqu’un index unique est déclaré. Pour le texte,
 l’instantané enregistre le type, la nullabilité et la longueur maximale.
 
 Pour établir la référence d’un projet existant, partez de la révision des
@@ -388,9 +389,39 @@ renommages de relations `ManyToMany` font également échouer la génération.
 Un index renommé, supprimé ou modifié (y compris un changement d’ordre de ses
 colonnes) est signalé sans produire de migration, même si d’autres ajouts
 sont possibles.
-Écrivez les migrations d’index uniques, partiels ou d’expression à la main.
+Écrivez les migrations d’index partiels ou d’expression à la main.
 La génération n’inspecte pas la base existante : vérifiez à la relecture que
 l’index proposé ne figure pas déjà dans une migration SQL de votre historique.
+
+#### Ajouter un index unique
+
+Déclarez un nouveau nom d’index et une ou plusieurs colonnes :
+
+```vala
+tasks.add_unique_index ("tasks_project_title_unique", { "project_id", "title" });
+```
+
+Capturez le nouvel instantané et lancez `makemigrations` comme pour un index
+ordinaire. La proposition contient `SchemaOperation.create_unique_index`.
+Ici, deux projets peuvent avoir une tâche de même titre, mais un projet ne
+peut pas avoir deux tâches du même titre. Comme pour les index uniques SQL
+par défaut sous SQLite et PostgreSQL, une clé qui contient `NULL` ne bloque
+pas une autre clé contenant `NULL`.
+
+Avant d’appliquer la migration, cherchez d’éventuels doublons dans la base :
+
+```sql
+SELECT project_id, title, COUNT(*)
+FROM tasks
+GROUP BY project_id, title
+HAVING COUNT(*) > 1;
+```
+
+Pour une colonne nullable, excluez les clés qui contiennent `NULL` de cette
+recherche. Si des clés non nulles sont en double, la base refuse la création :
+`Database.migrate` annule la transaction sans inscrire de nouvelle version.
+Corrigez les données, puis relancez la migration. Pour modifier l’unicité
+d’un index existant du même nom, écrivez une migration manuelle.
 
 #### Ajouter un champ obligatoire avec une valeur par défaut
 
