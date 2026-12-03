@@ -161,9 +161,9 @@ Pour remplir des données existantes, ajouter une colonne obligatoire ou une con
 `valareborn makemigrations` compare deux instantanés produits par
 `ModelSnapshot.capture`. Cette méthode lit les déclarations Vala et la CLI lit
 uniquement les deux fichiers : ni la capture ni la génération ne se connectent
-à une base. La proposition couvre l’ajout de colonnes entières ou texte
-nullables, la création de tables pour les nouveaux modèles et la création
-d’index ordinaires sur les tables nouvelles ou existantes.
+à une base. La proposition couvre l’ajout de colonnes entières, texte ou
+clés étrangères nullables, la création de tables pour les nouveaux modèles
+et la création d’index ordinaires sur les tables nouvelles ou existantes.
 Les instantanés de ValaReborn 0.6.0 et 0.7.0 restent lisibles. Pour le texte,
 l’instantané enregistre le type, la nullabilité et la longueur maximale.
 
@@ -475,6 +475,46 @@ Les deux nouvelles tables sont initialement vides. `verify` affiche encore
 ne rejoue pas la création. Après validation, remplacez `models.snapshot` par
 `models.with-tables.snapshot` et versionnez-le avec `migration_4.vala` et les
 déclarations mises à jour.
+
+#### Ajouter une clé étrangère nullable à une table peuplée
+
+Après la migration 4, supposez qu’une tâche puisse être rattachée à une version.
+Gardez `models.snapshot` comme référence et ajoutez ce champ à `tasks` :
+
+```vala
+new ForeignKey ("release_id", "Version", releases, true)
+```
+
+Dans l’exemple, déclarez `releases` avant `tasks`. Capturez le nouvel état
+et relisez la proposition :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala
+./exemple-taches snapshot > models.next.snapshot
+valareborn makemigrations models.snapshot models.next.snapshot \
+    --version 5 --output migration_5.vala
+diff -u models.snapshot models.next.snapshot
+cat migration_5.vala
+```
+
+Vérifiez que la migration contient
+`new SchemaOperation.add_nullable_foreign_key_column ("tasks", "release_id", "releases")`.
+Ajoutez `history += migration_5 ();` juste après `history += migration_4 ();`
+dans la commande `migrate` et appliquez la migration explicitement :
+
+```sh
+compiler_taches -D MIGRATION_RELUE migration_3.vala migration_4.vala migration_5.vala
+./exemple-taches migrate
+```
+
+`SELECT title, release_id FROM tasks;` montre que les tâches existantes sont
+conservées et que leurs nouvelles valeurs sont `NULL`. Une valeur non nulle
+doit pointer vers un `releases.id` existant ; une version utilisée ne peut
+pas être supprimée (`ON DELETE RESTRICT`). La table cible peut aussi être créée
+par la même proposition : sa création précède l’ajout de la clé étrangère.
+L’ajout d’une clé étrangère obligatoire ou la modification de la cible d’une
+clé existante requiert une migration manuelle. Après validation, versionnez le
+nouvel instantané avec la migration et le modèle.
 
 ### Mettre à niveau la démo vers 0.4.0
 

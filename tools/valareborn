@@ -388,8 +388,10 @@ def migration_operations(previous, current):
                                    " ; migration manuelle requise")
         for column in sorted(columns.keys() - old_columns.keys()):
             kind, nullability, *parameters = columns[column]
-            if nullability != "nullable" or kind not in ("integer", "text"):
+            if nullability != "nullable" or kind not in ("integer", "text", "foreign_key"):
                 raise RuntimeError(f"ajout non pris en charge : {table}.{column} ; migration manuelle requise")
+            if kind == "foreign_key":
+                parameters = [f'"{parameters[0]}"']
             arguments = ", ".join([f'"{table}"', f'"{column}"', *parameters])
             operations.append(f"        new SchemaOperation.add_nullable_{kind}_column ({arguments})")
 

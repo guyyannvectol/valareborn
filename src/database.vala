@@ -149,6 +149,16 @@ namespace ValaReborn {
             postgres = prefix + field.column_definition (false);
         }
 
+        /** Adds an optional reference to the target table's id, with ON DELETE RESTRICT. */
+        public SchemaOperation.add_nullable_foreign_key_column (string table, string column, string target)
+                                                                throws DatabaseError {
+            string prefix = "ALTER TABLE " + quote_table (table) + " ADD COLUMN ";
+            quote_identifier (column);
+            var definition = new SchemaColumn.foreign_key (column, target, true);
+            sqlite = prefix + definition.definition (true);
+            postgres = prefix + definition.definition (false);
+        }
+
         public SchemaOperation.rename_column (string table, string old_column, string new_column)
                                               throws DatabaseError {
             sqlite = "ALTER TABLE %s RENAME COLUMN %s TO %s".printf (
