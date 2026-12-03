@@ -30,7 +30,7 @@ foreach (var row in rows)
 
 | Type | Valeur passée au modèle |
 | --- | --- |
-| `TextField` | Texte non vide, longueur maximale configurable (200 par défaut). |
+| `TextField` | Texte non vide, longueur maximale configurable (200 par défaut) ; `null` avec `TextField.optional`. |
 | `IntegerField` | Entier signé 64 bits sous forme de chaîne ; `null` avec `IntegerField.optional`. |
 | `BooleanField` | `"0"` ou `"1"`. |
 | `ForeignKey` | Identifiant positif d’une ligne du modèle cible ; `null` si la relation est nullable. |
@@ -158,11 +158,13 @@ Pour remplir des données existantes, ajouter une colonne obligatoire ou une con
 
 ### Proposer une migration à partir des modèles
 
-Depuis ValaReborn 0.6.0, `valareborn makemigrations` compare deux instantanés
-produits par `ModelSnapshot.capture`. Cette méthode lit les déclarations Vala
-et la CLI lit uniquement les deux fichiers : ni la capture ni la génération ne
-se connectent à une base. La proposition couvre uniquement les ajouts de
-colonnes entières nullables à des tables existantes.
+`valareborn makemigrations` compare deux instantanés produits par
+`ModelSnapshot.capture`. Cette méthode lit les déclarations Vala et la CLI lit
+uniquement les deux fichiers : ni la capture ni la génération ne se connectent
+à une base. La proposition couvre les ajouts de colonnes entières ou texte
+nullables à des tables existantes. Les instantanés de ValaReborn 0.6.0 restent
+lisibles. Pour le texte, l’instantané enregistre le type, la nullabilité et la
+longueur maximale.
 
 Pour établir la référence d’un projet existant, partez de la révision des
 modèles qui correspond à son historique de migrations avant votre
@@ -172,13 +174,18 @@ référence avec les migrations. Le fichier texte liste les tables, colonnes et
 relations par nom et commence par un en-tête de format versionné. Les libellés
 d’affichage et l’ordre des déclarations n’influencent pas la comparaison.
 
-L’exemple ci-dessous ajoute `tasks.estimate`, un entier nullable, à une table
-déjà peuplée. Placez le code dans `exemple-taches.vala`. Les migrations 1 et 2
-contiennent le SQL historique figé : modifier le modèle `tasks` ne les change
-pas.
+L’exemple ci-dessous ajoute `tasks.notes`, un champ « Notes » facultatif, à une
+table déjà peuplée. Placez le code dans `exemple-taches.vala`. Les migrations 1
+et 2 contiennent le SQL historique figé : modifier le modèle `tasks` ne les
+change pas.
 
 ```vala
 using ValaReborn;
+
+Database open_example () throws DatabaseError {
+    string? dsn = Environment.get_variable ("VR_DATABASE_URL");
+    return dsn == null ? new Database.sqlite ("exemple-taches.db") : new Database.postgres (dsn);
+}
 
 int main (string[] args) {
     try {
@@ -208,7 +215,7 @@ int main (string[] args) {
                     + " project_id BIGINT NOT NULL REFERENCES projects (id) ON DELETE RESTRICT)" })
         };
         if (command == "seed") {
-            var db = new Database.sqlite ("exemple-taches.db");
+            var db = open_example ();
             db.migrate (history);
             int64 project = projects.insert (db, { "Refonte" });
             db.query ("INSERT INTO tasks (title, project_id) VALUES ($1, $2)",
@@ -216,14 +223,20 @@ int main (string[] args) {
             return 0;
         }
         #if MIGRATION_RELUE
-            if (command == "migrate") {
-                var db = new Database.sqlite ("exemple-taches.db");
+            if (command == "migrate" || command == "verify") {
+                var db = open_example ();
+                if (command == "verify") {
+                    var rows = tasks.list_related (db, { "project_id.name" });
+                    foreach (var row in rows)
+                        print ("%s|%s|%s\n", row.get (1), row.get (4), row.get (3) ?? "NULL");
+                    return 0;
+                }
                 history += migration_3 ();
                 db.migrate (history);
                 return 0;
             }
         #endif
-        stderr.printf ("Usage : exemple-taches snapshot|seed|migrate\n");
+        stderr.printf ("Usage : exemple-taches snapshot|seed|migrate|verify\n");
     } catch (Error error) {
         stderr.printf ("%s\n", error.message);
     }
@@ -231,8 +244,9 @@ int main (string[] args) {
 }
 ```
 
-Avec le paquet Debian installé, définissez la commande de compilation comme
-suit dans le répertoire où vous avez enregistré l’exemple :
+Avec un paquet Debian qui inclut la prise en charge du texte nullable,
+définissez la commande de compilation comme suit dans le répertoire où vous
+avez enregistré l’exemple :
 
 ```sh
 compiler_taches() {
@@ -261,15 +275,18 @@ compiler_taches
 git add models.snapshot
 ```
 
-Vous pouvez ensuite exécuter `./exemple-taches seed` une fois pour peupler
-une base de test neuve avant la migration. Cette étape utilise SQLite ; elle
-n’est pas nécessaire pour générer la proposition.
+Exécutez `./exemple-taches seed` une fois pour peupler une base de test neuve
+avant la migration. Par défaut, l’exemple crée le fichier SQLite
+`exemple-taches.db`. Pour PostgreSQL, créez une base de test vide et exportez
+son DSN (par exemple `export VR_DATABASE_URL='dbname=exemple_taches'`) avant
+`seed`. Gardez la même configuration pour `migrate` et `verify`. La base de
+test sert à vérifier l’application ; la génération peut s’effectuer sans base.
 
 Dans `exemple-taches.vala`, ajoutez une virgule après `new ForeignKey (…)`
 puis ajoutez ce champ à `tasks` :
 
 ```vala
-new IntegerField.optional ("estimate", "Estimation")
+new TextField.optional ("notes", "Notes", 120)
 ```
 
 Recompilez et capturez le nouvel état dans un **autre fichier**. Donnez à
@@ -285,13 +302,19 @@ diff -u models.snapshot models.next.snapshot
 cat migration_3.vala
 ```
 
-Relisez les deux différences : l’instantané doit seulement ajouter
-`tasks.estimate` et `migration_3.vala` doit définir `migration_3 ()` avec
-`new Migration.schema (3, …)` et une seule opération,
-`new SchemaOperation.add_nullable_integer_column ("tasks", "estimate")`.
-Cette opération préserve la contrainte d’entier signé 64 bits sur les deux
-moteurs, y compris le contrôle de type sur SQLite. Elle n’a pas de valeur par
-défaut : les tâches déjà présentes ont `NULL`.
+Relisez les deux fichiers : l’instantané doit seulement ajouter `tasks.notes`
+avec les attributs `text`, `nullable` et `120`. `migration_3.vala` doit définir
+`migration_3 ()` avec `new Migration.schema (3, …)` et une seule opération :
+
+```vala
+new SchemaOperation.add_nullable_text_column ("tasks", "notes", 120)
+```
+
+Il n’y a pas de valeur par défaut : les tâches déjà présentes ont `NULL`.
+Sur SQLite comme sur PostgreSQL, le schéma accepte `NULL` et limite les notes
+renseignées à 120 caractères Unicode, y compris lors d’une écriture SQL
+directe. Une proposition peut aussi ajouter un `IntegerField.optional` dans la
+même migration.
 
 Une fois la proposition approuvée, compilez-la avec l’application. La
 commande `migrate` de l’exemple ajoute `migration_3 ()` après les migrations
@@ -303,13 +326,11 @@ sont conservées :
 compiler_taches -D MIGRATION_RELUE migration_3.vala
 ./exemple-taches migrate
 ./exemple-taches migrate
-sqlite3 -nullvalue NULL exemple-taches.db \
-    'SELECT tasks.title, projects.name, tasks.estimate FROM tasks JOIN projects ON projects.id = tasks.project_id;'
+./exemple-taches verify
 ```
 
-Le résultat est `Maquette|Refonte|NULL`. Le second lancement ne réapplique
-aucune migration. Le même fichier Vala fonctionne avec `Database.postgres`
-en utilisant la configuration PostgreSQL de l’application.
+Le résultat est `Maquette|Refonte|NULL` sur les deux moteurs. Le second
+lancement de `migrate` ne réapplique aucune migration.
 
 Après validation, remplacez l’instantané de référence par le nouvel état et
 versionnez-le avec la migration relue et la modification du modèle :
@@ -324,10 +345,11 @@ modifie aucun instantané et n’écrase aucun fichier de migration. Deux états
 identiques ne produisent aucun fichier.
 
 Une table ajoutée ou supprimée, une colonne supprimée ou renommée, un
-changement de type, de contrainte ou de relation, ou un autre ajout non pris
-en charge fait échouer toute la génération. Écrivez alors une nouvelle
-migration à la main. Les index et autres objets SQL qui ne sont pas décrits
-par les modèles relèvent eux aussi des migrations écrites à la main.
+changement de type, de nullabilité, de longueur maximale ou de relation, ou
+un autre ajout non pris en charge fait échouer toute la génération. Écrivez
+alors une nouvelle migration à la main. Les index et autres objets SQL qui ne
+sont pas décrits par les modèles relèvent eux aussi des migrations écrites à
+la main.
 
 ### Mettre à niveau la démo vers 0.4.0
 
