@@ -2,13 +2,14 @@ from importlib.machinery import SourceFileLoader
 import importlib.util
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 EDITOR = Path(__file__).resolve().parents[1]
 TOOLS = EDITOR.parents[1] / "tools"
 sys.path[:0] = [str(TOOLS), str(EDITOR)]
 
-from page_bridge import analyze, utf16, vala_options
+from page_bridge import analyze, page_diagnostics, project_sources, utf16, vala_options
 from pages import generate_page
 
 loader = importlib.util.spec_from_file_location(
@@ -153,6 +154,22 @@ class PageTests(unittest.TestCase):
 """
         output, _ = generate_page(literal, "page.vr")
         self.assertNotIn("foreach (", output)
+
+    @unittest.skipUnless(vala_options(), "requires installed ValaReborn VAPI")
+    def test_project_diagnostics(self):
+        source = '@component Exemple\n\n<p>{{ helper (new Companion ()) + absent }}</p>\n'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "helper.vala").write_text(
+                'string helper (Companion companion) { return ""; }\n', encoding="utf-8")
+            (root / "companion.vr").write_text("@component Companion\n\n<p>Companion</p>\n", encoding="utf-8")
+            (root / "active.vr").write_text(source, encoding="utf-8")
+            sources = project_sources(root, root / "active.vr",
+                                      ["active.vr", "helper.vala", "missing.vala", "companion.vr", "./helper.vala"])
+            self.assertEqual(sources, [root / "helper.vala", root / "companion.vr"])
+            (problem,) = page_diagnostics(source, vala_options(), sources)
+            self.assertIn("absent", problem["message"])
+            self.assertEqual(problem["start"], source.index("absent"))
 
     @unittest.skipUnless(vala_options(), "requires installed ValaReborn VAPI")
     def test_valac_on_original_ranges(self):

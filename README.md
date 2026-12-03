@@ -44,7 +44,7 @@ Pour exécuter ce même compteur dans le navigateur, remplacez seulement
 `@rendermode InteractiveServer` par `@rendermode InteractiveWebAssembly`.
 Sur Debian, installez au préalable `clang`, `lld` et `wasi-libc`. Le build
 compile et sert le module automatiquement. Cette première version prend en
-charge `@onclick`, des méthodes Vala portables et, au plus, un champ `int`
+charge `@onclick`, des méthodes Vala portables et plusieurs champs `int`
 affiché avec `{{ champ.to_string () }}`. Les composants qui fournissent
 leur propre `wasm_module` peuvent toujours utiliser le contrat manuel.
 

@@ -25,12 +25,10 @@ Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --v
 
 ### Pages ValaReborn (`.vr`)
 
-Dans les [préversions GitHub de ValaReborn](https://github.com/guyyannvectol/valareborn/releases),
-ouvrez la préversion du framework que vous utilisez et téléchargez le VSIX
-indiqué dans ses fichiers. Pour la rc.6 :
-[ValaReborn Pages 0.1.5 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.6/valareborn-pages-0.1.5.vsix).
-Le VSIX prévu pour la rc.7 est `valareborn-pages-0.1.6.vsix`, dans les
-fichiers de cette préversion GitHub une fois publiée.
+ValaReborn 0.8.0 utilise la même extension que les versions 0.2.0 à 0.7.0. Téléchargez
+[ValaReborn Pages 0.1.8 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.8.0/valareborn-pages-0.1.8.vsix).
+Pour une ancienne préversion, utilisez le VSIX indiqué dans les
+[fichiers de cette préversion](https://github.com/guyyannvectol/valareborn/releases).
 Dans VSCodium, ouvrez la vue **Extensions** → **…** → **Installer à partir
 de VSIX…**, puis sélectionnez le fichier téléchargé. Vous pouvez aussi
 l’installer depuis un terminal :
@@ -62,9 +60,23 @@ ValaReborn du paquet installé. Les suggestions restent disponibles pendant
 la saisie d’une interpolation ou d’un bloc `@code` incomplet.
 Les diagnostics Vala proviennent directement de `valac`, sur l’instantané
 du tampon en cours d’édition, même en l’absence du serveur de langage.
-Les symboles de `main.vala`, des autres pages et des dépendances ajoutées
-au projet ne sont pas inclus dans cette analyse. Les messages qui portent
-uniquement sur le code généré ne figurent pas dans **Problèmes**.
+Avec l’extension construite à partir de ces sources, vous pouvez ajouter dans
+`.vscode/settings.json` les paquets Vala et les sources du projet à inclure
+dans l’analyse, par exemple :
+
+```json
+{
+  "valaReborn.valaPackages": ["json-glib-1.0"],
+  "valaReborn.diagnosticSources": ["main.vala", "pages/home.vr", "pages/counter.vr"]
+}
+```
+
+Les paquets servent aux diagnostics et à la complétion. Les chemins `.vala`
+et `.vr`, relatifs au dossier de travail ouvert, ajoutent leurs symboles
+aux diagnostics ; l’extension lit leurs versions enregistrées. La page
+active est analysée avec son tampon, même si elle figure dans cette liste.
+Les messages portant uniquement sur le code généré ne figurent pas dans
+**Problèmes**.
 
 Pour fabriquer le `.vsix` depuis les sources, avec Node.js 22+ et Python 3 :
 
