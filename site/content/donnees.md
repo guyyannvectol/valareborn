@@ -701,6 +701,50 @@ auparavant stockées dans `notes`. Vérifiez la conservation d’une valeur non
 nulle en renseignant `notes` avant l’application. Après validation,
 versionnez le nouvel instantané avec la migration et le modèle.
 
+#### Supprimer une colonne, un index ou une table
+
+Les suppressions ne sont jamais déduites automatiquement. Sans option,
+`makemigrations` signale l’écart et n’écrit aucun fichier. Déclarez chaque
+suppression explicitement :
+
+```sh
+valareborn makemigrations models.snapshot models.next.snapshot \
+    --drop-index tasks_notes_idx \
+    --drop-column tasks.notes \
+    --drop-table task_artifacts \
+    --version 8 --output migration_8.vala
+```
+
+- `--drop-index INDEX` supprime un index présent uniquement dans l’ancien
+  instantané. Si l’index utilise une colonne supprimée, déclarez l’index en
+  premier.
+- `--drop-column TABLE.COLONNE` supprime une colonne ordinaire. La colonne
+  `id` et une colonne renommée ne peuvent pas être supprimées avec cette
+  option.
+- `--drop-table TABLE` supprime une table ou une table de liaison
+  `ManyToMany`. Pour une relation retirée, utilisez le nom de sa table de
+  liaison. Les tables sont ordonnées pour supprimer d’abord celles qui
+  référencent les autres.
+
+Toute table, relation, colonne ou index disparu doit être déclaré. Une
+déclaration en double, un élément encore présent ou un nom inconnu fait
+échouer la commande. La suppression d’une table supprime aussi ses index :
+n’ajoutez pas `--drop-index` pour ceux-ci. Si une table ou une relation
+conservée référence une table supprimée, la commande refuse la proposition ;
+supprimez aussi la table dépendante ou utilisez une migration SQL manuelle.
+
+La migration générée exécute les index, puis les colonnes, puis les tables :
+
+```vala
+new SchemaOperation.drop_index ("tasks_notes_idx"),
+new SchemaOperation.drop_column ("tasks", "notes"),
+new SchemaOperation.drop_table ("task_artifacts")
+```
+
+`--check` accepte ces options et vérifie que les seules différences sont bien
+celles déclarées, sans écrire de fichier. Ces opérations sont destructives :
+sauvegardez la base et relisez la migration avant de l’appliquer.
+
 #### Vérifier l’instantané en CI
 
 Dans la CI de l’application, compilez le programme de capture avec les modèles
