@@ -43,7 +43,7 @@ validation complète et revue de la proposition.
 
 ## Prochaines versions
 
-### 0.11.0 — Filtres ORM (implémenté dans cette branche)
+### 0.11.0 — Filtres ORM (implémenté en 0.11.0)
 
 - Ajouter `Filter` et `FilterOperator` : égalité, différence, comparaisons,
   `LIKE` et `NOT LIKE`.
