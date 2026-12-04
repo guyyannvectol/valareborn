@@ -6,7 +6,7 @@ Tous ces types appartiennent à l’espace de noms `ValaReborn`. Le build Meson 
 | --- | --- |
 | `Application()` | Initialise le serveur, le runtime et la feuille de style par défaut. |
 | `add_page(path, title, factory, mode = null, exportable = false)` | Enregistre une route exacte ; `PageFactory` est un délégué qui retourne un `Mount`. |
-| `enable_circuit_recovery(redis, deployment, ttl_seconds = 1800)`, `add_resumable_page(path, title, factory, mode = null)` | Configure la reprise Redis pour les pages publiques qui sérialisent l’état de leurs composants serveur. |
+| `enable_circuit_recovery(redis, deployment, ttl_seconds = 1800)`, `add_resumable_page(path, title, factory, mode = null)` | Active la [reprise Redis](/docs/deploiement/#activer-la-reprise-d-une-page-publique) par page publique. La fabrique doit reconstruire le même arbre, ses composants serveur sérialisent leur état en UTF-8 et leurs gestionnaires ne produisent aucun effet externe. |
 | `add_asset(path, content_type, bytes)` | Enregistre des `GLib.Bytes` comme ressource servie et exportable. |
 | `add_handler(path, handler)` | Enregistre une réponse HTTP, via `Soup.ServerCallback`. |
 | `add_websocket(path, handler)` | Enregistre un `Soup.ServerWebsocketCallback` sur la même origine. |

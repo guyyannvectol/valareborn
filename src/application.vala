@@ -446,7 +446,7 @@ namespace ValaReborn {
             var ticket = message.get_uri ().get_query () ?? "";
             if (circuit_store != null && is_resumable_ticket (ticket)) {
                 if (active_circuits.length + pending.size () >= MAX_CIRCUITS) {
-                    connection.close (1013, "Serveur occupé");
+                    connection.close (Soup.WebsocketCloseCode.SERVER_ERROR, "Serveur occupé");
                     return;
                 }
                 prepare_socket (connection);
@@ -491,7 +491,7 @@ namespace ValaReborn {
                                 socket.set_data<ResumedCircuit> ("vr-resumed-circuit", circuit);
                                 circuit.attach (socket);
                             } else
-                                socket.close (1012, "Circuit modifié pendant la reprise");
+                                socket.close (Soup.WebsocketCloseCode.SERVER_ERROR, "Circuit modifié pendant la reprise");
                             return;
                         }
                     }
@@ -499,7 +499,7 @@ namespace ValaReborn {
                 socket.close (1008, "Circuit indisponible");
             } catch (Error error) {
                 if (socket.state == Soup.WebsocketState.OPEN)
-                    socket.close (1013, "État du circuit indisponible");
+                    socket.close (Soup.WebsocketCloseCode.SERVER_ERROR, "État du circuit indisponible");
             }
         }
 

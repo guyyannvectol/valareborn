@@ -88,7 +88,8 @@ le déploiement mono-instance, puis Chromium vérifie l’affinité des pages et
 des WebSockets sur `app` et `app2`, en HTTP direct et derrière un terminateur
 TLS local. Il vérifie aussi la diffusion Redis entre instances, le rejet
 des origines non autorisées, la reprise de `/reprise/` après bascule et
-l’ouverture d’un nouveau circuit ordinaire après l’arrêt d’une instance :
+l’ouverture d’un nouveau circuit ordinaire après l’arrêt d’une instance.
+Le test couvre aussi l’arrêt de Redis et l’expiration d’un instantané :
 
 ```sh
 python3 tools/validate-release.py --compose-only
@@ -128,9 +129,9 @@ Pour vérifier manuellement :
    Le WebSocket de ce profil se ferme. Rechargez `/` sans effacer le cookie :
    le document et son `101` doivent maintenant indiquer `app`, et le compteur
    repart de son état initial. Nginx remplace le cookie par `app` lors de la
-    réponse HTTP. Ce circuit ordinaire ne conserve pas son état. Avec
-    `/reprise/`, le navigateur retrouve sur l’autre instance la dernière
-    valeur sauvegardée dans Redis sans recharger la page. Pour rétablir `app2`,
+   réponse HTTP. Ce circuit ordinaire ne conserve pas son état. Avec
+   `/reprise/`, le navigateur retrouve sur l’autre instance la dernière
+   valeur sauvegardée dans Redis sans recharger la page. Pour rétablir `app2`,
    utilisez `docker compose -f compose.yaml -f compose.multi.yaml start app2`.
 5. Pour vérifier aussi le parcours HTTPS, configurez le proxy TLS ci-dessous,
    puis reprenez la première vérification depuis l’origine HTTPS dans deux
@@ -221,24 +222,29 @@ et le même identifiant de déploiement. Changez cet identifiant si l’arbre
 de composants ou leurs instantanés deviennent incompatibles.
 
 Chaque composant serveur de la page implémente `save_circuit_state()` et
-`restore_circuit_state()`. La fabrique reconstruit le même arbre à partir
-de zéro ; un gestionnaire d’événement ne doit modifier que l’état du circuit
-et doit le laisser intact s’il renvoie `false`. Réservez ce parcours aux
+`restore_circuit_state()`. Chaque état est une chaîne UTF-8 ; l’instantané
+complet, métadonnées comprises, est limité à 64 Kio. La fabrique reconstruit
+le même arbre à partir de zéro. Un gestionnaire d’événement ne doit modifier
+que l’état du circuit (aucune écriture en base, aucun envoi d’e-mail ou autre
+effet externe) et doit le laisser intact s’il renvoie `false`. Réservez ce parcours aux
 pages publiques, sans données personnelles ni secrets : le ticket du
 WebSocket donne accès à l’état. Le proxy doit acheminer les tickets
 `r.v1.…` vers n’importe quelle instance compatible et ne pas les journaliser.
 La démo expose un compteur sur `/reprise/` quand Redis est configuré.
 
 Après la perte d’une instance, l’onglet reconnecte son WebSocket et retrouve
-le dernier état écrit dans Redis, sans rechargement. Les événements envoyés
-pendant la coupure ne sont pas rejoués. Chaque connexion et écriture acceptée
-renouvelle l’expiration (30 minutes par défaut).
+le dernier état écrit dans Redis, sans rechargement. Les événements non
+confirmés peuvent être perdus et le navigateur ne les rejoue pas. Chaque
+connexion et écriture acceptée renouvelle l’expiration (30 minutes par défaut) ;
+une connexion inactive ne renouvelle pas ce délai.
 
-Si Redis est indisponible au moment de la reprise, le WebSocket se ferme avec
-le code 1013 (« État du circuit indisponible ») et l’onglet réessaie avec un
-délai croissant. Si la clé a expiré ou si Redis a perdu les données, le
-WebSocket se ferme avec le code 1008 (« Circuit indisponible ») sans nouvelle
-tentative : rechargez la page pour créer un nouveau circuit.
+Si Redis est indisponible, la création d’un circuit répond HTTP `503`.
+Lors d’une reconnexion ou d’une écriture en cours de circuit, le WebSocket
+se ferme avec le code `1011` et l’onglet réessaie avec un délai croissant.
+Si la clé expire pendant une connexion, la prochaine écriture ferme d’abord
+le WebSocket avec `1011`. Quand une reconnexion ne trouve plus l’état (clé
+expirée ou données Redis perdues), le WebSocket se ferme avec `1008` et
+l’onglet cesse de réessayer : rechargez la page pour créer un nouveau circuit.
 
 Pour plusieurs processus qui écrivent dans une base commune, privilégiez
 PostgreSQL. Le pool ne coordonne pas les écritures SQLite entre processus.

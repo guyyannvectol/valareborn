@@ -104,7 +104,12 @@ namespace ValaReborn {
                 + "redis.call('SET',KEYS[1],ARGV[2],'EX',ARGV[3]); return 1";
             var redis = yield connect_redis (3, null);
             yield redis.command ({ "EVAL", script, "1", "vr:circuit:" + key, expected, value, ttl.to_string () }, null);
-            return (yield redis.line (null)) == ":1";
+            string reply = yield redis.line (null);
+            if (reply == ":1")
+                return true;
+            if (reply == ":0")
+                return false;
+            throw new IOError.INVALID_DATA ("Confirmation Redis attendue");
         }
 
         internal async void publish (string channel, string payload, Cancellable? cancel) throws Error {

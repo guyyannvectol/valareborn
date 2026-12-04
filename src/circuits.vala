@@ -101,7 +101,7 @@ namespace ValaReborn {
             if (type != Soup.WebsocketDataType.TEXT || socket.state != Soup.WebsocketState.OPEN)
                 return;
             if (queued.length >= MAX_QUEUED_EVENTS) {
-                socket.close (1013, "Circuit occupé");
+                socket.close (Soup.WebsocketCloseCode.SERVER_ERROR, "Circuit occupé");
                 return;
             }
             queued.push_tail (data);
@@ -129,7 +129,7 @@ namespace ValaReborn {
                         continue;
                     var next = CircuitStore.snapshot (path, page);
                     if (!(yield store.update (ticket, revision, next))) {
-                        socket.close (1012, "Circuit remplacé ou expiré");
+                        socket.close (Soup.WebsocketCloseCode.SERVER_ERROR, "Circuit remplacé ou expiré");
                         break;
                     }
                     revision = next;
@@ -138,7 +138,7 @@ namespace ValaReborn {
                 }
             } catch (Error error) {
                 if (socket.state == Soup.WebsocketState.OPEN)
-                    socket.close (1013, "État du circuit indisponible");
+                    socket.close (Soup.WebsocketCloseCode.SERVER_ERROR, "État du circuit indisponible");
             }
             draining = false;
         }

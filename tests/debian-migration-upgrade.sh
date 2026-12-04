@@ -57,8 +57,9 @@ test "$(valareborn --version)" = "valareborn ${candidate_version/\~/-}"
 for backend in sqlite postgres; do
     cd "$work/$backend"
     use_database "$backend"
-    compile -D CANDIDATE -D REVIEWED -D PUBLIC_ACCOUNTS -o upgraded-project migration_7.vala
-    ./upgraded-project verify
+    compile -D CANDIDATE -D REVIEWED -o compatible-project migration_7.vala
+    ./compatible-project verify
+    compile -D CANDIDATE -D REVIEWED -D UPGRADED -o upgraded-project migration_7.vala
     ./upgraded-project migrate
     ./upgraded-project migrate
     ./upgraded-project verify

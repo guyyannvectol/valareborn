@@ -3,19 +3,20 @@
 ## Reprise des circuits après perte d’instance
 
 `enable_circuit_recovery(redis, deployment)` active la reprise Redis pour les
-pages publiques qui déclarent un état sérialisable via `save_circuit_state()`
-et `restore_circuit_state()`. Les instances partagent Redis et le même
-identifiant de déploiement ; chaque connexion et écriture acceptée renouvelle
-l’expiration (30 minutes par défaut).
+pages publiques inscrites avec `add_resumable_page`. Leurs composants serveur
+sérialisent leur état via `save_circuit_state()` et `restore_circuit_state()`.
+Leurs gestionnaires ne produisent aucun effet externe. Les instances partagent
+Redis et le même identifiant de déploiement ; chaque connexion et écriture
+acceptée renouvelle l’expiration (30 minutes par défaut).
 
 Après la perte d’une instance, l’onglet reconnecte son WebSocket et retrouve
-le dernier état écrit dans Redis, sans rechargement. Les événements envoyés
-pendant la coupure ne sont pas rejoués. Si Redis est indisponible au moment de
-la reprise, le WebSocket se ferme avec le code 1013 (« État du circuit
-indisponible ») et l’onglet réessaie avec un délai croissant. Si la clé a
-expiré ou si Redis a perdu les données, le WebSocket se ferme avec le code
-1008 (« Circuit indisponible ») sans nouvelle tentative : rechargez la page
-pour créer un nouveau circuit.
+le dernier état écrit dans Redis, sans rechargement. Le navigateur ne rejoue
+pas les événements non confirmés. Si Redis est indisponible, une nouvelle page
+avec reprise répond HTTP 503. Lors d’une reprise ou d’une écriture, le
+WebSocket se ferme avec le code 1011 et l’onglet réessaie avec un délai
+croissant. Si la clé a expiré ou si Redis a perdu les données, le WebSocket
+se ferme à la reconnexion avec le code 1008 (« Circuit indisponible ») sans
+nouvelle tentative : rechargez la page pour créer un nouveau circuit.
 
 La démo expose un compteur sur `/reprise/` quand Redis est configuré.
 
@@ -23,8 +24,9 @@ La démo expose un compteur sur `/reprise/` quand Redis est configuré.
 
 Les routes qui activent les formulaires acceptent `application/json` et
 `multipart/form-data` en plus de `application/x-www-form-urlencoded`. La
-validation JSON utilise JSON-GLib 1.8 ou supérieur. Les champs texte sont
-transmis aux pages interactives via `data-vr-fetch`.
+validation JSON utilise JSON-GLib 1.8 ou supérieur. Les pages interactives
+peuvent aussi transmettre le corps d’une réponse HTTP de même origine
+(`text/plain`) à un gestionnaire via `data-vr-fetch`.
 
 ## Changements de colonnes et migrations de données
 
@@ -37,13 +39,21 @@ sans perte nécessitent une reprise de données préalable via
 La reconstruction SQLite est réservée aux tables qui correspondent au schéma de
 modèle déclaré.
 
+## Autres nouveautés
+
+- Filtres `OR` et `IN`, agrégats, transactions et changement explicite de
+  l’unicité d’un index.
+- Périmètres par enregistrement et journal des mutations de l’administration.
+- Relais `sendmail` optionnel pour remettre les codes de comptes publics.
+- Layouts statiques à slots et champs `bool` dans les composants WebAssembly.
+
 ## Mise à niveau depuis 0.13.0
 
 Aucune migration n’est obligatoire pour continuer à utiliser un projet 0.13.0.
-Les nouvelles fonctionnalités sont opt-in : la reprise des circuits nécessite
-Redis et une déclaration explicite, les formulaires JSON et multipart sont
-activés par route, et les changements de colonnes doivent être déclarés avec
-`--change-column`.
+La reprise des circuits nécessite Redis et une déclaration explicite. Les
+routes qui activent déjà le traitement des formulaires reconnaissent les
+types JSON et multipart. Pour générer une migration de changement de
+colonne, demandez-la explicitement avec `--change-column`.
 
 | Fichier | Usage |
 | --- | --- |

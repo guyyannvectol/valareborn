@@ -20,11 +20,20 @@ validation complète et revue de la proposition.
 - Distribution : paquet Debian, archive source, extension VSCodium et CI de
   validation.
 
-## En développement après la 0.14.0
+## Périmètre de la 0.14.0
 
 - Filtres `OR` et `IN`, agrégations et transactions.
 - Layouts statiques à slots, permissions par enregistrement et journal des
   mutations de l’admin.
+- Reprise Redis des circuits serveur pour les pages publiques qui l’activent.
+- Formulaires JSON et multipart, relais e-mail optionnel, migrations de
+  données, changements explicites de colonnes et d’unicité, champs `bool`
+  dans les composants WebAssembly.
+
+## À départager après la 0.14.0
+
+- Reprise des pages authentifiées, tâches de fond ou stockage des médias.
+  Choisir la prochaine priorité à partir d’un pilote applicatif.
 
 ## Limites connues
 

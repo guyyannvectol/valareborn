@@ -7,7 +7,7 @@ const http = require("node:http");
 const https = require("node:https");
 const { chromium } = require("playwright-core");
 
-const [httpPort, tlsPort, key, cert, ...stopCommand] = process.argv.slice(2);
+const [httpPort, tlsPort, key, cert, ...composeCommand] = process.argv.slice(2);
 const origin = `https://127.0.0.1:${tlsPort}`;
 const instanceHeader = "x-vr-upstream";
 const routeCookie = "vr_instance";
@@ -16,6 +16,81 @@ const counter = (page, mode = "server") => page.locator(`[data-vr-mode="${mode}"
 async function click(view, value) {
     await view.getByRole("button", { name: "Incrémenter" }).click();
     await view.locator("output").getByText(String(value), { exact: true }).waitFor();
+}
+
+function compose(...args) {
+    return execFileSync(composeCommand[0], [...composeCommand.slice(1), ...args],
+        { encoding: "utf8", timeout: 45000 }).trim();
+}
+
+function redis(...args) {
+    return compose("exec", "-T", "redis", "redis-cli", "--raw", ...args);
+}
+
+async function checkRecoveryWithoutRedis(context) {
+    const page = await context.newPage();
+    page.setDefaultTimeout(10000);
+    await page.clock.install();
+    await page.addInitScript(() => {
+        window.vrCircuitCloses = [];
+        window.vrCircuitOpenings = 0;
+        const WebSocket = window.WebSocket;
+        window.WebSocket = class extends WebSocket {
+            constructor(...args) {
+                super(...args);
+                if (new URL(this.url).search.startsWith("?r.v1.")) {
+                    window.vrCircuitOpenings++;
+                    this.addEventListener("close", event => window.vrCircuitCloses.push(event.code));
+                }
+            }
+        };
+    });
+    assert((await page.goto(origin + "/reprise/")).ok());
+    const ticket = await page.locator("#vr-page").getAttribute("data-vr-ticket");
+    await page.evaluate(() => { window.vrRecoveredWithoutReload = true; });
+    const view = counter(page);
+    const button = view.getByRole("button", { name: "Incrémenter" });
+    const output = view.locator("output");
+    const disconnected = page.locator("#vr-page[data-vr-disconnected]");
+    await click(view, 1);
+    await click(view, 2);
+    assert.equal(redis("SAVE"), "OK");
+    compose("stop", "redis");
+    try {
+        assert.equal((await page.request.get(origin + "/reprise/")).status(), 503);
+        await button.click();
+        try {
+            await page.waitForFunction(() => window.vrCircuitCloses.filter(code => code === 1011).length >= 2);
+        } catch (error) {
+            const closes = await page.evaluate(() => window.vrCircuitCloses);
+            throw new Error(`Codes de fermeture WebSocket observés : ${closes.join(", ")}`, { cause: error });
+        }
+        await disconnected.waitFor();
+        assert(await button.isDisabled());
+        assert.equal(await output.textContent(), "2");
+    } finally {
+        compose("start", "redis");
+    }
+    await disconnected.waitFor({ state: "detached" });
+    assert.equal(await output.textContent(), "2");
+    await click(view, 3);
+
+    assert.equal(redis("EXPIRE", `vr:circuit:valareborn-demo-v1:${ticket}`, "0"), "1");
+    await button.click();
+    await page.waitForFunction(() => window.vrCircuitCloses.includes(1008));
+    assert.deepEqual(await page.evaluate(() => window.vrCircuitCloses.slice(-2)), [1011, 1008]);
+    assert.equal(await output.textContent(), "3");
+    assert(await button.isDisabled());
+    assert.equal(await page.evaluate(() => window.vrRecoveredWithoutReload), true);
+    const openings = await page.evaluate(() => window.vrCircuitOpenings);
+    await page.clock.runFor(6000);
+    assert.equal(await page.evaluate(() => window.vrCircuitOpenings), openings);
+
+    assert((await page.reload()).ok());
+    await output.getByText("0", { exact: true }).waitFor();
+    await click(view, 1);
+    await page.close();
+    console.log("Redis indisponible : 503 à la création, 1011 puis reprise ; expiration : 1008, état neuf après rechargement.");
 }
 
 async function observeSockets(page) {
@@ -199,9 +274,10 @@ async function validate(browser) {
     await checkOrigin(a.context, a.instance, b.instance);
     await checkChannels(a.page, b.page);
     console.log("Navigation améliorée, Auto côté serveur, états indépendants, origines HTTPS et Redis validés.");
+    await checkRecoveryWithoutRedis(a.context);
 
     assert(!a.active.closed && !b.active.closed);
-    execFileSync(stopCommand[0], [...stopCommand.slice(1), a.instance], { stdio: "inherit", timeout: 45000 });
+    compose("kill", "-s", "SIGKILL", a.instance);
     const recovered = await recoveryHandshake(matchesRecovery, originalSocket);
     assert.equal(recovered.status, 101);
     assert.equal(recovered.instance, b.instance);
@@ -221,7 +297,7 @@ async function validate(browser) {
     assert((await a.context.cookies(origin)).some(cookie => cookie.name === routeCookie && cookie.value === b.instance));
     assert.equal(await counter(b.page).locator("output").textContent(), "2");
     await click(counter(b.page), 3);
-    console.log("Arrêt d’une instance : circuit survivant intact, nouveau circuit après rechargement, état perdu.");
+    console.log("Perte d’une instance : reprise du compteur sans rechargement ; le circuit ordinaire repart de zéro après rechargement.");
 }
 
 // Model the public TLS terminator: preserve the browser’s Host and Origin,
