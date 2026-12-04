@@ -232,8 +232,13 @@ La démo expose un compteur sur `/reprise/` quand Redis est configuré.
 Après la perte d’une instance, l’onglet reconnecte son WebSocket et retrouve
 le dernier état écrit dans Redis, sans rechargement. Les événements envoyés
 pendant la coupure ne sont pas rejoués. Chaque connexion et écriture acceptée
-renouvelle l’expiration (30 minutes par défaut). Si la clé expire ou si Redis
-perd ses données, rechargez la page pour créer un nouveau circuit.
+renouvelle l’expiration (30 minutes par défaut).
+
+Si Redis est indisponible au moment de la reprise, le WebSocket se ferme avec
+le code 1013 (« État du circuit indisponible ») et l’onglet réessaie avec un
+délai croissant. Si la clé a expiré ou si Redis a perdu les données, le
+WebSocket se ferme avec le code 1008 (« Circuit indisponible ») sans nouvelle
+tentative : rechargez la page pour créer un nouveau circuit.
 
 Pour plusieurs processus qui écrivent dans une base commune, privilégiez
 PostgreSQL. Le pool ne coordonne pas les écritures SQLite entre processus.

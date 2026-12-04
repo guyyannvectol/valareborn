@@ -20,18 +20,11 @@ validation complète et revue de la proposition.
 - Distribution : paquet Debian, archive source, extension VSCodium et CI de
   validation.
 
-## En développement après la 0.13.0
+## En développement après la 0.14.0
 
-- Reprise Redis des pages publiques qui déclarent un état sérialisable ;
-  les autres circuits vivent en mémoire.
-- Formulaires JSON et multipart sur les routes qui les activent, et remise
-  des codes de compte via un relais sendmail configurable.
-- Filtres `OR` et `IN`, agrégations, transactions, migrations de données et
-  changements explicites de l’unicité des index et du type ou de la
-  nullabilité des colonnes texte/entières.
-- Layouts statiques à slots, champs `bool` dans les pages WebAssembly,
-  lecture HTTP de texte via `data-vr-fetch`, permissions par enregistrement
-  et journal des mutations de l’admin.
+- Filtres `OR` et `IN`, agrégations et transactions.
+- Layouts statiques à slots, permissions par enregistrement et journal des
+  mutations de l’admin.
 
 ## Limites connues
 
@@ -80,7 +73,7 @@ validation complète et revue de la proposition.
 - Le [projet de référence](examples/accounts/README.md) exerce ces parcours
   avec un affichage local des codes à la place du fournisseur d’e-mail.
 
-### 0.14.0 — Circuits serveur distribués
+### 0.14.0 — Circuits serveur distribués (implémenté en 0.14.0)
 
 - Persister ou transférer l’état d’un circuit pour permettre la reconnexion.
 - Partager les notifications entre instances sans déplacer les objets GObject.
