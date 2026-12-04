@@ -255,6 +255,25 @@ def column_default(value):
     return (table, column), literal
 
 
+def drop_column(value):
+    table, dot, column = value.partition(".")
+    if not dot or not all(IDENTIFIER.fullmatch(name) for name in (table, column)) or column == "id":
+        raise argparse.ArgumentTypeError("suppression attendue : TABLE.COLONNE (hors id)")
+    return table, column
+
+
+def drop_table(value):
+    if not IDENTIFIER.fullmatch(value) or value == "vr_migrations" or value.startswith("sqlite_"):
+        raise argparse.ArgumentTypeError("nom de table à supprimer invalide")
+    return value
+
+
+def drop_index(value):
+    if not IDENTIFIER.fullmatch(value) or value == "vr_migrations":
+        raise argparse.ArgumentTypeError("nom d’index à supprimer invalide")
+    return value
+
+
 def required_column_operation(table, column, kind, parameters, value):
     if kind == "boolean" and value in ("true", "false"):
         arguments = value
@@ -409,19 +428,137 @@ def validate_column_renames(old_tables, tables, renames):
     return mappings
 
 
-def migration_operations(previous, current, renames, defaults, *, check):
+def drop_table_order(drop_tables, old_tables, old_relations):
+    graph = {table: set() for table in drop_tables}
+    for table in drop_tables:
+        if table in old_tables:
+            for definition in old_tables[table].values():
+                if (definition[0] == "foreign_key" and definition[2] in drop_tables
+                        and definition[2] != table):
+                    graph[table].add(definition[2])
+        if table in old_relations:
+            for reference in old_relations[table]:
+                if reference in drop_tables and reference != table:
+                    graph[table].add(reference)
+    indegree = {table: 0 for table in drop_tables}
+    for targets in graph.values():
+        for target in targets:
+            indegree[target] += 1
+    order = []
+    remaining = set(drop_tables)
+    while remaining:
+        ready = sorted(table for table in remaining if indegree[table] == 0)
+        if not ready:
+            raise RuntimeError("dépendance cyclique entre tables supprimées : "
+                               + " → ".join(sorted(remaining)))
+        for table in ready:
+            order.append(table)
+            remaining.remove(table)
+            for target in graph[table]:
+                if target in remaining:
+                    indegree[target] -= 1
+    return order
+
+
+def migration_operations(previous, current, renames, defaults, drop_columns, drop_tables, drop_indexes, *, check):
     old_tables, old_relations, old_indexes = previous
     tables, relations, indexes = current
+
+    if len(set(drop_tables)) != len(drop_tables):
+        raise RuntimeError("suppression de table déclarée en double")
+    if len(set(drop_columns)) != len(drop_columns):
+        raise RuntimeError("suppression de colonne déclarée en double")
+    if len(set(drop_indexes)) != len(drop_indexes):
+        raise RuntimeError("suppression d’index déclarée en double")
+    drop_tables = set(drop_tables)
+    drop_columns = set(drop_columns)
+    drop_indexes = set(drop_indexes)
+
     removed_tables = old_tables.keys() - tables.keys()
-    if removed_tables:
-        raise RuntimeError(f"tables supprimées ou renommées : {', '.join(sorted(removed_tables))}"
-                           " ; migration manuelle requise")
+    removed_relations = old_relations.keys() - relations.keys()
+    for table in sorted(drop_tables):
+        if table in old_tables and table not in tables:
+            continue
+        if table in old_relations and table not in relations:
+            continue
+        if table in old_tables or table in old_relations:
+            raise RuntimeError(f"table encore présente : {table}")
+        raise RuntimeError(f"table à supprimer inconnue : {table}")
+    for table in sorted((removed_tables | removed_relations) - drop_tables):
+        kind = "relation" if table in removed_relations else "table"
+        raise RuntimeError(f"{kind} supprimée : {table} ; utilisez --drop-table")
+
     changed_relations = [table for table in sorted(old_relations)
-                         if old_relations[table] != relations.get(table)]
+                         if table in relations and old_relations[table] != relations[table]]
     if changed_relations:
-        raise RuntimeError(f"relations modifiées : {', '.join(changed_relations)} ; migration manuelle requise")
+        raise RuntimeError(f"relations modifiées : {', '.join(changed_relations)}"
+                           " ; migration manuelle requise")
+
+    for table in sorted(drop_tables):
+        for kept in sorted(tables):
+            for definition in tables[kept].values():
+                if definition[0] == "foreign_key" and definition[2] == table:
+                    raise RuntimeError(f"table conservée {kept} référence {table}"
+                                       " ; migration manuelle requise")
+        for kept in sorted(relations):
+            if table in relations[kept]:
+                raise RuntimeError(f"relation conservée {kept} référence {table}"
+                                   " ; migration manuelle requise")
 
     column_renames = validate_column_renames(old_tables, tables, renames)
+    renamed_sources = {(table, source) for table, mapping in column_renames.items()
+                       for source in mapping}
+    for table, column in sorted(drop_columns):
+        if table in drop_tables:
+            raise RuntimeError(f"la table {table} est déjà supprimée ; --drop-column inutile")
+        if table not in old_tables or table not in tables:
+            raise RuntimeError(f"colonne à supprimer inconnue : {table}.{column}")
+        if column not in old_tables[table]:
+            raise RuntimeError(f"colonne absente de l’ancien instantané : {table}.{column}")
+        if (table, column) in renamed_sources:
+            raise RuntimeError(f"colonne renommée : {table}.{column} ; --drop-column incompatible")
+        if column in tables[table]:
+            raise RuntimeError(f"colonne encore présente : {table}.{column}")
+
+    for table in sorted(old_tables):
+        if table in drop_tables:
+            continue
+        mapping = column_renames.get(table, {})
+        old_columns = {mapping.get(name, name): definition
+                       for name, definition in old_tables[table].items()}
+        for column in sorted(old_columns.keys() - tables[table].keys()):
+            if (table, column) not in drop_columns:
+                raise RuntimeError(f"colonne supprimée : {table}.{column} ; utilisez --drop-column")
+
+    for table, column in sorted(drop_columns):
+        for name, (index_table, index_columns, unique) in sorted(old_indexes.items()):
+            if name in drop_indexes or index_table in drop_tables:
+                continue
+            if index_table == table and column in index_columns:
+                raise RuntimeError(f"index {name} utilise la colonne {table}.{column}"
+                                   " ; utilisez --drop-index")
+
+    for name in sorted(drop_indexes):
+        if name not in old_indexes:
+            raise RuntimeError(f"index à supprimer inconnu : {name}")
+        table = old_indexes[name][0]
+        if table in drop_tables:
+            raise RuntimeError(f"la table {table} est déjà supprimée ; --drop-index inutile")
+        if name in indexes:
+            raise RuntimeError(f"index encore présent : {name}")
+    for name in sorted(old_indexes.keys() - indexes.keys() - drop_indexes):
+        table = old_indexes[name][0]
+        if table not in drop_tables:
+            raise RuntimeError(f"index supprimé ou renommé : {name} ; utilisez --drop-index")
+
+    for name in sorted(old_indexes):
+        if name not in indexes:
+            continue
+        table, columns, unique = old_indexes[name]
+        mapping = column_renames.get(table, {})
+        if (table, [mapping.get(column, column) for column in columns], unique) != indexes[name]:
+            raise RuntimeError(f"index modifié : {name} ; migration manuelle requise")
+
     defaults_by_column = dict(defaults)
     if len(defaults_by_column) != len(defaults):
         raise RuntimeError("plusieurs valeurs par défaut pour la même colonne")
@@ -436,6 +573,8 @@ def migration_operations(previous, current, renames, defaults, *, check):
         source, target = relations[table]
         operations.append(f'        new SchemaOperation.create_many_to_many_table ("{table}", "{source}", "{target}")')
     for table in sorted(old_tables):
+        if table in drop_tables:
+            continue
         mapping = column_renames.get(table, {})
         for source, target in mapping.items():
             operations.append(f'        new SchemaOperation.rename_column ("{table}", "{source}", "{target}")')
@@ -443,7 +582,7 @@ def migration_operations(previous, current, renames, defaults, *, check):
         columns = tables[table]
         for column, definition in old_columns.items():
             if column not in columns:
-                raise RuntimeError(f"colonne supprimée : {table}.{column} ; migration manuelle requise")
+                continue
             old_kind, old_nullability, *old_parameters = definition
             kind, nullability, *parameters = columns[column]
             if old_kind != kind:
@@ -479,15 +618,6 @@ def migration_operations(previous, current, renames, defaults, *, check):
         table, column = min(defaults_by_column)
         raise RuntimeError(f"--default exige une nouvelle colonne obligatoire scalaire : {table}.{column}")
 
-    for name in sorted(old_indexes):
-        if name not in indexes:
-            raise RuntimeError(f"index supprimé ou renommé : {name} ; migration manuelle requise")
-        table, columns, unique = old_indexes[name]
-        mapping = column_renames.get(table, {})
-        if (table, [mapping.get(column, column) for column in columns], unique) != indexes[name]:
-            raise RuntimeError(f"index modifié : {name} ; migration manuelle requise")
-
-    # Indexes may reference tables or columns added by this same migration.
     new_indexes = {name: indexes[name] for name in indexes.keys() - old_indexes.keys()}
     old_junction_indexes = {junction_index_name(table) for table in old_relations}
     collisions = (new_tables | new_relations | new_indexes.keys()) & old_junction_indexes
@@ -505,11 +635,18 @@ def migration_operations(previous, current, renames, defaults, *, check):
         arguments = ", ".join(f'"{column}"' for column in columns)
         constructor = "create_unique_index" if unique else "create_index"
         operations.append(f'        new SchemaOperation.{constructor} ("{table}", "{name}", {{ {arguments} }})')
+    for name in sorted(drop_indexes):
+        operations.append(f'        new SchemaOperation.drop_index ("{name}")')
+    for table, column in sorted(drop_columns):
+        operations.append(f'        new SchemaOperation.drop_column ("{table}", "{column}")')
+    for table in drop_table_order(drop_tables, old_tables, old_relations):
+        operations.append(f'        new SchemaOperation.drop_table ("{table}")')
     return operations
 
-
-def make_migration(previous, current, version, output, renames, defaults, *, check=False):
-    operations = migration_operations(read_snapshot(previous), read_snapshot(current), renames, defaults, check=check)
+def make_migration(previous, current, version, output, renames, defaults,
+                   drop_columns, drop_tables, drop_indexes, *, check=False):
+    operations = migration_operations(read_snapshot(previous), read_snapshot(current), renames, defaults,
+                                      drop_columns, drop_tables, drop_indexes, check=check)
     if not operations:
         return
     if check:
@@ -557,6 +694,12 @@ def main():
                             action="append", default=[], help="déclarer un renommage de colonne (répétable)")
     migrations.add_argument("--default", metavar="TABLE.COLONNE=VALEUR", type=column_default,
                             action="append", default=[], help="valeur SQL pour une nouvelle colonne obligatoire (répétable)")
+    migrations.add_argument("--drop-column", metavar="TABLE.COLONNE", type=drop_column,
+                            action="append", default=[], help="supprimer une colonne (répétable)")
+    migrations.add_argument("--drop-table", metavar="TABLE", type=drop_table,
+                            action="append", default=[], help="supprimer une table ou une relation (répétable)")
+    migrations.add_argument("--drop-index", metavar="INDEX", type=drop_index,
+                            action="append", default=[], help="supprimer un index (répétable)")
     args = parser.parse_args()
     try:
         if args.command == "run":
@@ -570,7 +713,7 @@ def main():
             elif args.version is None or args.output is None:
                 migrations.error("--version et --output sont requis hors --check")
             make_migration(args.previous, args.current, args.version, args.output, args.rename_column, args.default,
-                           check=args.check)
+                           args.drop_column, args.drop_table, args.drop_index, check=args.check)
         else:
             create_project(args.dossier.expanduser().absolute())
             print(f"Application créée dans {args.dossier}. Lancez valareborn run depuis ce dossier.")
