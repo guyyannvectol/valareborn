@@ -4,7 +4,7 @@ set -euo pipefail
 previous=$1
 candidate=$2
 candidate_version=$(dpkg-deb --field "$candidate" Version)
-dpkg --compare-versions "$candidate_version" gt 0.12.0
+dpkg --compare-versions "$candidate_version" gt 0.13.0
 fixture=$(realpath "$(dirname "${BASH_SOURCE[0]}")/debian-migration-upgrade.vala")
 : "${VR_TEST_POSTGRES:?Une base PostgreSQL temporaire est requise}"
 work=$(mktemp -d)
@@ -31,7 +31,7 @@ use_database() {
 }
 
 apt-get install -y --no-install-recommends "$previous"
-test "$(valareborn --version)" = "valareborn 0.12.0"
+test "$(valareborn --version)" = "valareborn 0.13.0"
 for backend in sqlite postgres; do
     mkdir "$work/$backend"
     cd "$work/$backend"
@@ -63,5 +63,5 @@ for backend in sqlite postgres; do
     ./upgraded-project migrate
     ./upgraded-project verify
     ./upgraded-project verify-accounts
-    echo "Mise à niveau du projet 0.12.0 → $candidate_version : $backend OK"
+    echo "Mise à niveau du projet 0.13.0 → $candidate_version : $backend OK"
 done
