@@ -148,6 +148,7 @@ def event_bindings(markup, markup_start, html, tokens, state_field, *, for_compl
         attrs = list(ATTRIBUTE.finditer(html, *token.span("attrs")))
         events = [attr for attr in attrs if attr[1].lower() in EVENT_TAGS]
         payload = next((attr for attr in attrs if attr[1].lower() == "data-vr-payload"), None)
+        fetch = next((attr for attr in attrs if attr[1].lower() == "data-vr-fetch"), None)
         if tag in EVENT_TAGS.values() and manual is None:
             manual = next((attr for attr in attrs if attr[1].lower() == "data-vr-event"), None)
         for attr in events:
@@ -162,14 +163,16 @@ def event_bindings(markup, markup_start, html, tokens, state_field, *, for_compl
                 message = f"{event} est dupliqué"
             elif not re.fullmatch(IDENTIFIER, handler):
                 message = f'{event} attend un nom de méthode entre guillemets'
-            elif event == "@onclick" and payload is not None and not state_field:
+            elif fetch is not None and (event != "@onclick" or payload is not None):
+                message = "data-vr-fetch exige @onclick et remplace data-vr-payload"
+            elif event == "@onclick" and (payload is not None or fetch is not None) and not state_field:
                 message = "@onclick appelle une méthode sans argument"
             if message:
                 if for_completion:
                     continue
                 raise PageError(message, markup_start + attr.start(), markup_start + attr.end())
             bindings.append(Binding(attr.start(), attr.end(), handler, markup_start + start,
-                                    event == "@onsubmit" or payload is not None))
+                                    event == "@onsubmit" or payload is not None or fetch is not None))
     if bindings and manual is not None and not for_completion:
         raise PageError("utilisez les liaisons déclaratives ou data-vr-event dans cette page",
                         markup_start + manual.start(), markup_start + manual.end())

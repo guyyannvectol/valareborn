@@ -122,6 +122,7 @@ private ValaReborn.Application demo (bool development) throws Error {
     app.pwa = !development;
     add_resource (app, "/_vr/counter.wasm", "counter.wasm", "application/wasm");
     add_resource (app, "/_vr/local_list.wasm", "local_list.wasm", "application/wasm");
+    app.add_asset ("/_demo/element.txt", "text/plain; charset=utf-8", new Bytes ("Exemple chargé".data));
     DeclarativeList.register (app);
     if (!development) {
         add_resource (app, "/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json");

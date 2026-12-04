@@ -46,11 +46,14 @@ namespace ValaReborn {
         internal string name { get; private set; }
         private string sqlite;
         private string postgres;
+        internal Field? scalar_field;
 
         private SchemaColumn.from_field (Field field) {
             name = field.name;
             sqlite = field.column_definition (true);
             postgres = field.column_definition (false);
+            if (field is TextField || field is IntegerField)
+                scalar_field = field;
         }
 
         public SchemaColumn.text (string name, int max_length, bool nullable = false) throws DatabaseError {
@@ -321,6 +324,14 @@ namespace ValaReborn {
             this (version, {});
             this.backfill = (owned) backfill;
         }
+
+        /** Change one TEXT or BIGINT model column, preserving its name and rows. */
+        public Migration.change_column (int version, string table, SchemaColumn[] previous,
+                                       SchemaColumn replacement) throws DatabaseError {
+            this (version, {});
+            var change = new ColumnChange (table, previous, replacement);
+            backfill = connection => connection.apply_column_change (change);
+        }
     }
 
     public class Database : Object {
@@ -519,6 +530,51 @@ namespace ValaReborn {
             // SQLite already holds the database write lock from BEGIN IMMEDIATE.
             return query ("SELECT id FROM " + model.table + " WHERE id = $1"
                 + (postgres_connection == null ? "" : " FOR NO KEY UPDATE"), { id.to_string () }).length != 0;
+        }
+
+        [CCode (cname = "sqlite3_db_config", cheader_filename = "sqlite3.h")]
+        private static extern int sqlite_config (Sqlite.Database database, int operation, ...);
+        [CCode (cname = "SQLITE_DBCONFIG_ENABLE_FKEY", cheader_filename = "sqlite3.h")]
+        private extern const int SQLITE_FOREIGN_KEYS;
+        [CCode (cname = "SQLITE_DBCONFIG_LEGACY_ALTER_TABLE", cheader_filename = "sqlite3.h")]
+        private extern const int SQLITE_LEGACY_ALTER_TABLE;
+
+        internal void apply_column_change (ColumnChange change) throws DatabaseError {
+            if (is_postgres) {
+                change.apply_postgres (this);
+                return;
+            }
+            int foreign_keys = sqlite_setting (SQLITE_FOREIGN_KEYS, -1);
+            int legacy_alter = sqlite_setting (SQLITE_LEGACY_ALTER_TABLE, -1);
+            DatabaseError? failure = null;
+            try {
+                // This connection setting works inside the migration transaction.
+                // PRAGMA foreign_keys is a no-op there; dropping a parent with it enabled
+                // could otherwise cascade deletes even with deferred constraint checking.
+                sqlite_setting (SQLITE_FOREIGN_KEYS, 0);
+                sqlite_setting (SQLITE_LEGACY_ALTER_TABLE, 1);
+                change.apply_sqlite (this);
+                if (query ("SELECT 1 FROM pragma_foreign_key_check LIMIT 1").length != 0)
+                    throw new DatabaseError.CONSTRAINT ("Clé étrangère invalide après reconstruction SQLite");
+            } catch (DatabaseError error) {
+                failure = error;
+            }
+            int restored_legacy = -1, restored_fk = -1;
+            int legacy_status = sqlite_config (sqlite_connection, SQLITE_LEGACY_ALTER_TABLE, legacy_alter, &restored_legacy);
+            int fk_status = sqlite_config (sqlite_connection, SQLITE_FOREIGN_KEYS, foreign_keys, &restored_fk);
+            if (legacy_status != Sqlite.OK || restored_legacy != legacy_alter
+                || fk_status != Sqlite.OK || restored_fk != foreign_keys)
+                throw new DatabaseError.MIGRATION ("Impossible de restaurer les paramètres SQLite");
+            if (failure != null)
+                throw failure;
+        }
+
+        private int sqlite_setting (int operation, int setting) throws DatabaseError {
+            int result = -1;
+            int status = sqlite_config (sqlite_connection, operation, setting, &result);
+            if (status != Sqlite.OK || result < 0 || (setting >= 0 && result != setting))
+                throw new DatabaseError.MIGRATION ("Impossible de configurer la reconstruction SQLite");
+            return result;
         }
 
         public void migrate (Migration[] changes) throws DatabaseError {

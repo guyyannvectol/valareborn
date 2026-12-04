@@ -27,14 +27,17 @@ validation complète et revue de la proposition.
 - Formulaires JSON et multipart sur les routes qui les activent, et remise
   des codes de compte via un relais sendmail configurable.
 - Filtres `OR` et `IN`, agrégations, transactions, migrations de données et
-  changement d’unicité explicite des index.
+  changements explicites de l’unicité des index et du type ou de la
+  nullabilité des colonnes texte/entières.
 - Layouts statiques à slots, champs `bool` dans les pages WebAssembly,
-  permissions par enregistrement et journal des mutations de l’admin.
+  lecture HTTP de texte via `data-vr-fetch`, permissions par enregistrement
+  et journal des mutations de l’admin.
 
 ## Limites connues
 
-- Les changements de type ou de nullabilité nécessitent toujours des
-  migrations SQL spécifiques à chaque moteur.
+- Les conversions de colonnes qui ne peuvent pas être effectuées sans perte
+  nécessitent une reprise de données préalable. La reconstruction SQLite
+  est réservée aux tables qui correspondent au schéma de modèle déclaré.
 - WebAssembly automatique reste un sous-ensemble portable, sans accès
   direct à GObject, au réseau ou au DOM.
 - La production s’appuie sur Nginx pour TLS et les limites de débit. Les

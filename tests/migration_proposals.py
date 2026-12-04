@@ -449,6 +449,30 @@ def check_unique_indexes(work, cli, fixture):
     return output
 
 
+def check_column_change(work, cli):
+    previous = work / "column-before.snapshot"
+    current = work / "column-after.snapshot"
+    output = work / "column-change.vala"
+    base = (b"valareborn-model-snapshot\t3\ntable\tnumbers\n"
+            b"column\tnumbers\tvalue\ttext\tnullable\t32\n")
+    previous.write_bytes(base)
+    current.write_bytes(base.replace(b"text\tnullable\t32", b"integer\trequired"))
+    command = [*cli, "makemigrations", previous, current]
+    drift = subprocess.run([*command, "--check"], capture_output=True, text=True)
+    assert drift.returncode == 1 and "--change-column" in drift.stderr, drift
+    subprocess.run([*command, "--change-column", "numbers.value", "--version", "2", "--output", output],
+                   check=True)
+    source = output.read_text(encoding="utf-8")
+    assert 'new Migration.change_column (2, "numbers", {' in source
+    assert 'new SchemaColumn.text ("value", 32, true)' in source
+    assert 'new SchemaColumn.integer ("value")' in source
+    current.write_bytes(current.read_bytes() + b"column\tnumbers\tother\tinteger\tnullable\n")
+    refused = subprocess.run([*command, "--check", "--change-column", "numbers.value"],
+                             capture_output=True, text=True)
+    assert refused.returncode == 1 and "seule modification" in refused.stderr, refused
+    return output
+
+
 def check_drop_operations(work, cli):
     indexed = work / "drop-indexed.snapshot"
     indexed.write_bytes(BASELINE_V070.replace(b"snapshot\t1\n", b"snapshot\t2\n") + (
@@ -625,9 +649,10 @@ def main(compiler, cli, fixture):
             migration, rename = check_proposals(work, cli, snapshot_fixture)
             required = check_required_columns(work, cli)
             unique = check_unique_indexes(work, cli, snapshot_fixture)
+            changed = check_column_change(work, cli)
             check_drop_operations(work, cli)
             upgraded_fixture = work / "upgraded-fixture"
-            build_fixture(compiler, fixture, upgraded_fixture, "-D", "GENERATED", migration, rename, required, unique)
+            build_fixture(compiler, fixture, upgraded_fixture, "-D", "GENERATED", migration, rename, required, unique, changed)
             subprocess.run([snapshot_fixture, "seed", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "apply", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "again", schema], cwd=work, check=True)

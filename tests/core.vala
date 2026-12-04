@@ -593,6 +593,65 @@ private void check_schema_migrations (Database db, bool postgres, bool upgrade) 
     assert (runs == 1 && db.query ("SELECT notes FROM tasks WHERE id = 42")[0].get (0) == "Repris");
 }
 
+private void check_column_changes (Database db, bool postgres) throws DatabaseError {
+    var before = new SchemaColumn[] { new SchemaColumn.text ("value", 32, true),
+        new SchemaColumn.text ("name", 80) };
+    var integer = new SchemaColumn[] { new SchemaColumn.integer ("value"), before[1] };
+    var setup = new Migration.schema (1, {
+        new SchemaOperation.create_table ("numbers", before),
+        new SchemaOperation.create_index ("numbers", "numbers_value_idx", { "value" })
+    });
+    // Keep an incoming cascading reference: a table rebuild must not delete its child.
+    var dependents = new Migration (2, {
+        "CREATE TABLE history (id INTEGER PRIMARY KEY, number_id BIGINT REFERENCES numbers (id) ON DELETE CASCADE)",
+        "CREATE VIEW number_names AS SELECT id, name FROM numbers"
+    });
+    db.migrate ({ setup, dependents });
+    if (!postgres) {
+        db.query ("CREATE TABLE notes (id INTEGER PRIMARY KEY)");
+        db.query ("CREATE TRIGGER record_name AFTER UPDATE OF name ON numbers "
+            + "BEGIN INSERT INTO notes VALUES (new.id); END");
+    }
+    db.query ("INSERT INTO numbers VALUES (1, '-9223372036854775808', 'Valide')");
+    db.query ("INSERT INTO numbers VALUES (2, '01', 'À corriger')");
+    db.query ("INSERT INTO history VALUES (1, 1)");
+    var to_integer = new Migration.change_column (3, "numbers", { before[1], before[0] }, integer[0]);
+    var optional = new SchemaColumn[] { new SchemaColumn.integer ("value", true), before[1] };
+    var to_optional = new Migration.change_column (4, "numbers", integer, optional[0]);
+    var to_text = new Migration.change_column (5, "numbers", optional, new SchemaColumn.text ("value", 24, true));
+
+    try {
+        db.migrate ({ setup, dependents, to_integer });
+        assert_not_reached ();
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+    assert (db.query ("SELECT value FROM numbers WHERE id = 2")[0].get (0) == "01");
+    assert (db.query ("SELECT version FROM vr_migrations").length == 2);
+    if (!postgres)
+        assert (db.query ("PRAGMA foreign_keys")[0].get_integer (0) == 1);
+    db.query ("UPDATE numbers SET value = NULL WHERE id = 2");
+    try {
+        db.migrate ({ setup, dependents, to_integer });
+        assert_not_reached ();
+    } catch (DatabaseError.CONSTRAINT expected) {}
+    db.query ("UPDATE numbers SET value = '7' WHERE id = 2");
+    db.migrate ({ setup, dependents, to_integer });
+    assert (db.query ("SELECT value FROM numbers WHERE id = 1")[0].get_integer (0) == int64.MIN);
+    assert (db.query ("SELECT number_id FROM history")[0].get_integer (0) == 1);
+    assert (db.query ("SELECT name FROM number_names WHERE id = 1")[0].get (0) == "Valide");
+    db.migrate ({ setup, dependents, to_integer, to_optional });
+    db.query ("UPDATE numbers SET value = NULL WHERE id = 2");
+    db.migrate ({ setup, dependents, to_integer, to_optional, to_text });
+    db.query ("UPDATE numbers SET value = NULL, name = 'Modifié' WHERE id = 1");
+    assert (db.query ("SELECT value FROM numbers WHERE id = 1")[0].get (0) == null);
+    if (!postgres) {
+        assert (db.query ("SELECT id FROM notes")[0].get_integer (0) == 1);
+        assert (db.query ("SELECT 1 FROM sqlite_schema WHERE name = 'numbers_value_idx'").length == 1);
+        assert (db.query ("PRAGMA foreign_keys")[0].get_integer (0) == 1);
+    }
+    db.query ("DELETE FROM numbers WHERE id = 1");
+    assert (db.query ("SELECT id FROM history").length == 0);
+}
+
 private void check_schema_drops (Database db, bool postgres) throws DatabaseError {
     var projects = new Model ("drop_projects", "Projets", { new TextField ("name", "Nom") });
     var tasks = new Model.with_fields ("drop_tasks", "Tâches", {
@@ -1117,6 +1176,7 @@ public int main (string[] args) {
     Test.add_func ("/database/schema-migrations/upgrade", () => schema_migrations (true));
     Test.add_func ("/database/schema-migrations/identifiers", schema_migration_identifiers);
     Test.add_func ("/database/schema-drops", schema_drops);
+    Test.add_func ("/database/column-changes", () => check_database_in_isolation (check_column_changes));
     Test.add_func ("/database/public-account-migration",
         () => check_database_in_isolation ((db) => public_account_migration (db)));
     Test.add_func ("/database/worker-pool", database_pool);

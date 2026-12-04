@@ -139,6 +139,30 @@ function updateView(view, html) {
     }
 }
 
+async function fetchEventPayload(path, signal) {
+    const url = new URL(path, location.origin);
+    if (!path.startsWith("/") || path.startsWith("//") || url.origin !== location.origin || url.hash)
+        throw new Error("Un chemin local sans fragment est attendu");
+    const response = await fetch(url, { signal, mode: "same-origin", redirect: "error" });
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("Réponse HTTP sans contenu");
+    const payload = new Uint8Array(maxEventPayload);
+    let length = 0;
+    try {
+        if (!response.ok || !/^text\/plain(?:\s*;|$)/i.test(response.headers.get("Content-Type") ?? ""))
+            throw new Error("Réponse HTTP en texte brut attendue");
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) return decoder.decode(payload.subarray(0, length));
+            if (value.length > payload.length - length) throw new Error("Réponse HTTP trop longue");
+            payload.set(value, length);
+            length += value.length;
+        }
+    } finally {
+        await reader.cancel().catch(() => {});
+    }
+}
+
 function mountPage(page, restored = new Map()) {
     const controller = new AbortController();
     const options = { signal: controller.signal };
@@ -289,9 +313,29 @@ function mountPage(page, restored = new Map()) {
         }
     }
 
+    async function fetchAndDispatch(button) {
+        if (button.dataset.vrFetchState === "loading") return;
+        button.dataset.vrFetchState = "loading";
+        button.setAttribute("aria-busy", "true");
+        try {
+            const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+            const payload = await fetchEventPayload(button.dataset.vrFetch, signal);
+            if (payload.includes("\0")) throw new Error("Texte HTTP invalide");
+            if (!signal.aborted && page.contains(button)) await sendEvent(button, payload);
+            delete button.dataset.vrFetchState;
+        } catch {
+            if (!controller.signal.aborted) button.dataset.vrFetchState = "error";
+        } finally {
+            button.removeAttribute("aria-busy");
+        }
+    }
+
     page.addEventListener("click", event => {
         const button = event.target.closest("button[data-vr-event]");
-        if (button && !button.disabled && (button.type === "button" || !button.form))
+        if (!button || button.disabled || (button.type !== "button" && button.form)) return;
+        if (button.hasAttribute("data-vr-fetch"))
+            void fetchAndDispatch(button);
+        else
             void sendEvent(button, button.dataset.vrPayload ?? "");
     }, options);
     page.addEventListener("submit", event => {
