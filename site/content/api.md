@@ -34,13 +34,15 @@ Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/do
 | `Database` | `Database.sqlite(path)`, `Database.postgres(connection_string)`, `query(sql, values = {}) → GenericArray<Row>`, `migrate(changes)`. |
 | `Migration` | `Migration(version, sqlite, postgres = null)` ; `version` et tableaux SQL `sqlite`, `postgres`. |
 | `Model` | `Model(table, label, TextField[] fields)` ou `Model.with_fields(table, label, Field[] fields)` ; `label`, `create_table(version)`, `get_fields()`, `get_columns()`. |
-| `Model` (CRUD) | `list(db, limit = 100, offset = 0, filters = {})`, `insert(db, values) → int64`, `update(db, id, values) → bool`, `remove(db, id) → bool`. |
-| `Model` (relations) | `list_related(db, projection = {}, limit = 100, offset = 0, filters = {}, order_by = "id", descending = true) → GenericArray<Row>`. |
+| `Model` (CRUD) | `list(db, limit = 100, offset = 0, filters = {})`, `list_where(db, filters = {}, limit = 100, offset = 0)`, `insert(db, values) → int64`, `update(db, id, values) → bool`, `remove(db, id) → bool`. |
+| `Model` (relations) | `list_related(db, projection = {}, limit = 100, offset = 0, filters = {}, order_by = "id", descending = true)`, `list_related_where(db, projection = {}, limit = 100, offset = 0, filters = {}, order_by = "id", descending = true)`, `list_with_memberships_where(db, memberships, …) → GenericArray<Row>`. |
 | `Field` | Base abstraite : `name`, `label`, `nullable`. Les sous-classes définissent `sql_type()` et `normalize_value(value)` et peuvent surcharger `constraints(sqlite)`. |
 | `TextField` | `TextField(name, label, max_length = 200)` ; `max_length`. |
 | `IntegerField`, `BooleanField` | Constructeurs `(name, label)`. |
 | `ForeignKey` | `ForeignKey(name, label, target, nullable = false)` ; `target`. |
-| `EqualFilter` | `EqualFilter(column, value)` ; `column`, `value` (nullable). |
+| `Filter` | `Filter(column, value)`, `Filter.compare(column, operator, value)`, `Filter.like(column, pattern)`, `Filter.not_like(column, pattern)` ; `column`, `value` (nullable), `operation`. |
+| `FilterOperator` | `EQUAL`, `NOT_EQUAL`, `LESS`, `LESS_OR_EQUAL`, `GREATER`, `GREATER_OR_EQUAL`, `LIKE`, `NOT_LIKE`. |
+| `EqualFilter` | `EqualFilter(column, value)` ; raccourci d’égalité, sous-classe de `Filter`. |
 | `Row` | `get(index) → string?` empruntée, `get_integer(index) → int64?`, `get_boolean(index) → bool?`. |
 | `DatabaseError` | `CONNECTION`, `QUERY`, `MIGRATION`, `INVALID_MODEL`, `INVALID_VALUE`, `CONSTRAINT`. |
 
