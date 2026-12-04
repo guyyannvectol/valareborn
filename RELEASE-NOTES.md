@@ -1,35 +1,28 @@
-# ValaReborn 0.9.0
+# ValaReborn 0.10.0
 
-## Ajouter un champ obligatoire à une table peuplée
+## Proposer des migrations d’index uniques
 
-`valareborn makemigrations --default TABLE.COLONNE=VALEUR` propose l’ajout
-d’un champ texte, entier ou booléen obligatoire sur SQLite et PostgreSQL.
-La valeur renseigne les lignes existantes et reste le défaut SQL des
-insertions qui omettent la colonne. Comme pour les autres propositions,
-relisez la migration, inscrivez-la dans l’historique puis appliquez-la
-explicitement avec `Database.migrate`. L’installation du paquet ne
-modifie pas les bases de vos applications.
+Déclarez un nouvel index avec `Model.add_unique_index`, par exemple
+`tasks.add_unique_index ("tasks_project_title_unique", { "project_id", "title" })`.
+`valareborn makemigrations` propose alors une opération
+`SchemaOperation.create_unique_index`, sur une table existante ou nouvelle.
+La capture utilise le format 3 pour les modèles qui déclarent un index
+unique. Les instantanés aux formats 1 et 2 restent lisibles.
 
-## Déclarer plusieurs champs en WebAssembly
+Sur SQLite et PostgreSQL, une clé non nulle en double fait échouer la
+migration. La transaction est annulée sans nouvelle entrée dans
+`vr_migrations` ; corrigez les doublons avant de relancer. Comme pour les
+index uniques SQL par défaut, plusieurs clés contenant `NULL` sont
+autorisées. L’application des migrations reste explicite : installer le
+paquet ne modifie pas les bases de vos applications.
 
-Une page `.vr` sans `@state` peut déclarer plusieurs champs `int` et en
-afficher les valeurs avec `{{ champ.to_string () }}`. Les composants qui
-utilisent un seul entier conservent leur format d’état. Avec plusieurs
-champs, un renommage ou un changement d’ordre rend l’ancien état
-incompatible et le composant repart de son état initial.
-
-## ValaReborn Pages 0.1.9
-
-`valaReborn.valaPackages` rend disponibles les paquets Vala supplémentaires
-dans les diagnostics et la complétion d’une page `.vr`.
-`valaReborn.diagnosticSources` inclut les sources `.vala` et `.vr` du
-projet dans les diagnostics. La page active est analysée avec son tampon ;
-les sources associées sont lues sur disque.
+La modification de l’unicité d’un index existant du même nom se fait
+encore avec une migration manuelle.
 
 | Fichier | Usage |
 | --- | --- |
-| `valareborn_0.9.0_amd64.deb` | Installation sur Debian 13 amd64 ; `valareborn new` et `valareborn run` démarrent un premier projet SSR sans clone ni chaîne WebAssembly |
-| `valareborn-0.9.0.tar.gz` | Compilation depuis les sources |
-| `valareborn-pages-0.1.9.vsix` | Extension `.vr` pour VSCodium et VS Code |
+| `valareborn_0.10.0_amd64.deb` | Installation sur Debian 13 amd64 ; le premier projet SSR démarre sans clone ni chaîne WebAssembly |
+| `valareborn-0.10.0.tar.gz` | Compilation depuis les sources |
+| `valareborn-pages-0.1.9.vsix` | Extension `.vr` pour VSCodium et VS Code, identique à celle du framework 0.9.0 |
 
 Chaque fichier est accompagné de sa somme SHA-256 (`.sha256`).
