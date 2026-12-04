@@ -15,6 +15,7 @@
     </li>
     @endforeach
 </ul>
+<button type="button" @onclick="add_item" data-vr-fetch="/_demo/element.txt">Importer un exemple</button>
 
 @code {
     private bool add_item (string text) {

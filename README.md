@@ -44,8 +44,8 @@ Pour exécuter ce même compteur dans le navigateur, remplacez seulement
 `@rendermode InteractiveServer` par `@rendermode InteractiveWebAssembly`.
 Sur Debian, installez au préalable `clang`, `lld` et `wasi-libc`. Le build
 compile et sert le module automatiquement. Cette première version prend en
-charge `@onclick`, des méthodes Vala portables et plusieurs champs `int`
-affiché avec `{{ champ.to_string () }}`. Les composants qui fournissent
+charge `@onclick`, des méthodes Vala portables et plusieurs champs `int` ou
+`bool` affichés avec `{{ champ.to_string () }}`. Les composants qui fournissent
 leur propre `wasm_module` peuvent toujours utiliser le contrat manuel.
 
 Laissez `valareborn run` ouvert et modifiez `pages/home.vr` ou un fichier
@@ -79,7 +79,7 @@ Depuis un checkout de cette révision sur Debian 13 :
 
 ```sh
 sudo apt install build-essential valac meson ninja-build pkg-config \
-  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
+  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev
 bash tools/package-deb.sh dist
 ```
 
@@ -95,7 +95,7 @@ et installez les dépendances suivantes sur Debian 13 :
 
 ```sh
 sudo apt install build-essential valac meson ninja-build pkg-config python3 curl \
-  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
+  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev
 ```
 
 Avec l’archive et son fichier `.sha256` dans le dossier courant (ajustez le
@@ -172,7 +172,7 @@ Sous Debian 13, installer :
 
 ```sh
 sudo apt install build-essential valac meson ninja-build pkg-config git python3 \
-  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev \
+  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev \
   clang lld wasi-libc postgresql postgresql-client redis-server nodejs npm
 ```
 
@@ -212,7 +212,7 @@ Sous Debian 13, installer les outils natifs et les bibliothèques du framework :
 
 ```sh
 sudo apt install build-essential valac meson ninja-build pkg-config git python3 \
-  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
+  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev
 ```
 
 Depuis un checkout de ValaReborn qui contient le générateur :
@@ -263,7 +263,7 @@ Sous Debian 13 :
 
 ```sh
 sudo apt install build-essential valac meson ninja-build pkg-config clang lld wasi-libc \
-  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev python3
+  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev python3
 meson setup build
 meson compile -C build
 meson test -C build --print-errorlogs
@@ -281,6 +281,7 @@ avec `meson setup build -Dwasi_sysroot=/chemin/vers/le/sysroot`.
 | `/auto/` | Sur un profil neuf, le compteur tourne côté serveur. Après la mise en cache du module, recharger pour le voir fonctionner sans WebSocket. |
 | `/listes/` | La même liste locale montée en Serveur, WebAssembly et Auto. Saisir du texte puis appuyer sur Entrée ou cliquer sur « Ajouter ». |
 | `/sans-prerendu/` | Composant serveur interactif dont le HTML est rendu à l’ouverture du WebSocket. |
+| `/reprise/` | Compteur serveur qui retrouve son état après bascule si Redis est configuré. |
 | `/demo/projets/atlas/` | Page SSR avec paramètre de chemin, accessible aussi par navigation améliorée. |
 | `/api/demo/projets/atlas/` | Les mêmes données publiques de démonstration en JSON. |
 | `/demo/formulaire/` | Formulaire HTML sans JavaScript : erreurs à la saisie ou aperçu sans enregistrement. |

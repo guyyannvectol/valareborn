@@ -87,6 +87,31 @@ namespace ValaReborn {
                 throw new IOError.INVALID_DATA ("Confirmation Redis attendue");
         }
 
+        internal async string? circuit_get (string key) throws Error {
+            var redis = yield connect_redis (3, null);
+            yield redis.command ({ "GET", "vr:circuit:" + key }, null);
+            return yield redis.bulk (null);
+        }
+
+        internal async bool circuit_create (string key, string value, uint ttl) throws Error {
+            var redis = yield connect_redis (3, null);
+            yield redis.command ({ "SET", "vr:circuit:" + key, value, "EX", ttl.to_string (), "NX" }, null);
+            return (yield redis.line (null)) == "+OK";
+        }
+
+        internal async bool circuit_update (string key, string expected, string value, uint ttl) throws Error {
+            const string script = "if redis.call('GET',KEYS[1]) ~= ARGV[1] then return 0 end "
+                + "redis.call('SET',KEYS[1],ARGV[2],'EX',ARGV[3]); return 1";
+            var redis = yield connect_redis (3, null);
+            yield redis.command ({ "EVAL", script, "1", "vr:circuit:" + key, expected, value, ttl.to_string () }, null);
+            string reply = yield redis.line (null);
+            if (reply == ":1")
+                return true;
+            if (reply == ":0")
+                return false;
+            throw new IOError.INVALID_DATA ("Confirmation Redis attendue");
+        }
+
         internal async void publish (string channel, string payload, Cancellable? cancel) throws Error {
             var redis = yield connect_redis (3, cancel);
             yield redis.command ({ "PUBLISH", "vr:channels:" + channel, payload }, cancel);

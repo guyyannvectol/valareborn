@@ -76,8 +76,14 @@ int main (string[] args) {
         #if REVIEWED
             history += migration_7 ();
         #endif
-        #if PUBLIC_ACCOUNTS
-            history += PublicAccountStore.migration (8);
+        #if UPGRADED
+            history += new Migration.change_column (8, "projects", {
+                new SchemaColumn.text ("name", 200)
+            }, new SchemaColumn.text ("name", 240));
+            history += new Migration.data (9, connection => {
+                connection.query ("UPDATE tasks SET status = status || ' (relu)' WHERE status IS NOT NULL");
+            });
+            history += PublicAccountStore.migration (10);
         #endif
         if (args[1] == "migrate") {
             db.migrate (history);
@@ -87,8 +93,16 @@ int main (string[] args) {
             if (args[1] == "verify") {
                 var existing = db.query ("SELECT t.title, t.status, p.name FROM tasks t"
                     + " JOIN projects p ON t.project_id = p.id ORDER BY t.id");
-                assert (existing.length == 2 && existing[0].get (0) == "Maquette" && existing[0].get (1) == "Relue"
-                    && existing[1].get (0) == "Prototype" && existing[1].get (1) == "À relire");
+                assert (existing.length == 2 && existing[0].get (0) == "Maquette"
+                    && existing[1].get (0) == "Prototype");
+                #if UPGRADED
+                    assert (existing[0].get (1) == "Relue (relu)");
+                    assert (existing[1].get (1) == "À relire (relu)");
+                    db.query ("INSERT INTO projects (name) VALUES ($1)", { string.nfill (201, 'x') });
+                #else
+                    assert (existing[0].get (1) == "Relue");
+                    assert (existing[1].get (1) == "À relire");
+                #endif
                 assert (existing[0].get (2) == "Refonte" && existing[1].get (2) == "Refonte");
                 try {
                     db.query ("SELECT legacy_note FROM tasks");
@@ -99,7 +113,9 @@ int main (string[] args) {
                     assert_not_reached ();
                 } catch (DatabaseError.QUERY expected) {}
                 var applied = db.query ("SELECT version FROM vr_migrations ORDER BY version");
-                assert (applied.length >= 7 && applied[6].get_integer (0) == 7);
+                assert (applied.length == history.length);
+                for (int i = 0; i < applied.length; i++)
+                    assert (applied[i].get_integer (0) == i + 1);
                 string admin_token;
                 FileUtils.get_contents ("admin-session", out admin_token);
                 var session = admin.find_session (admin_token);
@@ -113,10 +129,8 @@ int main (string[] args) {
                 return 0;
             }
         #endif
-        #if PUBLIC_ACCOUNTS
+        #if UPGRADED
             if (args[1] == "verify-accounts") {
-                var applied = db.query ("SELECT version FROM vr_migrations ORDER BY version");
-                assert (applied.length == 8 && applied[7].get_integer (0) == 8);
                 var accounts = new PublicAccountStore (db);
                 const string email = "camille@example.test";
                 assert (accounts.register (email, password));

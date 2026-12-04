@@ -2,7 +2,7 @@ FROM debian:trixie-slim AS build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        build-essential clang lld wasi-libc meson ninja-build pkg-config python3 valac \
-       libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev \
+       libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
@@ -13,7 +13,7 @@ RUN meson setup build --buildtype=release --wrap-mode=nodownload -Ddemo=enabled 
 FROM debian:trixie-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       libglib2.0-0t64 libsoup-3.0-0 libsqlite3-0 libpq5 libssl3t64 \
+       libglib2.0-0t64 libsoup-3.0-0 libsqlite3-0 libpq5 libssl3t64 libjson-glib-1.0-0 \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/build/valareborn-demo /usr/local/bin/valareborn-demo
 WORKDIR /app

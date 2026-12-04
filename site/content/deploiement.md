@@ -68,7 +68,7 @@ de `deploy/nginx.conf`. `app` et `app2` utilisent une seule base PostgreSQL,
 persistée dans `pgdata`, et un seul Redis. Seul Nginx publie un port, sur la
 boucle locale. Les visites sans cookie sont réparties à tour de rôle.
 Le cookie de session `vr_instance` sert ensuite à orienter HTTP et
-`/ws/annonces` sans dépendre de l’IP du visiteur. Chaque page interactive
+`/ws/annonces` sans dépendre de l’IP du visiteur. Une page interactive ordinaire
 contient un ticket à usage unique dont le préfixe identifie son instance ;
 Nginx envoie `/_vr/socket` à cette instance,
 même si un autre onglet a entre-temps changé le cookie. Pour une application
@@ -87,8 +87,9 @@ Le test automatisé démarre des piles Compose isolées. Il vérifie d’abord
 le déploiement mono-instance, puis Chromium vérifie l’affinité des pages et
 des WebSockets sur `app` et `app2`, en HTTP direct et derrière un terminateur
 TLS local. Il vérifie aussi la diffusion Redis entre instances, le rejet
-des origines non autorisées et l’ouverture d’un nouveau circuit après
-l’arrêt d’une instance :
+des origines non autorisées, la reprise de `/reprise/` après bascule et
+l’ouverture d’un nouveau circuit ordinaire après l’arrêt d’une instance.
+Le test couvre aussi l’arrêt de Redis et l’expiration d’un instantané :
 
 ```sh
 python3 tools/validate-release.py --compose-only
@@ -128,9 +129,9 @@ Pour vérifier manuellement :
    Le WebSocket de ce profil se ferme. Rechargez `/` sans effacer le cookie :
    le document et son `101` doivent maintenant indiquer `app`, et le compteur
    repart de son état initial. Nginx remplace le cookie par `app` lors de la
-   réponse HTTP. PostgreSQL conserve ses données ; Redis diffuse les
-   messages des groupes et peut servir de cache, mais aucun des deux ne
-   restaure les circuits ni leur état en mémoire. Pour rétablir `app2`,
+   réponse HTTP. Ce circuit ordinaire ne conserve pas son état. Avec
+   `/reprise/`, le navigateur retrouve sur l’autre instance la dernière
+   valeur sauvegardée dans Redis sans recharger la page. Pour rétablir `app2`,
    utilisez `docker compose -f compose.yaml -f compose.multi.yaml start app2`.
 5. Pour vérifier aussi le parcours HTTPS, configurez le proxy TLS ci-dessous,
    puis reprenez la première vérification depuis l’origine HTTPS dans deux
@@ -201,7 +202,7 @@ déployés sur le trajet entier (HTTP/1.1 et HTTP/2 côté client si activés).
 
 Pour une installation native, lancez le binaire avec un superviseur de services et un compte de service. Configurez la base, le port et l’origine via [l’environnement](/docs/configuration/). Sauvegardez la base avant une mise à niveau, et n’utilisez pas l’effacement des volumes Compose comme méthode de redémarrage.
 
-Une instance conserve en mémoire ses tickets et ses circuits de rendu.
+Par défaut, une instance conserve en mémoire ses tickets et ses circuits de rendu.
 Elle peut garder jusqu’à **256 circuits actifs et tickets en attente au
 total**. Un ticket est valable 30 secondes et ne sert qu’une fois. À la
 limite, un nouveau rendu interactif évince le ticket inutilisé le plus
@@ -212,6 +213,38 @@ Derrière un répartiteur, la requête HTTP et son upgrade WebSocket doivent
 atteindre la même instance. Un redémarrage coupe les circuits actifs de cette
 instance. Le rechargement ouvre un nouveau circuit avec son état initial ;
 Redis sert à la diffusion de groupes et au cache.
+
+### Activer la reprise d’une page publique
+
+Appelez `app.enable_circuit_recovery (redis, "mon-app-v1")` et enregistrez
+la page avec `app.add_resumable_page`. Les instances doivent partager Redis
+et le même identifiant de déploiement. Changez cet identifiant si l’arbre
+de composants ou leurs instantanés deviennent incompatibles.
+
+Chaque composant serveur de la page implémente `save_circuit_state()` et
+`restore_circuit_state()`. Chaque état est une chaîne UTF-8 ; l’instantané
+complet, métadonnées comprises, est limité à 64 Kio. La fabrique reconstruit
+le même arbre à partir de zéro. Un gestionnaire d’événement ne doit modifier
+que l’état du circuit (aucune écriture en base, aucun envoi d’e-mail ou autre
+effet externe) et doit le laisser intact s’il renvoie `false`. Réservez ce parcours aux
+pages publiques, sans données personnelles ni secrets : le ticket du
+WebSocket donne accès à l’état. Le proxy doit acheminer les tickets
+`r.v1.…` vers n’importe quelle instance compatible et ne pas les journaliser.
+La démo expose un compteur sur `/reprise/` quand Redis est configuré.
+
+Après la perte d’une instance, l’onglet reconnecte son WebSocket et retrouve
+le dernier état écrit dans Redis, sans rechargement. Les événements non
+confirmés peuvent être perdus et le navigateur ne les rejoue pas. Chaque
+connexion et écriture acceptée renouvelle l’expiration (30 minutes par défaut) ;
+une connexion inactive ne renouvelle pas ce délai.
+
+Si Redis est indisponible, la création d’un circuit répond HTTP `503`.
+Lors d’une reconnexion ou d’une écriture en cours de circuit, le WebSocket
+se ferme avec le code `1011` et l’onglet réessaie avec un délai croissant.
+Si la clé expire pendant une connexion, la prochaine écriture ferme d’abord
+le WebSocket avec `1011`. Quand une reconnexion ne trouve plus l’état (clé
+expirée ou données Redis perdues), le WebSocket se ferme avec `1008` et
+l’onglet cesse de réessayer : rechargez la page pour créer un nouveau circuit.
 
 Pour plusieurs processus qui écrivent dans une base commune, privilégiez
 PostgreSQL. Le pool ne coordonne pas les écritures SQLite entre processus.

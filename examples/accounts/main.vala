@@ -70,9 +70,11 @@ private class AccountsDemo : Object {
     private ValaReborn.Application app = new ValaReborn.Application ();
     private Database db;
     private DatabaseExecutor executor;
+    private PublicAccountMailer? mailer;
 
-    public AccountsDemo (Database db) throws Error {
+    public AccountsDemo (Database db, PublicAccountMailer? mailer) throws Error {
         this.db = db;
+        this.mailer = mailer;
         executor = new DatabaseExecutor (2, 8);
         app.enhanced_navigation = false;
         app.add_route ("/", { "GET", "HEAD" }, request => show_portal (request.message, ""));
@@ -111,12 +113,8 @@ private class AccountsDemo : Object {
     }
 
     private void finish_action (Soup.ServerMessage message, Action action, Reply result) {
-        // Local example only: replace this delivery function with a private mail provider in a real app.
-        if (result.delivery_code != null) {
-            stdout.printf ("%s %s %s\n", action == Action.REQUEST_RESET ? "reset" : "verification",
-                result.delivery_address, result.delivery_code);
-            stdout.flush ();
-        }
+        if (result.delivery_code != null && result.delivery_address != null)
+            deliver.begin (action == Action.REQUEST_RESET, result.delivery_address, result.delivery_code);
         switch (action) {
             case Action.REGISTER:
                 show_portal (message, "Vous pouvez maintenant essayer de vous connecter.");
@@ -152,6 +150,22 @@ private class AccountsDemo : Object {
                 show_portal (message, result.accepted ? "Mot de passe changé. Reconnectez-vous."
                     : "Code invalide ou expiré.", result.accepted ? 200 : 400);
                 break;
+        }
+    }
+
+    private async void deliver (bool reset, string address, string code) {
+        if (mailer == null) {
+            stdout.printf ("%s %s %s\n", reset ? "reset" : "verification", address, code);
+            stdout.flush ();
+            return;
+        }
+        try {
+            if (reset)
+                yield mailer.send_reset (address, code);
+            else
+                yield mailer.send_verification (address, code);
+        } catch (Error error) {
+            warning ("Comptes : remise du code impossible");
         }
     }
 
@@ -223,7 +237,12 @@ int main () {
         string? postgres = Environment.get_variable ("VR_ACCOUNTS_POSTGRES");
         var db = postgres == null ? new Database.sqlite ("accounts.sqlite3") : new Database.postgres (postgres);
         db.migrate ({ PublicAccountStore.migration (1) });
-        var demo = new AccountsDemo (db);
+        string? sendmail = Environment.get_variable ("VR_ACCOUNTS_SENDMAIL");
+        string? sender = Environment.get_variable ("VR_ACCOUNTS_MAIL_FROM");
+        if ((sendmail == null) != (sender == null))
+            throw new IOError.INVALID_ARGUMENT ("Configurer VR_ACCOUNTS_SENDMAIL et VR_ACCOUNTS_MAIL_FROM ensemble");
+        var mailer = sendmail == null ? null : new PublicAccountMailer (sendmail, sender);
+        var demo = new AccountsDemo (db, mailer);
         uint port = (uint) int.parse (Environment.get_variable ("PORT") ?? "8080");
         demo.listen (port);
         stdout.printf ("Comptes : http://127.0.0.1:%u/\n", port);

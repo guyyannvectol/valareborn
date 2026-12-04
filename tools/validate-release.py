@@ -359,7 +359,7 @@ def compose_multi_https(source, work, *, install_deps):
                 raise AssertionError(f"Deux abonnements Redis attendus, réponse : {subscribers}")
             time.sleep(0.5)
         run("node", source / "tests/multi-instance.cjs", str(port), str(tls_port), key, cert,
-            *command, "stop", cwd=source, env={**env, **chromium}, timeout=120)
+            *command, cwd=source, env={**env, **chromium}, timeout=120)
 
 
 def main():

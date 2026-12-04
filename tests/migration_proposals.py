@@ -422,6 +422,16 @@ def check_unique_indexes(work, cli, fixture):
     assert operations.count("new SchemaOperation.") == 1
     assert 'rename_column ("tasks", "details", "remark")' in operations
 
+    ordinary_snapshot = work / "ordinary-index.snapshot"
+    ordinary_snapshot.write_bytes(captured.replace(compound, compound.replace(b"unique_index", b"index")))
+    replacement = work / "unique-replacement.vala"
+    subprocess.run([*cli, "makemigrations", ordinary_snapshot, current, "--version", "9", "--output", replacement,
+                    "--change-index-uniqueness", "tasks_project_details_unique"], check=True)
+    operations = replacement.read_text(encoding="utf-8")
+    assert operations.index('drop_index ("tasks_project_details_unique")') < operations.index(
+        'create_unique_index ("tasks", "tasks_project_details_unique", { "project_id", "details" })'
+    )
+
     for candidate, message in (
         (captured.replace(compound, compound.replace(b"unique_index", b"index")), "index modifié"),
         (captured.replace(compound, compound.replace(b"project_id\tdetails", b"details\tproject_id")), "index modifié"),
@@ -436,6 +446,30 @@ def check_unique_indexes(work, cli, fixture):
     collision = subprocess.run([fixture, "snapshot", "unique-index-collision"], cwd=work,
                                capture_output=True, text=True)
     assert collision.returncode != 0 and "tasks_title_idx" in collision.stderr and not collision.stdout
+    return output
+
+
+def check_column_change(work, cli):
+    previous = work / "column-before.snapshot"
+    current = work / "column-after.snapshot"
+    output = work / "column-change.vala"
+    base = (b"valareborn-model-snapshot\t3\ntable\tnumbers\n"
+            b"column\tnumbers\tvalue\ttext\tnullable\t32\n")
+    previous.write_bytes(base)
+    current.write_bytes(base.replace(b"text\tnullable\t32", b"integer\trequired"))
+    command = [*cli, "makemigrations", previous, current]
+    drift = subprocess.run([*command, "--check"], capture_output=True, text=True)
+    assert drift.returncode == 1 and "--change-column" in drift.stderr, drift
+    subprocess.run([*command, "--change-column", "numbers.value", "--version", "2", "--output", output],
+                   check=True)
+    source = output.read_text(encoding="utf-8")
+    assert 'new Migration.change_column (2, "numbers", {' in source
+    assert 'new SchemaColumn.text ("value", 32, true)' in source
+    assert 'new SchemaColumn.integer ("value")' in source
+    current.write_bytes(current.read_bytes() + b"column\tnumbers\tother\tinteger\tnullable\n")
+    refused = subprocess.run([*command, "--check", "--change-column", "numbers.value"],
+                             capture_output=True, text=True)
+    assert refused.returncode == 1 and "seule modification" in refused.stderr, refused
     return output
 
 
@@ -615,9 +649,10 @@ def main(compiler, cli, fixture):
             migration, rename = check_proposals(work, cli, snapshot_fixture)
             required = check_required_columns(work, cli)
             unique = check_unique_indexes(work, cli, snapshot_fixture)
+            changed = check_column_change(work, cli)
             check_drop_operations(work, cli)
             upgraded_fixture = work / "upgraded-fixture"
-            build_fixture(compiler, fixture, upgraded_fixture, "-D", "GENERATED", migration, rename, required, unique)
+            build_fixture(compiler, fixture, upgraded_fixture, "-D", "GENERATED", migration, rename, required, unique, changed)
             subprocess.run([snapshot_fixture, "seed", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "apply", schema], cwd=work, check=True)
             subprocess.run([upgraded_fixture, "again", schema], cwd=work, check=True)
@@ -648,5 +683,5 @@ if __name__ == "__main__":
     else:
         library, cli, fixture = (Path(path).resolve() for path in sys.argv[2:])
         build_dir = library.parent
-        flags = [f"-I{build_dir}", f"-L{build_dir}", "-lvalareborn", "-lsqlite3", "-lpq", "-lcrypto"]
+        flags = [f"-I{build_dir}", f"-L{build_dir}", "-lvalareborn", "-lsqlite3", "-lpq", "-lcrypto", "-ljson-glib-1.0"]
         main(compiler_command(sys.argv[1], build_dir, flags), [sys.executable, cli], fixture)

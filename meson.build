@@ -5,9 +5,10 @@ soup = dependency('libsoup-3.0')
 sqlite = dependency('sqlite3')
 postgres = dependency('libpq')
 crypto = dependency('libcrypto', version: '>=3.0')
+json = dependency('json-glib-1.0', version: '>=1.8')
 public_dependencies = [gio, soup]
 # Meson links the static library's private dependencies without exposing their Vala packages.
-core_dependencies = public_dependencies + [sqlite, postgres, crypto]
+core_dependencies = public_dependencies + [sqlite, postgres, crypto, json]
 
 gnome = import('gnome')
 runtime_resources = gnome.compile_resources('valareborn-runtime', 'web/runtime.xml',
@@ -17,7 +18,8 @@ runtime_resources = gnome.compile_resources('valareborn-runtime', 'web/runtime.x
 framework = static_library('valareborn',
   'src/render.vala', 'src/application.vala', 'src/http_router.vala', 'src/database.vala', 'src/auth.vala',
   'src/admin_auth.vala', 'src/admin.vala', 'src/channels.vala', 'src/database_executor.vala', 'src/forms.vala',
-  'src/development.vala', 'src/model_snapshot.vala', 'src/public_accounts.vala',
+  'src/development.vala', 'src/model_snapshot.vala', 'src/public_accounts.vala', 'src/account_mail.vala',
+  'src/circuits.vala', 'src/admin_policy.vala', 'src/column_change.vala',
   runtime_resources,
   dependencies: core_dependencies,
   include_directories: include_directories('.'),

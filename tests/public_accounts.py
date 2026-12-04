@@ -6,6 +6,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.error import HTTPError
@@ -20,7 +21,7 @@ PASSWORD = "mot de passe initial"
 NEW_PASSWORD = "autre mot de passe"
 
 
-def exercise(port, output):
+def exercise(port, output, mail):
     browser = Browser(port)
     browser.request("/member/", 303, location="/")
     browser.request("/logout/", 405)
@@ -33,10 +34,20 @@ def exercise(port, output):
         return client.request(path, status, {"csrf": csrf(client.request("/")), **fields}, location=location)
 
     def delivered(purpose):
-        entries = re.findall(rf"^{purpose} {re.escape(EMAIL)} ([0-9a-f]{{64}})$",
-                             output.read_text(), re.MULTILINE)
-        code, = entries
-        return code
+        subject = {"verification": "Verification de votre adresse", "reset": "Reinitialisation du mot de passe"}
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            if mail.exists():
+                entries = re.findall(
+                    rf"^To: <{re.escape(EMAIL)}>\nSubject: {subject[purpose]}\n(?:[^\n]*\n){{6}}([0-9a-f]{{64}})$",
+                    mail.read_text(), re.MULTILINE,
+                )
+                if entries:
+                    code, = entries
+                    assert code not in output.read_text()
+                    return code
+            time.sleep(.025)
+        raise AssertionError(f"Code de {purpose} non accepté par le relais")
 
     browser.request("/register/", 403, {"email": EMAIL, "password": PASSWORD})
     browser.request("/register/", 403, {"csrf": token, "email": EMAIL, "password": PASSWORD},
@@ -50,7 +61,7 @@ def exercise(port, output):
 
     missing = submit(browser, "/request-reset/", email="missing@example.test")
     assert submit(browser, "/request-reset/", email=EMAIL) == missing
-    assert "reset " not in output.read_text()
+    assert not mail.exists()
     submit(browser, "/request-verification/")
     verification = delivered("verification")
     submit(browser, "/request-verification/")  # cooldown preserves the code already delivered
@@ -98,12 +109,18 @@ def main(binary):
         port = sock.getsockname()[1]
     with tempfile.TemporaryDirectory() as work:
         output = Path(work) / "delivery.txt"
+        mail = Path(work) / "mail"
+        sendmail = Path(work) / "sendmail"
+        sendmail.write_text('#!/bin/sh\n[ "$1" = -i ] && [ "$2" = -t ] || exit 1\ncat >> mail\n')
+        sendmail.chmod(0o700)
         with output.open("w") as delivery, subprocess.Popen(
-            [binary], cwd=work, env={**os.environ, "PORT": str(port)}, stdout=delivery
+            [binary], cwd=work, env={**os.environ, "PORT": str(port),
+                                    "VR_ACCOUNTS_SENDMAIL": str(sendmail),
+                                    "VR_ACCOUNTS_MAIL_FROM": "accounts@example.test"}, stdout=delivery
         ) as process:
             try:
                 Browser(port).wait(process)
-                exercise(port, output)
+                exercise(port, output, mail)
             finally:
                 process.terminate()
                 process.wait(timeout=5)

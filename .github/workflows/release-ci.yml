@@ -32,7 +32,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential valac meson ninja-build pkg-config \
-            libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev \
+            libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev \
             clang lld wasi-libc postgresql postgresql-client redis-server
 
       - name: Exécuter la validation complète
@@ -79,7 +79,7 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends \
                 build-essential valac meson ninja-build pkg-config \
-                libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
+                libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev
               bash /src/tools/package-deb.sh /out
             '
           version=$(cat VERSION)
@@ -152,15 +152,15 @@ jobs:
                  "from pathlib import Path; from shutil import which; from standalone_app import check_http; check_http(Path(\"compteurs\"), cli=\"valareborn\", reload=True, node=which(\"node\"))"
              '
 
-      - name: Mettre à niveau un projet peuplé depuis le paquet 0.12.0
+      - name: Mettre à niveau un projet peuplé depuis le paquet 0.13.0
         run: |
           test_dir="$RUNNER_TEMP/valareborn-deb-upgrade"
           mkdir -p "$test_dir"
           cp tests/debian-migration-upgrade.{sh,vala} "$test_dir/"
-          previous=valareborn_0.12.0_amd64.deb
-          curl -fsSL "https://github.com/guyyannvectol/valareborn/releases/download/v0.12.0/$previous" \
+          previous=valareborn_0.13.0_amd64.deb
+          curl -fsSL "https://github.com/guyyannvectol/valareborn/releases/download/v0.13.0/$previous" \
             -o "$test_dir/$previous"
-          printf '%s  %s\n' 9a55febebc25038b8c37bc6815b8a2b618145a16db215da03b71305bbca4b177 "$previous" \
+          printf '%s  %s\n' 65b1b35078c09a609ad863b450f7c1c349583d6a37eb922405728d1c2071d43c "$previous" \
             | (cd "$test_dir" && sha256sum --check --strict)
           docker run --rm \
             -v "$test_dir:/validation:ro" \
@@ -169,7 +169,7 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends postgresql
               pg_virtualenv -t -i "--locale=C.UTF-8" env VR_TEST_POSTGRES=postgresql:///postgres \
-                bash /validation/debian-migration-upgrade.sh /validation/valareborn_0.12.0_amd64.deb /packages/*.deb
+                bash /validation/debian-migration-upgrade.sh /validation/valareborn_0.13.0_amd64.deb /packages/*.deb
             '
 
       - name: Mettre le paquet testé et sa somme à disposition

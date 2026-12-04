@@ -228,6 +228,19 @@ async function declarativeList(browser) {
         await rejectListEvents(auto, listSample);
         assert(!frames.some(frame => frame.startsWith(`${autoId}:`)));
 
+        await page.route("**/_demo/element.txt", route => route.fulfill({
+            contentType: "text/plain; charset=utf-8", body: "x".repeat(4097),
+        }));
+        await wasm.getByRole("button", { name: "Importer un exemple" }).click();
+        await wasm.locator("button[data-vr-fetch-state=error]").waitFor();
+        assert.deepEqual(await wasm.locator("li span").allTextContents(), []);
+        await page.unroute("**/_demo/element.txt");
+        for (const view of [server, wasm, auto]) {
+            await view.getByRole("button", { name: "Importer un exemple" }).click();
+            await view.getByText("Exemple chargé", { exact: true }).waitFor();
+        }
+        assert(!frames.some(frame => frame.startsWith(`${autoId}:`)));
+
         assert((await page.goto(at(demo, `${listPath}auto/`))).ok());
         await add(auto, "Route enregistrée depuis la page .vr");
     } finally {

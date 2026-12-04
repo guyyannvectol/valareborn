@@ -255,11 +255,11 @@ def column_default(value):
     return (table, column), literal
 
 
-def drop_column(value):
+def model_column(value, operation="suppression"):
     table, dot, column = value.partition(".")
     if (not dot or not all(IDENTIFIER.fullmatch(name) for name in (table, column))
             or column == "id" or table == "vr_migrations" or table.startswith("sqlite_")):
-        raise argparse.ArgumentTypeError("suppression attendue : TABLE.COLONNE (hors id et table réservée)")
+        raise argparse.ArgumentTypeError(f"{operation} attendue : TABLE.COLONNE (hors id et table réservée)")
     return table, column
 
 
@@ -386,19 +386,26 @@ def order_new_tables(tables, new_tables):
                            " ; migration manuelle requise") from error
 
 
+def column_definition(column, definition):
+    kind, nullability, *parameters = definition
+    arguments = [f'"{column}"']
+    if kind == "text":
+        arguments.append(str(int(parameters[0])))
+    elif kind == "foreign_key":
+        arguments.append(f'"{parameters[0]}"')
+    if nullability == "nullable":
+        arguments.append("true")
+    return f"new SchemaColumn.{kind} ({', '.join(arguments)})"
+
+
+def column_definitions(columns):
+    return ",\n".join(f"            {column_definition(name, definition)}"
+                      for name, definition in sorted(columns.items()))
+
+
 def create_table_operation(table, columns):
-    definitions = []
-    for column, (kind, nullability, *parameters) in sorted(columns.items()):
-        arguments = [f'"{column}"']
-        if kind == "text":
-            arguments.append(str(int(parameters[0])))
-        elif kind == "foreign_key":
-            arguments.append(f'"{parameters[0]}"')
-        if nullability == "nullable":
-            arguments.append("true")
-        definitions.append(f"            new SchemaColumn.{kind} ({', '.join(arguments)})")
     return (f'        new SchemaOperation.create_table ("{table}", {{\n'
-            + ",\n".join(definitions) + "\n        })")
+            + column_definitions(columns) + "\n        })")
 
 
 def junction_index_name(table):
@@ -461,7 +468,8 @@ def drop_table_order(drop_tables, old_tables, old_relations):
     return order
 
 
-def migration_operations(previous, current, renames, defaults, drop_columns, drop_tables, drop_indexes, *, check):
+def migration_operations(previous, current, renames, defaults, drop_columns, drop_tables, drop_indexes,
+                         change_uniqueness, *, check):
     old_tables, old_relations, old_indexes = previous
     tables, relations, indexes = current
 
@@ -474,6 +482,11 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
     drop_tables = set(drop_tables)
     drop_columns = set(drop_columns)
     drop_indexes = set(drop_indexes)
+    if len(set(change_uniqueness)) != len(change_uniqueness):
+        raise RuntimeError("changement d’unicité déclaré en double")
+    change_uniqueness = set(change_uniqueness)
+    if not change_uniqueness <= old_indexes.keys() & indexes.keys():
+        raise RuntimeError("un changement d’unicité exige un index présent dans les deux instantanés")
 
     removed_tables = old_tables.keys() - tables.keys()
     removed_relations = old_relations.keys() - relations.keys()
@@ -557,7 +570,14 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
             continue
         table, columns, unique = old_indexes[name]
         mapping = column_renames.get(table, {})
-        if (table, [mapping.get(column, column) for column in columns], unique) != indexes[name]:
+        target_table, target_columns, target_unique = indexes[name]
+        same_columns = (table, [mapping.get(column, column) for column in columns]) == (target_table, target_columns)
+        if name in change_uniqueness:
+            if not same_columns or unique == target_unique:
+                raise RuntimeError(f"seule l’unicité de l’index {name} doit changer")
+        elif same_columns and unique != target_unique:
+            raise RuntimeError(f"index modifié : {name} ; utilisez --change-index-uniqueness")
+        elif not same_columns:
             raise RuntimeError(f"index modifié : {name} ; migration manuelle requise")
 
     defaults_by_column = dict(defaults)
@@ -588,14 +608,15 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
             kind, nullability, *parameters = columns[column]
             if old_kind != kind:
                 raise RuntimeError(f"type modifié : {table}.{column} ({old_kind} → {kind})"
-                                   " ; migration manuelle requise")
+                                   " ; utilisez --change-column pour les colonnes texte ou entières")
             if old_nullability != nullability:
                 raise RuntimeError(f"nullabilité modifiée : {table}.{column} ({old_nullability} → {nullability})"
-                                   " ; migration manuelle requise")
+                                   " ; utilisez --change-column pour les colonnes texte ou entières")
             if old_parameters != parameters:
                 constraint = "longueur maximale" if kind == "text" else "cible de clé étrangère"
+                hint = " ; utilisez --change-column" if kind == "text" else " ; migration manuelle requise"
                 raise RuntimeError(f"{constraint} modifiée : {table}.{column} ({old_parameters[0]} → {parameters[0]})"
-                                   " ; migration manuelle requise")
+                                   + hint)
         for column in sorted(columns.keys() - old_columns.keys()):
             kind, nullability, *parameters = columns[column]
             if nullability == "required" and kind in ("boolean", "integer", "text"):
@@ -619,7 +640,7 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
         table, column = min(defaults_by_column)
         raise RuntimeError(f"--default exige une nouvelle colonne obligatoire scalaire : {table}.{column}")
 
-    new_indexes = {name: indexes[name] for name in indexes.keys() - old_indexes.keys()}
+    new_indexes = {name: indexes[name] for name in (indexes.keys() - old_indexes.keys()) | change_uniqueness}
     old_junction_indexes = {junction_index_name(table) for table in old_relations}
     collisions = (new_tables | new_relations | new_indexes.keys()) & old_junction_indexes
     if collisions:
@@ -633,6 +654,8 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
         new_indexes[name] = (table, ["target_id"], False)
 
     for name, (table, columns, unique) in sorted(new_indexes.items()):
+        if name in change_uniqueness:
+            operations.append(f'        new SchemaOperation.drop_index ("{name}")')
         arguments = ", ".join(f'"{column}"' for column in columns)
         constructor = "create_unique_index" if unique else "create_index"
         operations.append(f'        new SchemaOperation.{constructor} ("{table}", "{name}", {{ {arguments} }})')
@@ -644,23 +667,42 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
         operations.append(f'        new SchemaOperation.drop_table ("{table}")')
     return operations
 
+def column_change(previous, current, version, table, column):
+    old_tables, old_relations, old_indexes = previous
+    tables, relations, indexes = current
+    old_fields = old_tables.get(table, {})
+    old = old_fields.get(column)
+    new = tables.get(table, {}).get(column)
+    if old is None or new is None or old == new or ({old[0], new[0]} - {"integer", "text"}):
+        raise RuntimeError(f"--change-column exige une modification d’une colonne texte ou entière : {table}.{column}")
+    expected = old_tables | {table: old_fields | {column: new}}
+    if expected != tables or old_relations != relations or old_indexes != indexes:
+        raise RuntimeError("--change-column doit constituer la seule modification de la migration")
+    return (f'new Migration.change_column ({version}, "{table}", {{\n'
+            + column_definitions(old_fields) + f"\n    }}, {column_definition(column, new)})")
+
+
 def make_migration(previous, current, version, output, renames, defaults,
-                   drop_columns, drop_tables, drop_indexes, *, check=False):
-    operations = migration_operations(read_snapshot(previous), read_snapshot(current), renames, defaults,
-                                      drop_columns, drop_tables, drop_indexes, check=check)
-    if not operations:
-        return
+                   drop_columns, drop_tables, drop_indexes, change_uniqueness, altered, *, check=False):
+    snapshots = read_snapshot(previous), read_snapshot(current)
+    if altered is not None:
+        if any((renames, defaults, drop_columns, drop_tables, drop_indexes, change_uniqueness)):
+            raise RuntimeError("--change-column est incompatible avec les autres opérations explicites")
+        constructor = column_change(*snapshots, version, *altered)
+    else:
+        operations = migration_operations(*snapshots, renames, defaults, drop_columns, drop_tables, drop_indexes,
+                                          change_uniqueness, check=check)
+        if not operations:
+            return
+        constructor = f"new Migration.schema ({version}, {{\n" + ",\n".join(operations) + "\n    })"
     if check:
         raise RuntimeError("écart entre les instantanés : une migration est nécessaire")
     if output.resolve() in (previous.resolve(), current.resolve()):
         raise RuntimeError(f"la sortie {output} désigne un instantané d’entrée")
 
-    operations_source = ",\n".join(operations)
     migration = ("using ValaReborn;\n\n"
                  f"Migration migration_{version} () throws DatabaseError {{\n"
-                 f"    return new Migration.schema ({version}, {{\n"
-                 f"{operations_source}\n"
-                 "    });\n"
+                 f"    return {constructor};\n"
                  "}\n")
     # Publish a complete file atomically, and let the filesystem reserve the name.
     with tempfile.TemporaryDirectory(prefix=".valareborn-", dir=output.parent) as directory:
@@ -695,17 +737,24 @@ def main():
                             action="append", default=[], help="déclarer un renommage de colonne (répétable)")
     migrations.add_argument("--default", metavar="TABLE.COLONNE=VALEUR", type=column_default,
                             action="append", default=[], help="valeur SQL pour une nouvelle colonne obligatoire (répétable)")
-    migrations.add_argument("--drop-column", metavar="TABLE.COLONNE", type=drop_column,
+    migrations.add_argument("--drop-column", metavar="TABLE.COLONNE", type=model_column,
                             action="append", default=[], help="supprimer une colonne (répétable)")
     migrations.add_argument("--drop-table", metavar="TABLE", type=drop_table,
                             action="append", default=[], help="supprimer une table ou une relation (répétable)")
     migrations.add_argument("--drop-index", metavar="INDEX", type=drop_index,
-                            action="append", default=[], help="supprimer un index (répétable)")
+                             action="append", default=[], help="supprimer un index (répétable)")
+    migrations.add_argument("--change-index-uniqueness", metavar="INDEX", type=drop_index,
+                             action="append", default=[], help="remplacer un index dont seule l’unicité change")
+    migrations.add_argument("--change-column", metavar="TABLE.COLONNE", type=lambda value: model_column(value, "modification"),
+                             action="append", default=[],
+                             help="changer le type, la nullabilité ou la longueur d’une colonne texte/entière")
     args = parser.parse_args()
     try:
         if args.command == "run":
             run_project(args.no_reload)
         elif args.command == "makemigrations":
+            if len(args.change_column) > 1:
+                migrations.error("--change-column ne peut être utilisé qu’une fois par migration")
             if args.check:
                 if args.version is not None or args.output is not None:
                     migrations.error("--check est incompatible avec --version et --output")
@@ -714,7 +763,8 @@ def main():
             elif args.version is None or args.output is None:
                 migrations.error("--version et --output sont requis hors --check")
             make_migration(args.previous, args.current, args.version, args.output, args.rename_column, args.default,
-                           args.drop_column, args.drop_table, args.drop_index, check=args.check)
+                           args.drop_column, args.drop_table, args.drop_index, args.change_index_uniqueness,
+                           args.change_column[0] if args.change_column else None, check=args.check)
         else:
             create_project(args.dossier.expanduser().absolute())
             print(f"Application créée dans {args.dossier}. Lancez valareborn run depuis ce dossier.")

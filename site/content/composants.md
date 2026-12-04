@@ -60,3 +60,16 @@ Le bouton et le formulaire s’adressent au composant monté qui les contient. L
 ## Partage d’état
 
 Un composant serveur est associé à son circuit WebSocket. Un rafraîchissement complet crée un nouvel arbre. En WebAssembly l’instance vit dans la page. La conservation du compteur en [mode développement](/docs/developpement/) repose sur une clé explicite et le stockage de l’onglet.
+## Disposer des composants dans un layout
+
+Un `Layout` est un composant statique dont `render()` fournit le HTML
+et des marqueurs `<!--vr-slot:nom-->`. Dans son `Mount`, associez chaque
+enfant à un marqueur avec `child.slot_name = "nom"` ; le nom par défaut
+est `default`. Plusieurs enfants peuvent partager un slot et suivent leur
+ordre dans le tableau. Un enfant peut être interactif selon le mode de la
+route ou son propre mode.
+
+Une fabrique de page peut renvoyer le `Mount` du layout et y insérer des
+composants `.vr`. Les marqueurs doivent être dans des positions HTML où
+un élément peut être rendu ; le layout et les noms de slots sont définis
+par l’application.

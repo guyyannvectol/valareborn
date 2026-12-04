@@ -148,6 +148,7 @@ def event_bindings(markup, markup_start, html, tokens, state_field, *, for_compl
         attrs = list(ATTRIBUTE.finditer(html, *token.span("attrs")))
         events = [attr for attr in attrs if attr[1].lower() in EVENT_TAGS]
         payload = next((attr for attr in attrs if attr[1].lower() == "data-vr-payload"), None)
+        fetch = next((attr for attr in attrs if attr[1].lower() == "data-vr-fetch"), None)
         if tag in EVENT_TAGS.values() and manual is None:
             manual = next((attr for attr in attrs if attr[1].lower() == "data-vr-event"), None)
         for attr in events:
@@ -162,14 +163,16 @@ def event_bindings(markup, markup_start, html, tokens, state_field, *, for_compl
                 message = f"{event} est dupliqué"
             elif not re.fullmatch(IDENTIFIER, handler):
                 message = f'{event} attend un nom de méthode entre guillemets'
-            elif event == "@onclick" and payload is not None and not state_field:
+            elif fetch is not None and (event != "@onclick" or payload is not None):
+                message = "data-vr-fetch exige @onclick et remplace data-vr-payload"
+            elif event == "@onclick" and (payload is not None or fetch is not None) and not state_field:
                 message = "@onclick appelle une méthode sans argument"
             if message:
                 if for_completion:
                     continue
                 raise PageError(message, markup_start + attr.start(), markup_start + attr.end())
             bindings.append(Binding(attr.start(), attr.end(), handler, markup_start + start,
-                                    event == "@onsubmit" or payload is not None))
+                                    event == "@onsubmit" or payload is not None or fetch is not None))
     if bindings and manual is not None and not for_completion:
         raise PageError("utilisez les liaisons déclaratives ou data-vr-event dans cette page",
                         markup_start + manual.start(), markup_start + manual.end())
@@ -249,7 +252,7 @@ def template_parts(markup, markup_start, state_field, *, for_completion):
     return parts, bindings
 
 
-def render_statements(parts, escape, integer_fields=None, *, integer_only=False):
+def render_statements(parts, escape, scalar_fields=None):
     has_loop = any(part.kind == "loop" for part in parts)
     if has_loop:
         yield '        string vr_html = "";\n', None, "", ""
@@ -268,12 +271,15 @@ def render_statements(parts, escape, integer_fields=None, *, integer_only=False)
         suffix = ";\n" if has_loop else ""
         if kind == "literal":
             yield prefix + vala_string(text) + suffix, None, "", ""
-        elif integer_only:
+        elif scalar_fields is not None:
             field = re.fullmatch(rf"(?:this\s*\.\s*)?({IDENTIFIER})\s*\.\s*to_string\s*\(\s*\)", text)
-            if not field or field[1] not in integer_fields:
+            if not field or field[1] not in scalar_fields:
                 raise PageError("le WebAssembly automatique attend une interpolation de type "
-                                "{{ champ_entier.to_string () }}", offset, offset + len(text))
-            yield prefix + f"vr_decimal (this.{field[1]})" + suffix, offset, "", ""
+                                "{{ champ.to_string () }} (int ou bool)", offset, offset + len(text))
+            name = field[1]
+            expression = f"vr_decimal (this.{name})" if scalar_fields[name] == "int" else (
+                f'(this.{name} ? "true" : "false")')
+            yield prefix + expression + suffix, offset, "", ""
         else:
             yield prefix + f"{escape} ((", offset, text, "))" + suffix
     yield "        return vr_html;\n" if has_loop else ";\n", None, "", ""
@@ -412,7 +418,10 @@ internal class {name} : ValaReborn.Component {{
 
 
 VALA_LITERAL = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
-WASM_FIELD = re.compile(r"(?:(?:private|public)\s+)?int\s+([a-zA-Z_]\w*)\s*(?:=\s*-?\s*[0-9]+)?\s*;")
+WASM_FIELD = re.compile(
+    r"(?:(?:private|public)\s+)?(int|bool)\s+([a-zA-Z_]\w*)"
+    r"\s*(?:=\s*(?:-?\s*[0-9]+|true|false))?\s*;"
+)
 WASM_METHOD = re.compile(r"(?:(?:private|public)\s+)?[\w?]+\s+[a-zA-Z_]\w*\s*\([^{};]*\)\s*\{")
 
 
@@ -427,18 +436,18 @@ def portable_members(code, offset, name, state_field):
         rf"(?:(?:public|private|internal|protected)\s+)?{re.escape(name)}"
         r"(?:\s*\.\s*\w+)?\s*\([^{};]*\)\s*(?:throws\s+[\w.,\s]+)?\{"
     )
-    fields = []
+    fields = {}
     members = []
     cursor = 0
     while match := re.search(r"\S", masked[cursor:]):
         cursor += match.start()
         declaration = WASM_FIELD.match(masked, cursor)
         if declaration and not state_field:
-            field = declaration[1]
+            field_type, field = declaration.groups()
             if field in fields:
-                raise PageError("champ entier WebAssembly déclaré plusieurs fois : " + field,
-                                offset + declaration.start(1), offset + declaration.end(1))
-            fields.append(field)
+                raise PageError("champ WebAssembly déclaré plusieurs fois : " + field,
+                                offset + declaration.start(2), offset + declaration.end(2))
+            fields[field] = field_type
             cursor = declaration.end()
             continue
         native_constructor = constructor.match(masked, cursor)
@@ -458,7 +467,7 @@ def portable_members(code, offset, name, state_field):
                 raise PageError(message, offset + cursor, offset + callable_member.end())
             continue
         message = ("avec @state, utilisez des méthodes Vala portables et aucun autre champ"
-                   if state_field else "utilisez des champs int et des méthodes Vala portables")
+                   if state_field else "utilisez des champs int ou bool et des méthodes Vala portables")
         raise PageError("cette déclaration ne peut pas être compilée automatiquement en WebAssembly : " + message,
                         offset + cursor, offset + cursor + 1)
     return fields, members
@@ -652,10 +661,19 @@ private bool vr_list_decode (string state, out VrListItem[] items) {
 def integer_state(fields):
     # Keep the original format for a single integer. The names identify the
     # multi-field layout so a reordered or renamed field cannot restore stale state.
-    prefix = "valareborn-ints:" + ",".join(fields) + ":" if len(fields) > 1 else ""
+    if "bool" in fields.values():
+        prefix = "valareborn-scalars:" + ",".join(f"{name}={kind}" for name, kind in fields.items()) + ":"
+    else:
+        prefix = "valareborn-ints:" + ",".join(fields) + ":" if len(fields) > 1 else ""
     quoted_prefix = vala_string(prefix)
-    browser = ' + "," + '.join(f"vr_decimal (this.{field})" for field in fields)
-    native = ' + "," + '.join(f"this.{field}.to_string ()" for field in fields)
+    browser = ' + "," + '.join(
+        f"vr_decimal (this.{field})" if kind == "int" else f'(this.{field} ? "1" : "0")'
+        for field, kind in fields.items()
+    )
+    native = ' + "," + '.join(
+        f"this.{field}.to_string ()" if kind == "int" else f'(this.{field} ? "1" : "0")'
+        for field, kind in fields.items()
+    )
     if prefix:
         browser = f"{quoted_prefix} + {browser}"
         native = f"{quoted_prefix} + {native}"
@@ -672,12 +690,16 @@ def integer_state(fields):
             f"    cursor = (string) ((char*) state + {len(prefix)});",
         ))
     decode.append("    int value;")
-    for index, field in enumerate(fields):
+    for index, (field, kind) in enumerate(fields.items()):
         decode.extend((
             "    if (!vr_parse_int (ref cursor, out value))",
             "        return false;",
-            f"    page.{field} = value;",
         ))
+        if kind == "bool":
+            decode.extend(("    if (value != 0 && value != 1)", "        return false;",
+                           f"    page.{field} = value != 0;"))
+        else:
+            decode.append(f"    page.{field} = value;")
         if index < len(fields) - 1:
             decode.extend(("    if (((char*) cursor)[0] != ',')", "        return false;",
                            "    cursor = (string) ((char*) cursor + 1);"))
@@ -723,8 +745,8 @@ public string? vr_serialize () {{
     return vr_list_encode (this.{state_field}, VR_LIST_PREFIX);
 }}""")
     else:
-        for field in fields:
-            emit(f"public int {field};")
+        for field, kind in fields.items():
+            emit(f"public {kind} {field};")
         if not fields:
             emit("int unused;")
         else:
@@ -742,7 +764,7 @@ public string? vr_serialize () {{
         emit(text + after.strip("\n"), offset)
     emit("default: return false; }\n}")
     emit("public string vr_render () {")
-    for before, offset, text, after in render_statements(parts, "vr_escape", fields, integer_only=not state_field):
+    for before, offset, text, after in render_statements(parts, "vr_escape", None if state_field else fields):
         # The concatenation operator may precede the interpolated expression on its own line.
         statement = (before + text + after).rstrip("\n")
         if offset is not None and "\n" in before:
