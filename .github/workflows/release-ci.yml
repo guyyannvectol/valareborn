@@ -152,15 +152,15 @@ jobs:
                  "from pathlib import Path; from shutil import which; from standalone_app import check_http; check_http(Path(\"compteurs\"), cli=\"valareborn\", reload=True, node=which(\"node\"))"
              '
 
-      - name: Mettre à niveau un projet peuplé depuis le paquet 0.9.0
+      - name: Mettre à niveau un projet peuplé depuis le paquet 0.10.0
         run: |
           test_dir="$RUNNER_TEMP/valareborn-deb-upgrade"
           mkdir -p "$test_dir"
           cp tests/debian-migration-upgrade.{sh,vala} "$test_dir/"
-          previous=valareborn_0.9.0_amd64.deb
-          curl -fsSL "https://github.com/guyyannvectol/valareborn/releases/download/v0.9.0/$previous" \
+          previous=valareborn_0.10.0_amd64.deb
+          curl -fsSL "https://github.com/guyyannvectol/valareborn/releases/download/v0.10.0/$previous" \
             -o "$test_dir/$previous"
-          printf '%s  %s\n' 7ed18cbb7a25dcef9318364de06cffae922ced74335989026ab44e2d4d3e731a "$previous" \
+          printf '%s  %s\n' f9a5aa8c9114696a0dd180eba30a2a41c5d68d9912326ca5cbe3669e6c991d11 "$previous" \
             | (cd "$test_dir" && sha256sum --check --strict)
           docker run --rm \
             -v "$test_dir:/validation:ro" \
@@ -169,7 +169,7 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends postgresql
               pg_virtualenv -t -i "--locale=C.UTF-8" env VR_TEST_POSTGRES=postgresql:///postgres \
-                bash /validation/debian-migration-upgrade.sh /validation/valareborn_0.9.0_amd64.deb /packages/*.deb
+                bash /validation/debian-migration-upgrade.sh /validation/valareborn_0.10.0_amd64.deb /packages/*.deb
             '
 
       - name: Mettre le paquet testé et sa somme à disposition
@@ -219,9 +219,12 @@ jobs:
               --output "$output/$editor"
             printf '%s  %s\n' bb517b32bc6cd7a43bd7d3bb035b39bc7efb0d9a7bfce0f097f4ac11ddda942c "$editor" \
               | (cd "$output" && sha256sum --check --strict)
-          elif [[ "$GITHUB_REF" != refs/tags/pages-v* && "$version" == 0.1.9 && "$framework_version" == 0.10.0 ]]; then
+          elif [[ "$GITHUB_REF" != refs/tags/pages-v* && "$version" == 0.1.9 && (
+            "$framework_version" == 0.10.0 || "$framework_version" == 0.11.0
+          ) ]]; then
+            # L’extension 0.1.9 est identique pour les frameworks 0.10.0 et 0.11.0.
             curl --fail --silent --show-error --location \
-              "https://github.com/guyyannvectol/valareborn/releases/download/v0.9.0/$editor" \
+              "https://github.com/guyyannvectol/valareborn/releases/download/v0.10.0/$editor" \
               --output "$output/$editor"
             printf '%s  %s\n' 353ffee76f7ef300749bdab60ddc14f7cddc8dc102907ddefc9205f6fe5952c9 "$editor" \
               | (cd "$output" && sha256sum --check --strict)

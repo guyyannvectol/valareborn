@@ -4,7 +4,7 @@ set -euo pipefail
 previous=$1
 candidate=$2
 candidate_version=$(dpkg-deb --field "$candidate" Version)
-dpkg --compare-versions "$candidate_version" gt 0.9.0
+dpkg --compare-versions "$candidate_version" gt 0.10.0
 fixture=$(realpath "$(dirname "${BASH_SOURCE[0]}")/debian-migration-upgrade.vala")
 : "${VR_TEST_POSTGRES:?Une base PostgreSQL temporaire est requise}"
 work=$(mktemp -d)
@@ -31,7 +31,7 @@ use_database() {
 }
 
 apt-get install -y --no-install-recommends "$previous"
-test "$(valareborn --version)" = "valareborn 0.9.0"
+test "$(valareborn --version)" = "valareborn 0.10.0"
 for backend in sqlite postgres; do
     mkdir "$work/$backend"
     cd "$work/$backend"
@@ -48,13 +48,11 @@ for backend in sqlite postgres; do
     use_database "$backend"
     compile -D CANDIDATE -o capture
     ./capture snapshot > current.snapshot
-    valareborn makemigrations previous.snapshot current.snapshot --version 4 --output migration_4.vala
-    compile -D CANDIDATE -D REVIEWED -o upgraded-project migration_4.vala
-    ./upgraded-project conflict
+    valareborn makemigrations previous.snapshot current.snapshot --check
+    compile -D CANDIDATE -o upgraded-project
     ./legacy-project before-upgrade
-    ./legacy-project resolve-duplicate
     ./upgraded-project migrate
     ./upgraded-project migrate
     ./upgraded-project verify
-    echo "Mise à niveau du projet 0.9.0 → $candidate_version : $backend OK"
+    echo "Mise à niveau du projet 0.10.0 → $candidate_version : $backend OK"
 done
