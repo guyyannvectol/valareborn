@@ -1,41 +1,36 @@
-# ValaReborn 0.11.0
+# ValaReborn 0.12.0
 
-## Comparer et rechercher dans l’ORM
+## Supprimer des colonnes, des index et des tables
 
-`Model.list_where`, `Model.list_related_where` et
-`Model.list_with_memberships_where` acceptent des `Filter` en plus des
-`EqualFilter` existants. Le constructeur `Filter.compare` prend un
-`FilterOperator` ; `Filter.like` et `Filter.not_like` transmettent un motif
-comme paramètre SQL :
+`SchemaOperation` fournit `drop_index`, `drop_column` et `drop_table`.
+`valareborn makemigrations` ne déduit jamais une suppression : elle doit être
+déclarée avec `--drop-index`, `--drop-column` ou `--drop-table`. Sans option,
+la commande signale l’écart et n’écrit aucun fichier.
 
-```vala
-var rows = tasks.list_where (db, {
-    new Filter.compare ("done", FilterOperator.EQUAL, "0"),
-    new Filter.compare ("project_id", FilterOperator.NOT_EQUAL, null),
-    new Filter.like ("title", "M%")
-}, 20, 0);
+```sh
+valareborn makemigrations models.snapshot models.next.snapshot \
+    --drop-index tasks_notes_idx \
+    --drop-column tasks.notes \
+    --drop-table task_artifacts \
+    --version 8 --output migration_8.vala
 ```
 
-Les opérateurs sont `EQUAL`, `NOT_EQUAL`, `LESS`, `LESS_OR_EQUAL`, `GREATER`,
-`GREATER_OR_EQUAL`, `LIKE` et `NOT_LIKE`. Les valeurs restent normalisées par
-le champ : entier, booléen `"0"`/`"1"` et identifiant positif. `null` n’est
-accepté qu’avec `EQUAL` et `NOT_EQUAL`, où il produit `IS NULL` ou
-`IS NOT NULL`. `LIKE` et `NOT_LIKE` ne s’appliquent qu’aux champs texte. Les
-variantes `_where` suivent les chemins de clés étrangères, par exemple
-`new Filter.like ("project_id.name", "Ref%")`.
+Les tables de liaison `ManyToMany` se suppriment avec leur nom de table.
+Les index, les colonnes puis les tables sont exécutés dans cet ordre ; les
+tables sont ordonnées pour retirer d’abord celles qui en référencent d’autres.
+La suppression d’une table retire aussi ses index. Une déclaration en double,
+un élément encore présent ou un nom inconnu fait échouer la commande. Une
+table ou une relation conservée qui référence une table supprimée doit être
+traitée manuellement. `--check` accepte ces options sans écrire de fichier.
 
-Les filtres restent combinés par `AND`. Pour un `OR`, une agrégation ou une
-sous-requête, utilisez `db.query` avec des paramètres liés. Les signatures
-`list`, `list_related` et `list_with_memberships` sont conservées.
-
-La version 0.11.0 ne modifie pas le schéma. Une base créée avec 0.10.0
-fonctionne sans nouvelle migration ; `valareborn makemigrations --check`
-signale l’équivalence des instantanés.
+La 0.12.0 ne modifie pas le schéma par rapport à 0.11.0. Une base 0.11.0 peut
+donc être mise à niveau sans migration obligatoire ; la nouvelle version
+ajoute uniquement la possibilité de préparer explicitement une suppression.
 
 | Fichier | Usage |
 | --- | --- |
-| `valareborn_0.11.0_amd64.deb` | Installation sur Debian 13 amd64 ; le premier projet SSR démarre sans clone ni chaîne WebAssembly |
-| `valareborn-0.11.0.tar.gz` | Compilation depuis les sources |
-| `valareborn-pages-0.1.9.vsix` | Extension `.vr` pour VSCodium et VS Code, identique à celle du framework 0.10.0 |
+| `valareborn_0.12.0_amd64.deb` | Installation sur Debian 13 amd64 ; le premier projet SSR démarre sans clone ni chaîne WebAssembly |
+| `valareborn-0.12.0.tar.gz` | Compilation depuis les sources |
+| `valareborn-pages-0.1.9.vsix` | Extension `.vr` pour VSCodium et VS Code, identique à celle du framework 0.11.0 |
 
 Chaque fichier est accompagné de sa somme SHA-256 (`.sha256`).
