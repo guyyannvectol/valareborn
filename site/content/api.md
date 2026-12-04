@@ -58,6 +58,9 @@ Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/do
 | `AuthStore` | `AuthStore(database)`, `migration(version)` (statique), `bootstrap_admin(username, password)`, `create_account(username, password)`, `set_permission(username, permission, granted)`. |
 | `AuthStore` (sessions) | `SESSION_SECONDS`, `sign_in(username, password) → string?` (jeton), `find_session(token) → AccountSession?`, `sign_out(token)`. |
 | `AccountSession` | `username`, `csrf_token`, `allows(permission)`. |
+| `PublicAccountStore` | `PublicAccountStore(database)`, `migration(version)` (statique), `register(email, password)`, `sign_in(email, password)`, `find_session(token)`, `sign_out(token)`, `issue_verification(session_token)`, `verify_email(session_token, code)`, `issue_reset(email)`, `reset_password(code, password)`. |
+| `PublicAccountSession` | `email`, `email_verified`. |
+| `PublicAccountHttp` | Méthodes statiques : `private_response(message)`, `form_token(app, message)`, `read_form(app, message)`, `session_token(message)`, `set_session(app, message, token)`. |
 | `AuthError` | `INVALID_VALUE`, `CONFLICT`, `CRYPTO`. |
 
 ## Temps réel et cache
