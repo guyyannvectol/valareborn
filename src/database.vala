@@ -599,13 +599,83 @@ namespace ValaReborn {
         }
     }
 
-    public class EqualFilter : Object {
+    public enum FilterOperator {
+        EQUAL,
+        NOT_EQUAL,
+        LESS,
+        LESS_OR_EQUAL,
+        GREATER,
+        GREATER_OR_EQUAL,
+        LIKE,
+        NOT_LIKE
+    }
+
+    /** A comparison on a base column or a dotted foreign-key path. */
+    public class Filter : Object {
         public string column { get; private set; }
         public string? value { get; private set; }
+        public FilterOperator operation { get; private set; }
 
-        public EqualFilter (string column, string? value) {
+        public Filter (string column, string? value) {
             this.column = column;
             this.value = value;
+            this.operation = FilterOperator.EQUAL;
+        }
+
+        public Filter.compare (string column, FilterOperator operation, string? value) {
+            this.column = column;
+            this.value = value;
+            this.operation = operation;
+        }
+
+        public Filter.like (string column, string pattern) {
+            this.column = column;
+            this.value = pattern;
+            this.operation = FilterOperator.LIKE;
+        }
+
+        public Filter.not_like (string column, string pattern) {
+            this.column = column;
+            this.value = pattern;
+            this.operation = FilterOperator.NOT_LIKE;
+        }
+
+        internal string sql_operator () throws DatabaseError {
+            switch (operation) {
+                case FilterOperator.EQUAL:
+                    return "=";
+                case FilterOperator.NOT_EQUAL:
+                    return "<>";
+                case FilterOperator.LESS:
+                    return "<";
+                case FilterOperator.LESS_OR_EQUAL:
+                    return "<=";
+                case FilterOperator.GREATER:
+                    return ">";
+                case FilterOperator.GREATER_OR_EQUAL:
+                    return ">=";
+                case FilterOperator.LIKE:
+                    return "LIKE";
+                case FilterOperator.NOT_LIKE:
+                    return "NOT LIKE";
+                default:
+                    throw new DatabaseError.INVALID_VALUE ("Opérateur de filtre inconnu");
+            }
+        }
+
+        internal bool accepts_null () {
+            return operation == FilterOperator.EQUAL || operation == FilterOperator.NOT_EQUAL;
+        }
+
+        internal bool matches_text () {
+            return operation == FilterOperator.LIKE || operation == FilterOperator.NOT_LIKE;
+        }
+    }
+
+    /** Equality filter kept as a convenience for the original Model.list API. */
+    public class EqualFilter : Filter {
+        public EqualFilter (string column, string? value) {
+            base (column, value);
         }
     }
 
@@ -851,13 +921,30 @@ namespace ValaReborn {
                 { SchemaOperation.table_statement (table, postgres, false) });
         }
 
-        public GenericArray<Row> list (Database db, int limit = 100, int offset = 0,
-                                       EqualFilter[] filters = {}) throws DatabaseError {
+        private static Filter[] as_filters (EqualFilter[] filters) {
+            var converted = new Filter[filters.length];
+            for (int i = 0; i < filters.length; i++)
+                converted[i] = filters[i];
+            return converted;
+        }
+
+        private void validate_base_filters (Filter[] filters) throws DatabaseError {
             foreach (var filter in filters) {
                 if (filter.column != "id" && !field_by_name.contains (filter.column))
                     throw new DatabaseError.INVALID_VALUE ("Colonne inconnue : " + filter.column);
             }
-            return list_related (db, {}, limit, offset, filters);
+        }
+
+        public GenericArray<Row> list (Database db, int limit = 100, int offset = 0,
+                                       EqualFilter[] filters = {}) throws DatabaseError {
+            return list_where (db, as_filters (filters), limit, offset);
+        }
+
+        /** Lists base rows with comparison, LIKE and NULL filters. */
+        public GenericArray<Row> list_where (Database db, Filter[] filters = {},
+                                             int limit = 100, int offset = 0) throws DatabaseError {
+            validate_base_filters (filters);
+            return list_related_where (db, {}, limit, offset, filters);
         }
 
         /**
@@ -868,7 +955,15 @@ namespace ValaReborn {
                                                 int limit = 100, int offset = 0,
                                                 EqualFilter[] filters = {}, string order_by = "id",
                                                 bool descending = true) throws DatabaseError {
-            return list_with_memberships (db, {}, projection, limit, offset, filters, order_by, descending);
+            return list_related_where (db, projection, limit, offset, as_filters (filters), order_by, descending);
+        }
+
+        /** Like list_related, with comparison, LIKE and NULL filters. */
+        public GenericArray<Row> list_related_where (Database db, string[] projection = {},
+                                                      int limit = 100, int offset = 0,
+                                                      Filter[] filters = {}, string order_by = "id",
+                                                      bool descending = true) throws DatabaseError {
+            return list_with_memberships_where (db, {}, projection, limit, offset, filters, order_by, descending);
         }
 
         /** Like list_related, with additional AND filters on junction-table membership. */
@@ -876,6 +971,16 @@ namespace ValaReborn {
                                                         string[] projection = {}, int limit = 100, int offset = 0,
                                                         EqualFilter[] filters = {}, string order_by = "id",
                                                         bool descending = true) throws DatabaseError {
+            return list_with_memberships_where (db, memberships, projection, limit, offset,
+                as_filters (filters), order_by, descending);
+        }
+
+        /** Like list_with_memberships, with comparison, LIKE and NULL filters. */
+        public GenericArray<Row> list_with_memberships_where (Database db, MembershipFilter[] memberships,
+                                                              string[] projection = {}, int limit = 100,
+                                                              int offset = 0, Filter[] filters = {},
+                                                              string order_by = "id", bool descending = true)
+                                                              throws DatabaseError {
             if (limit < 1 || limit > 1000 || offset < 0)
                 throw new DatabaseError.INVALID_VALUE ("Pagination invalide");
             var aliases = new HashTable<string, string> (str_hash, str_equal);
@@ -890,10 +995,18 @@ namespace ValaReborn {
                 var filter = filters[i];
                 unowned Field? field;
                 string column = resolve_column (filter.column, aliases, joins, out field);
-                where.append (i == 0 ? " WHERE " : " AND ");
+                where.append (where.len == 0 ? " WHERE " : " AND ");
                 where.append (column);
                 if (filter.value == null) {
-                    where.append (" IS NULL");
+                    if (!filter.accepts_null ())
+                        throw new DatabaseError.INVALID_VALUE ("Valeur obligatoire pour le filtre : "
+                            + filter.column);
+                    where.append (filter.operation == FilterOperator.EQUAL ? " IS NULL" : " IS NOT NULL");
+                } else if (filter.matches_text ()) {
+                    if (!(field is TextField) || !filter.value.validate () || filter.value == "")
+                        throw new DatabaseError.INVALID_VALUE ("Motif LIKE invalide pour : " + filter.column);
+                    parameters += filter.value;
+                    where.append_printf (" %s $%d", filter.sql_operator (), parameters.length);
                 } else {
                     if (field == null) {
                         int64 id;
@@ -903,7 +1016,7 @@ namespace ValaReborn {
                     } else {
                         parameters += field.normalize (filter.value);
                     }
-                    where.append_printf (" = $%d", parameters.length);
+                    where.append_printf (" %s $%d", filter.sql_operator (), parameters.length);
                 }
             }
             foreach (var membership in memberships) {

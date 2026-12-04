@@ -1,0 +1,89 @@
+# Feuille de route ValaReborn
+
+Cette feuille de route décrit les prochaines étapes après la version 0.10.0.
+Les numéros de version sont indicatifs : une version n’est publiée qu’après
+validation complète et revue de la proposition.
+
+## État actuel
+
+- Dernière version publiée : **0.10.0** (4 décembre 2026).
+- Socle disponible : rendu statique, serveur interactif, WebAssembly et Auto ;
+  pages `.vr`, routage HTTP, formulaires serveur, export statique et PWA.
+- Données : SQLite et PostgreSQL, CRUD, clés étrangères, relations imbriquées,
+  many-to-many, filtres d’égalité et migrations versionnées.
+- Administration : comptes, sessions, permissions par modèle, CSRF et travail
+  SQL hors de la boucle serveur.
+- Temps réel : Channels, Redis Pub/Sub, cache Redis et routage multi-instance.
+- Distribution : paquet Debian, archive source, extension VSCodium et CI de
+  validation.
+
+## Limites connues
+
+- Les migrations destructives ou complexes restent manuelles : suppression de
+  table, de colonne ou d’index, changement de type ou de nullabilité,
+  modification d’une unicité existante et reprise de données.
+- L’ORM ne combine que des égalités. Il n’expose ni comparaisons, ni `LIKE`,
+  ni `IN`, ni `OR`, ni agrégations, ni API transactionnelle de haut niveau.
+- Les circuits serveur vivent en mémoire : pas de reprise après déconnexion,
+  pas d’état partagé par Redis, et perte de l’état si l’instance tombe.
+- Le sous-ensemble WebAssembly accepte des champs entiers ou une liste
+  `VrListItem[]`, avec des limites de taille et sans API GObject, réseau ou DOM.
+- L’authentification concerne l’administration. Il n’y a pas d’inscription
+  publique, de réinitialisation de mot de passe, de vérification e-mail ni de
+  permission par objet.
+- Les formulaires acceptent uniquement `application/x-www-form-urlencoded`
+  (64 Kio), sans multipart, fichier ni corps JSON.
+- La production s’appuie sur Nginx pour TLS et les limites de débit. Les
+  métriques SQL exposées sont celles de la démonstration.
+- Le rechargement automatique est prévu pour Linux et WSL 2 ; le code natif
+  n’est pas remplacé à chaud.
+- Absents du périmètre actuel : i18n, e-mail, tâches de fond, stockage de
+  médias, recherche plein texte, layouts/slots, conteneur d’injection de
+  dépendances et rendu en streaming.
+
+## Prochaines versions
+
+### 0.11.0 — Filtres ORM (implémenté en 0.11.0)
+
+- Ajouter `Filter` et `FilterOperator` : égalité, différence, comparaisons,
+  `LIKE` et `NOT LIKE`.
+- Ajouter `list_where`, `list_related_where` et
+  `list_with_memberships_where`, sans modifier les signatures existantes.
+- Conserver la normalisation des champs, les chemins de clés étrangères et le
+  traitement de `NULL` (`IS NULL` / `IS NOT NULL`).
+- Documenter les limites : combinaison par `AND`, pas de `OR`, d’agrégation
+  ni de sous-requête dans l’API.
+
+### 0.12.0 — Migrations destructives explicites
+
+- Ajouter `SchemaOperation.drop_column`, `drop_table` et `drop_index`.
+- Étendre `makemigrations` avec des options explicites
+  (`--drop-column`, `--drop-table`, `--drop-index`) ; sans option, conserver
+  le diagnostic actuel et ne jamais générer une suppression silencieuse.
+- Valider les dépendances : ordre des tables, index et colonnes référencés,
+  refus de `id` et de `vr_migrations`.
+- Tester SQLite et PostgreSQL sur une base peuplée.
+
+### 0.13.0 — Comptes utilisateurs
+
+- Séparer les comptes publics des comptes d’administration.
+- Ajouter inscription, connexion, déconnexion et réinitialisation par jeton.
+- Prévoir la vérification d’adresse et l’envoi d’e-mail comme dépendance
+  optionnelle, sans imposer un fournisseur.
+- Étudier les permissions par objet et le journal d’audit de l’admin.
+
+### 0.14.0 — Circuits serveur distribués
+
+- Persister ou transférer l’état d’un circuit pour permettre la reconnexion.
+- Partager les notifications entre instances sans déplacer les objets GObject.
+- Définir le comportement en cas de panne d’instance et documenter les
+  garanties réelles.
+
+## Transversal
+
+- Ajouter un test pour chaque nouveau comportement public et vérifier le
+  parcours SQLite puis PostgreSQL.
+- Mettre à jour `site/content/api.md`, les guides concernés et les notes de
+  version au moment de la publication.
+- Ne pas promettre une fonctionnalité avant qu’elle soit validée par la CI et
+  réellement téléchargeable.
