@@ -46,7 +46,9 @@ int main (string[] args) {
                 new SchemaOperation.add_nullable_text_column ("tasks", "legacy_note", 20),
                 new SchemaOperation.create_index ("tasks", "tasks_legacy_note_idx", { "legacy_note" }),
                 new SchemaOperation.create_table ("legacy_archive", { new SchemaColumn.text ("name", 80) })
-            }) };
+             }), AuthStore.migration (6) };
+        var admin = new AuthStore (db);
+        const string password = "Mot de passe pour les tests";
         if (args[1] == "seed") {
             db.migrate (history);
             string project = projects.insert (db, { "Refonte" }).to_string ();
@@ -55,6 +57,10 @@ int main (string[] args) {
                 { project });
             db.query ("UPDATE tasks SET legacy_note = 'Note A' WHERE id = 1");
             db.query ("INSERT INTO legacy_archive (name) VALUES ('Ancien')");
+            admin.bootstrap_admin ("camille", password);
+            string? admin_token = admin.sign_in ("camille", password);
+            assert (admin_token != null);
+            FileUtils.set_contents ("admin-session", admin_token);
             return 0;
         }
         if (args[1] == "before-upgrade") {
@@ -64,11 +70,14 @@ int main (string[] args) {
                 && existing[1].get (1) == "À relire" && existing[1].get (2) == null);
             var archive = db.query ("SELECT name FROM legacy_archive");
             assert (archive.length == 1 && archive[0].get (0) == "Ancien");
-            assert (db.query ("SELECT version FROM vr_migrations").length == 5);
+            assert (db.query ("SELECT version FROM vr_migrations").length == 6);
             return 0;
         }
         #if REVIEWED
-            history += migration_6 ();
+            history += migration_7 ();
+        #endif
+        #if PUBLIC_ACCOUNTS
+            history += PublicAccountStore.migration (8);
         #endif
         if (args[1] == "migrate") {
             db.migrate (history);
@@ -90,13 +99,33 @@ int main (string[] args) {
                     assert_not_reached ();
                 } catch (DatabaseError.QUERY expected) {}
                 var applied = db.query ("SELECT version FROM vr_migrations ORDER BY version");
-                assert (applied.length == 6 && applied[5].get_integer (0) == 6);
+                assert (applied.length >= 7 && applied[6].get_integer (0) == 7);
+                string admin_token;
+                FileUtils.get_contents ("admin-session", out admin_token);
+                var session = admin.find_session (admin_token);
+                assert (session != null && session.username == "camille" && session.allows ("tasks.delete"));
                 try {
                     db.query ("INSERT INTO tasks (title, project_id) VALUES ('Maquette', 1)");
                     assert_not_reached ();
                 } catch (DatabaseError.CONSTRAINT expected) {}
                 var filtered = tasks.list_where (db, { new Filter.like ("title", "M%") });
                 assert (filtered.length == 1 && filtered[0].get (1) == "Maquette");
+                return 0;
+            }
+        #endif
+        #if PUBLIC_ACCOUNTS
+            if (args[1] == "verify-accounts") {
+                var applied = db.query ("SELECT version FROM vr_migrations ORDER BY version");
+                assert (applied.length == 8 && applied[7].get_integer (0) == 8);
+                var accounts = new PublicAccountStore (db);
+                const string email = "camille@example.test";
+                assert (accounts.register (email, password));
+                string? token = accounts.sign_in (email, password);
+                assert (token != null && accounts.find_session (token).email == email);
+                assert (admin.find_session (token) == null);
+                string admin_token;
+                FileUtils.get_contents ("admin-session", out admin_token);
+                assert (accounts.find_session (admin_token) == null);
                 return 0;
             }
         #endif

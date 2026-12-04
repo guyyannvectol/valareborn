@@ -4,9 +4,8 @@ Cette feuille de route décrit les prochaines étapes de ValaReborn.
 Les numéros de version sont indicatifs : une version n’est publiée qu’après
 validation complète et revue de la proposition.
 
-## État actuel
+## État dans la 0.13.0
 
-- Dernière version publiée : **0.12.0** (4 décembre 2026).
 - Socle disponible : rendu statique, serveur interactif, WebAssembly et Auto ;
   pages `.vr`, routage HTTP, formulaires serveur, export statique et PWA.
 - Données : SQLite et PostgreSQL, CRUD, clés étrangères, relations imbriquées,
@@ -14,6 +13,9 @@ validation complète et revue de la proposition.
   dont les suppressions explicites de tables, colonnes et index.
 - Administration : comptes, sessions, permissions par modèle, CSRF et travail
   SQL hors de la boucle serveur.
+- Comptes publics : inscription, vérification d’adresse, sessions séparées
+  de l’administration et réinitialisation du mot de passe. L’application
+  choisit comment remettre les codes.
 - Temps réel : Channels, Redis Pub/Sub, cache Redis et routage multi-instance.
 - Distribution : paquet Debian, archive source, extension VSCodium et CI de
   validation.
@@ -28,8 +30,8 @@ validation complète et revue de la proposition.
   pas d’état partagé par Redis, et perte de l’état si l’instance tombe.
 - Le sous-ensemble WebAssembly accepte des champs entiers ou une liste
   `VrListItem[]`, avec des limites de taille et sans API GObject, réseau ou DOM.
-- La version publiée ne gère que l’authentification de l’administration.
-  Les comptes publics sont en préparation pour la 0.13.0.
+- Les permissions par objet et le journal d’audit de l’administration
+  restent à étudier.
 - Les formulaires acceptent uniquement `application/x-www-form-urlencoded`
   (64 Kio), sans multipart, fichier ni corps JSON.
 - La production s’appuie sur Nginx pour TLS et les limites de débit. Les
@@ -63,7 +65,7 @@ validation complète et revue de la proposition.
   refus de `id` et de `vr_migrations`.
 - Tester SQLite et PostgreSQL sur une base peuplée.
 
-### 0.13.0 — Comptes utilisateurs (en développement)
+### 0.13.0 — Comptes utilisateurs (implémenté en 0.13.0)
 
 - Séparer les comptes publics des comptes d’administration.
 - Ajouter inscription, connexion, déconnexion et réinitialisation par jeton.
@@ -71,7 +73,6 @@ validation complète et revue de la proposition.
   optionnelle, sans imposer un fournisseur.
 - Le [projet de référence](examples/accounts/README.md) exerce ces parcours
   avec un affichage local des codes à la place du fournisseur d’e-mail.
-- Étudier les permissions par objet et le journal d’audit de l’admin.
 
 ### 0.14.0 — Circuits serveur distribués
 

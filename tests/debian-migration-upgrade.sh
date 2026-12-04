@@ -4,7 +4,7 @@ set -euo pipefail
 previous=$1
 candidate=$2
 candidate_version=$(dpkg-deb --field "$candidate" Version)
-dpkg --compare-versions "$candidate_version" gt 0.11.0
+dpkg --compare-versions "$candidate_version" gt 0.12.0
 fixture=$(realpath "$(dirname "${BASH_SOURCE[0]}")/debian-migration-upgrade.vala")
 : "${VR_TEST_POSTGRES:?Une base PostgreSQL temporaire est requise}"
 work=$(mktemp -d)
@@ -31,7 +31,7 @@ use_database() {
 }
 
 apt-get install -y --no-install-recommends "$previous"
-test "$(valareborn --version)" = "valareborn 0.11.0"
+test "$(valareborn --version)" = "valareborn 0.12.0"
 for backend in sqlite postgres; do
     mkdir "$work/$backend"
     cd "$work/$backend"
@@ -39,6 +39,17 @@ for backend in sqlite postgres; do
     compile -o legacy-project
     ./legacy-project snapshot > previous.snapshot
     ./legacy-project seed
+    ./legacy-project before-upgrade
+    compile -D CANDIDATE -o capture
+    ./capture snapshot > current.snapshot
+    valareborn makemigrations previous.snapshot current.snapshot \
+        --drop-index tasks_legacy_note_idx \
+        --drop-column tasks.legacy_note \
+        --drop-table legacy_archive \
+        --version 7 --output migration_7.vala
+    compile -D CANDIDATE -D REVIEWED -o reviewed-project migration_7.vala
+    ./reviewed-project migrate
+    ./reviewed-project verify
 done
 
 apt-get install -y --no-install-recommends "$candidate"
@@ -46,17 +57,11 @@ test "$(valareborn --version)" = "valareborn ${candidate_version/\~/-}"
 for backend in sqlite postgres; do
     cd "$work/$backend"
     use_database "$backend"
-    compile -D CANDIDATE -o capture
-    ./capture snapshot > current.snapshot
-    valareborn makemigrations previous.snapshot current.snapshot \
-        --drop-index tasks_legacy_note_idx \
-        --drop-column tasks.legacy_note \
-        --drop-table legacy_archive \
-        --version 6 --output migration_6.vala
-    compile -D CANDIDATE -D REVIEWED -o upgraded-project migration_6.vala
-    ./legacy-project before-upgrade
+    compile -D CANDIDATE -D REVIEWED -D PUBLIC_ACCOUNTS -o upgraded-project migration_7.vala
+    ./upgraded-project verify
     ./upgraded-project migrate
     ./upgraded-project migrate
     ./upgraded-project verify
-    echo "Mise à niveau du projet 0.11.0 → $candidate_version : $backend OK"
+    ./upgraded-project verify-accounts
+    echo "Mise à niveau du projet 0.12.0 → $candidate_version : $backend OK"
 done
