@@ -36,6 +36,9 @@ namespace ValaReborn {
         private string? origin;
         private string ticket_prefix = "";
         private DocumentHead? document_head;
+        private CircuitStore? circuit_store;
+        private uint circuit_creations;
+        private GenericSet<string> resumable_pages = new GenericSet<string> (str_hash, str_equal);
 
         public RenderMode render_mode { get; set; default = RenderMode.STATIC; }
         public bool enhanced_navigation { get; set; default = true; }
@@ -68,6 +71,26 @@ namespace ValaReborn {
                               RenderMode? mode = null, bool exportable = false) {
             return_if_fail (!router.has_exact (path));
             pages.insert (path, new Page (title, (owned) factory, mode, exportable));
+            resumable_pages.remove (path);
+        }
+
+        /** Enable shared snapshots for public pages explicitly registered as resumable. */
+        public void enable_circuit_recovery (RedisClient redis, string deployment, uint ttl_seconds = 1800)
+                                             throws IOError {
+            if (!Regex.match_simple ("^[a-zA-Z0-9_-]{1,80}\\z", deployment) || ttl_seconds == 0)
+                throw new IOError.INVALID_ARGUMENT ("Configuration de reprise de circuit invalide");
+            circuit_store = new CircuitStore (redis, deployment, ttl_seconds);
+        }
+
+        /**
+         * Register a public, reproducible page. Its interactive components must serialize their
+         * state and event handlers must not have external side effects.
+         */
+        public void add_resumable_page (string path, string title, owned PageFactory factory,
+                                        RenderMode? mode = null) {
+            return_if_fail (!router.has_exact (path) && !pages.contains (path) && !assets.contains (path) && path != SOCKET);
+            add_page (path, title, (owned) factory, mode);
+            resumable_pages.add (path);
         }
 
         public HttpRoute add_route (string pattern, string[] methods, owned HttpHandler handler) throws RouteError {
@@ -259,6 +282,8 @@ namespace ValaReborn {
             }
             if (asset != null)
                 serve_asset (message, asset, query);
+            else if (circuit_store != null && message.get_method () == "GET" && resumable_pages.contains (path))
+                respond_resumable.begin (message, path, page, circuit_store);
             else
                 respond_page (message, page.title, page.factory (), page.mode);
         }
@@ -316,6 +341,53 @@ namespace ValaReborn {
             return Checksum.compute_for_data (ChecksumType.SHA256, random);
         }
 
+        private async void respond_resumable (Soup.ServerMessage message, string path, Page route,
+                                              CircuitStore store) {
+            message.get_response_headers ().replace ("Cache-Control", "no-store");
+            if (circuit_creations >= MAX_CIRCUITS) {
+                respond (message, 503, "text/plain; charset=utf-8", "Serveur occupé");
+                return;
+            }
+            RenderedPage page;
+            string ticket, snapshot;
+            try {
+                page = render_page (route.factory (), route.mode, false);
+                if (page.server_components.size () == 0) {
+                    respond (message, 200, "text/html; charset=utf-8", document (route.title, route.mode, page, null, false));
+                    return;
+                }
+                ticket = "r.v1." + make_ticket ();
+                snapshot = CircuitStore.snapshot (path, page);
+            } catch (Error error) {
+                warning ("%s : %s", path, error.message);
+                respond (message, 500, "text/plain; charset=utf-8", "Impossible de préparer le circuit");
+                return;
+            }
+            message.pause ();
+            bool disconnected = false;
+            ulong handler = message.disconnected.connect (() => { disconnected = true; });
+            circuit_creations++;
+            bool created = false;
+            try {
+                created = yield store.create (ticket, snapshot);
+            } catch (Error error) {
+                debug ("Création de circuit : %s", error.message);
+            }
+            circuit_creations--;
+            message.disconnect (handler);
+            if (disconnected)
+                return;
+            if (created)
+                respond (message, 200, "text/html; charset=utf-8", document (route.title, route.mode, page, ticket, false));
+            else
+                respond (message, 503, "text/plain; charset=utf-8", "État du circuit indisponible");
+            message.unpause ();
+        }
+
+        private static bool is_resumable_ticket (string? ticket) {
+            return ticket != null && Regex.match_simple ("^r\\.v1\\.[0-9a-f]{64}\\z", ticket);
+        }
+
         private void prune_pending () {
             int64 now = get_monotonic_time ();
             pending.foreach_remove ((key, page) => page.expires_at <= now);
@@ -345,6 +417,11 @@ namespace ValaReborn {
             }
             prune_pending ();
             var ticket = message.get_uri ().get_query ();
+            if (is_resumable_ticket (ticket) && circuit_store != null) {
+                if (active_circuits.length + pending.size () >= MAX_CIRCUITS)
+                    message.set_status (503, null);
+                return;
+            }
             if (ticket == null || !pending.contains (ticket))
                 message.set_status (403, null);
         }
@@ -367,37 +444,96 @@ namespace ValaReborn {
         private void open_circuit (Soup.Server _, Soup.ServerMessage message, string path,
                                    Soup.WebsocketConnection connection) {
             var ticket = message.get_uri ().get_query () ?? "";
+            if (circuit_store != null && is_resumable_ticket (ticket)) {
+                if (active_circuits.length + pending.size () >= MAX_CIRCUITS) {
+                    connection.close (Soup.WebsocketCloseCode.SERVER_ERROR, "Serveur occupé");
+                    return;
+                }
+                prepare_socket (connection);
+                open_resumable.begin (connection, circuit_store, ticket);
+                return;
+            }
             var page = pending.lookup (ticket);
             if (page == null) {
                 connection.close (1008, "Circuit indisponible");
                 return;
             }
             pending.remove (ticket);
+            prepare_socket (connection);
+            connection.message.connect ((socket, type, data) => handle_event (socket, page, type, data));
+        }
+
+        private void prepare_socket (Soup.WebsocketConnection connection) {
             active_circuits.add (connection);
             connection.set_max_incoming_payload_size (MAX_EVENT_PAYLOAD + 64);
             connection.set_keepalive_interval (20);
             connection.closed.connect (socket => { active_circuits.remove (socket); });
-            connection.message.connect ((socket, type, data) => handle_event (socket, page, type, data));
+        }
+
+        private async void open_resumable (Soup.WebsocketConnection socket, CircuitStore store, string ticket) {
+            try {
+                string? previous = yield store.read (ticket);
+                if (socket.state != Soup.WebsocketState.OPEN)
+                    return;
+                if (previous != null) {
+                    var snapshot = CircuitStore.parse (previous);
+                    string path = snapshot.get_child_value (0).get_string ();
+                    var route = resumable_pages.contains (path) ? pages.lookup (path) : null;
+                    if (route != null) {
+                        var page = render_page (route.factory (), route.mode, false);
+                        if (CircuitStore.restore (page, snapshot)) {
+                            string revision = CircuitStore.snapshot (path, page);
+                            bool claimed = yield store.update (ticket, previous, revision);
+                            if (socket.state != Soup.WebsocketState.OPEN)
+                                return;
+                            if (claimed) {
+                                var circuit = new ResumedCircuit (store, ticket, path, revision, page);
+                                socket.set_data<ResumedCircuit> ("vr-resumed-circuit", circuit);
+                                circuit.attach (socket);
+                            } else
+                                socket.close (Soup.WebsocketCloseCode.SERVER_ERROR, "Circuit modifié pendant la reprise");
+                            return;
+                        }
+                    }
+                }
+                socket.close (1008, "Circuit indisponible");
+            } catch (Error error) {
+                if (socket.state == Soup.WebsocketState.OPEN)
+                    socket.close (Soup.WebsocketCloseCode.SERVER_ERROR, "État du circuit indisponible");
+            }
         }
 
         private static void handle_event (Soup.WebsocketConnection socket, RenderedPage page,
                                           Soup.WebsocketDataType type, Bytes data) {
+            int id, event_id;
+            string payload;
             if (type != Soup.WebsocketDataType.TEXT)
                 return;
-            string event = ((string) data.get_data ()).substring (0, (long) data.get_size ());
-            if (event.length != data.get_size ())
-                return;
-            var parts = event.split (":", 3);
-            int id = 0, event_id = 0;
-            if (parts.length < 2 || !int.try_parse (parts[0], out id)
-                || !int.try_parse (parts[1], out event_id))
-                return;
-            string payload = parts.length == 3 ? parts[2] : "";
-            if (payload.length > MAX_EVENT_PAYLOAD || !payload.validate ())
+            if (!parse_event (data, out id, out event_id, out payload))
                 return;
             var component = page.server_components.lookup (id);
             if (component != null && (event_id == 0 ? payload == "" : component.dispatch_payload (event_id, payload)))
-                socket.send_text ("%d\n%s".printf (id, component.render ()));
+                send_view (socket, id, component);
+        }
+
+        internal static bool parse_event (Bytes data, out int id, out int event_id, out string payload) {
+            id = event_id = 0;
+            payload = "";
+            if (data.get_size () == 0)
+                return false;
+            string event = ((string) data.get_data ()).substring (0, (long) data.get_size ());
+            if (event.length != data.get_size ())
+                return false;
+            var parts = event.split (":", 3);
+            if (parts.length < 2 || !int.try_parse (parts[0], out id)
+                || !int.try_parse (parts[1], out event_id))
+                return false;
+            payload = parts.length == 3 ? parts[2] : "";
+            return payload.length <= MAX_EVENT_PAYLOAD && payload.validate ();
+        }
+
+        internal static void send_view (Soup.WebsocketConnection socket, int id, Component component) {
+            socket.send_text ("%d\n%s".printf (id, component.render ()));
         }
     }
 }

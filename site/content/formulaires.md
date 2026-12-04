@@ -27,6 +27,21 @@ app.add_route ("/inscription/", { "POST" }, request => {
 
 `FormSchema` propose les champs texte, entiers, booléens (`"0"` ou `"1"`) et la réutilisation d’un `Field` du modèle via `add_model_field`. Le dernier paramètre d’un champ primitif autorise une valeur absente. Un schéma se configure avant de traiter les requêtes et peut être réutilisé.
 
+## Recevoir du JSON ou un fichier
+
+Utilisez `FormData.read_with_encodings (message, allowed, out status)` et
+combinez les options `FormEncoding.URL_ENCODED`, `FormEncoding.MULTIPART`
+et `FormEncoding.JSON` pour la route concernée. La limite de 64 Kio
+s’applique à tout le corps, y compris les fichiers et leurs en-têtes.
+
+- Le JSON doit être un objet plat. Les nombres sont convertis en texte et
+  les booléens en `"1"` ou `"0"` pour `FormSchema`. Les clés en double,
+  valeurs nulles, tableaux et objets imbriqués sont rejetés.
+- Les fichiers multipart sont accessibles par `data.lookup_file (nom)`.
+  Le contenu `bytes` reste en mémoire. Le nom et le type MIME sont fournis
+  par le client ; choisissez vous-même le chemin de stockage et vérifiez
+  le contenu avant de l’utiliser.
+
 ## Renvoyer les erreurs
 
 `FormResult.raw` expose la saisie originale ; `value`, `integer` et `boolean` exposent les valeurs validées. Consultez `field_error` pour restituer les erreurs à proximité des champs. Pour vos propres règles métier, utilisez `set_field_error` ou `form_error`, puis vérifiez à nouveau `valid`. Échappez les valeurs si vous les réinjectez dans du HTML.

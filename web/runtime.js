@@ -139,6 +139,30 @@ function updateView(view, html) {
     }
 }
 
+async function fetchEventPayload(path, signal) {
+    const url = new URL(path, location.origin);
+    if (!path.startsWith("/") || path.startsWith("//") || url.origin !== location.origin || url.hash)
+        throw new Error("Un chemin local sans fragment est attendu");
+    const response = await fetch(url, { signal, mode: "same-origin", redirect: "error" });
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("Réponse HTTP sans contenu");
+    const payload = new Uint8Array(maxEventPayload);
+    let length = 0;
+    try {
+        if (!response.ok || !/^text\/plain(?:\s*;|$)/i.test(response.headers.get("Content-Type") ?? ""))
+            throw new Error("Réponse HTTP en texte brut attendue");
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) return decoder.decode(payload.subarray(0, length));
+            if (value.length > payload.length - length) throw new Error("Réponse HTTP trop longue");
+            payload.set(value, length);
+            length += value.length;
+        }
+    } finally {
+        await reader.cancel().catch(() => {});
+    }
+}
+
 function mountPage(page, restored = new Map()) {
     const controller = new AbortController();
     const options = { signal: controller.signal };
@@ -149,39 +173,74 @@ function mountPage(page, restored = new Map()) {
     const duplicates = new Set();
     let socket;
     let connected;
+    let circuitReady = false;
+    let circuitRetry;
+    let circuitDelay = 250;
+    const resumable = page.dataset.vrTicket?.startsWith("r.v1.");
+    if (resumable) page.dataset.vrDisconnected = "";
+
+    function connectCircuit() {
+        const url = new URL(`/_vr/socket?${page.dataset.vrTicket}`, location.href);
+        url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+        const current = new WebSocket(url);
+        const initializedViews = new Set();
+        socket = current;
+        connected = new Promise(resolve => {
+            current.addEventListener("open", resolve, { once: true });
+            current.addEventListener("close", resolve, { once: true });
+        });
+        if (!resumable) current.addEventListener("open", () => {
+            for (const [id, view] of serverViews) {
+                if (!view.hasChildNodes()) current.send(`${id}:0`);
+            }
+        }, options);
+        current.addEventListener("message", ({ data }) => {
+            if (resumable && data === "ready\n") {
+                circuitReady = true;
+                circuitDelay = 250;
+                delete page.dataset.vrDisconnected;
+                for (const id of serverViews.keys()) {
+                    if (!initializedViews.has(id)) current.send(`${id}:0`);
+                }
+                return;
+            }
+            const delimiter = data.indexOf("\n");
+            const id = data.slice(0, delimiter);
+            const view = serverViews.get(id);
+            if (view) {
+                if (resumable) initializedViews.add(id);
+                updateView(view, data.slice(delimiter + 1));
+            }
+        }, options);
+        current.addEventListener("close", event => {
+            circuitReady = false;
+            page.dataset.vrDisconnected = "";
+            for (const view of serverViews.values()) disable(view);
+            if (resumable && event.code !== 1008) {
+                circuitRetry = setTimeout(connectCircuit, circuitDelay);
+                circuitDelay = Math.min(circuitDelay * 2, 5000);
+            }
+        }, options);
+    }
 
     function mountServer(element) {
         const id = element.dataset.vrComponent;
         serverViews.set(id, element.firstElementChild);
+        if (resumable && !circuitReady) disable(element.firstElementChild);
         if (!socket) {
-            const url = new URL(`/_vr/socket?${page.dataset.vrTicket}`, location.href);
-            url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-            socket = new WebSocket(url);
-            connected = new Promise(resolve => {
-                socket.addEventListener("open", resolve, { once: true });
-                socket.addEventListener("close", resolve, { once: true });
-            });
-            socket.addEventListener("open", () => {
-                for (const [mountedId, view] of serverViews) {
-                    if (!view.hasChildNodes()) socket.send(`${mountedId}:0`);
-                }
-            }, options);
-            socket.addEventListener("message", ({ data }) => {
-                const delimiter = data.indexOf("\n");
-                const view = serverViews.get(data.slice(0, delimiter));
-                if (view) updateView(view, data.slice(delimiter + 1));
-            }, options);
-            socket.addEventListener("close", () => {
-                page.dataset.vrDisconnected = "";
-                for (const view of serverViews.values()) disable(view);
-            }, options);
-        } else if (socket.readyState === WebSocket.OPEN && !element.firstElementChild.hasChildNodes()) {
+            connectCircuit();
+        } else if (socket.readyState === WebSocket.OPEN &&
+                   (resumable ? circuitReady : !element.firstElementChild.hasChildNodes())) {
             socket.send(`${id}:0`);
         } else if (socket.readyState >= WebSocket.CLOSING) {
             disable(element.firstElementChild);
         }
         return async (eventId, payload) => {
-            await connected;
+            if (resumable) {
+                if (!circuitReady) return;
+            } else {
+                await connected;
+            }
             if (controller.signal.aborted) return;
             if (socket.readyState === WebSocket.OPEN)
                 socket.send(payload === "" ? `${id}:${eventId}` : `${id}:${eventId}:${payload}`);
@@ -254,9 +313,29 @@ function mountPage(page, restored = new Map()) {
         }
     }
 
+    async function fetchAndDispatch(button) {
+        if (button.dataset.vrFetchState === "loading") return;
+        button.dataset.vrFetchState = "loading";
+        button.setAttribute("aria-busy", "true");
+        try {
+            const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+            const payload = await fetchEventPayload(button.dataset.vrFetch, signal);
+            if (payload.includes("\0")) throw new Error("Texte HTTP invalide");
+            if (!signal.aborted && page.contains(button)) await sendEvent(button, payload);
+            delete button.dataset.vrFetchState;
+        } catch {
+            if (!controller.signal.aborted) button.dataset.vrFetchState = "error";
+        } finally {
+            button.removeAttribute("aria-busy");
+        }
+    }
+
     page.addEventListener("click", event => {
         const button = event.target.closest("button[data-vr-event]");
-        if (button && !button.disabled && (button.type === "button" || !button.form))
+        if (!button || button.disabled || (button.type !== "button" && button.form)) return;
+        if (button.hasAttribute("data-vr-fetch"))
+            void fetchAndDispatch(button);
+        else
             void sendEvent(button, button.dataset.vrPayload ?? "");
     }, options);
     page.addEventListener("submit", event => {
@@ -272,6 +351,7 @@ function mountPage(page, restored = new Map()) {
         snapshot: () => Array.from(wasmStates, ([key, state]) => [key, state()]),
         unmount() {
             controller.abort();
+            clearTimeout(circuitRetry);
             socket?.close();
         },
     };
@@ -335,7 +415,8 @@ window.addEventListener("pagehide", event => {
     if (event.persisted) mounted.unmount();
 });
 window.addEventListener("pageshow", event => {
-    if (event.persisted && page.hasAttribute("data-vr-ticket")) location.reload();
+    if (event.persisted && page.hasAttribute("data-vr-ticket") && !page.dataset.vrTicket.startsWith("r.v1."))
+        location.reload();
     else if (event.persisted) mounted = mountPage(page);
 });
 

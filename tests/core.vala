@@ -4,11 +4,21 @@ private class TestComponent : Component {
     public override string render () { return "<p>rendu</p>"; }
 }
 
+private class SlotLayout : Layout {
+    public override string render () {
+        return "<header><!--vr-slot:heading--></header><article><!--vr-slot:default--></article>";
+    }
+}
+
 private void render_modes () {
     var app = new ValaReborn.Application ();
     app.render_mode = RenderMode.INTERACTIVE_SERVER;
-    app.add_page ("/", "Test", () => new ValaReborn.Mount (new TestComponent ()),
-        RenderMode.STATIC, true);
+    app.add_page ("/", "Test", () => {
+        var heading = new ValaReborn.Mount (new TestComponent ());
+        heading.slot_name = "heading";
+        return new ValaReborn.Mount (new SlotLayout (), null, null,
+            { new ValaReborn.Mount (new TestComponent ()), heading });
+    }, RenderMode.STATIC, true);
     try {
         string directory = DirUtils.make_tmp ("valareborn-test-XXXXXX");
         app.export_static (directory);
@@ -16,12 +26,28 @@ private void render_modes () {
         string html;
         FileUtils.get_contents (path, out html);
         assert ("<p>rendu</p>" in html);
+        assert ("<header><div data-vr-component=\"2\"" in html);
+        assert ("<article><div data-vr-component=\"3\"" in html);
+        assert (!("<!--vr-slot:" in html));
         assert (!("data-vr-mode" in html));
         FileUtils.unlink (path);
         FileUtils.unlink (Path.build_filename (directory, "_vr", "runtime.js"));
         FileUtils.unlink (Path.build_filename (directory, "_vr", "style.css"));
         DirUtils.remove (Path.build_filename (directory, "_vr"));
         DirUtils.remove (directory);
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+
+    app.add_page ("/", "Test", () => {
+        var child = new ValaReborn.Mount (new TestComponent ());
+        child.slot_name = "missing";
+        return new ValaReborn.Mount (new SlotLayout (), null, null, { child });
+    }, RenderMode.STATIC, true);
+    try {
+        app.export_static (".");
+        Test.fail ();
+    } catch (RenderError.INVALID_SLOT expected) {
     } catch (Error error) {
         Test.fail_printf ("%s", error.message);
     }
@@ -546,6 +572,84 @@ private void check_schema_migrations (Database db, bool postgres, bool upgrade) 
         assert_not_reached ();
     } catch (DatabaseError.CONSTRAINT expected) {
     }
+    var failed = new Migration.data (4, connection => {
+        connection.query ("UPDATE tasks SET notes = $1 WHERE id = 42", { "Annulé" });
+        throw new DatabaseError.INVALID_VALUE ("Annuler la reprise de données");
+    });
+    try {
+        db.migrate ({ changes[0], changes[1], changes[2], failed });
+        Test.fail ();
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+    assert (db.query ("SELECT notes FROM tasks WHERE id = 42")[0].get (0) == null);
+    uint runs = 0;
+    changes += new Migration.data (4, connection => {
+        runs++;
+        connection.transaction (nested => {
+            nested.query ("UPDATE tasks SET notes = $1 WHERE id = 42", { "Repris" });
+        });
+    });
+    db.migrate (changes);
+    db.migrate (changes);
+    assert (runs == 1 && db.query ("SELECT notes FROM tasks WHERE id = 42")[0].get (0) == "Repris");
+}
+
+private void check_column_changes (Database db, bool postgres) throws DatabaseError {
+    var before = new SchemaColumn[] { new SchemaColumn.text ("value", 32, true),
+        new SchemaColumn.text ("name", 80) };
+    var integer = new SchemaColumn[] { new SchemaColumn.integer ("value"), before[1] };
+    var setup = new Migration.schema (1, {
+        new SchemaOperation.create_table ("numbers", before),
+        new SchemaOperation.create_index ("numbers", "numbers_value_idx", { "value" })
+    });
+    // Keep an incoming cascading reference: a table rebuild must not delete its child.
+    var dependents = new Migration (2, {
+        "CREATE TABLE history (id INTEGER PRIMARY KEY, number_id BIGINT REFERENCES numbers (id) ON DELETE CASCADE)",
+        "CREATE VIEW number_names AS SELECT id, name FROM numbers"
+    });
+    db.migrate ({ setup, dependents });
+    if (!postgres) {
+        db.query ("CREATE TABLE notes (id INTEGER PRIMARY KEY)");
+        db.query ("CREATE TRIGGER record_name AFTER UPDATE OF name ON numbers "
+            + "BEGIN INSERT INTO notes VALUES (new.id); END");
+    }
+    db.query ("INSERT INTO numbers VALUES (1, '-9223372036854775808', 'Valide')");
+    db.query ("INSERT INTO numbers VALUES (2, '01', 'À corriger')");
+    db.query ("INSERT INTO history VALUES (1, 1)");
+    var to_integer = new Migration.change_column (3, "numbers", { before[1], before[0] }, integer[0]);
+    var optional = new SchemaColumn[] { new SchemaColumn.integer ("value", true), before[1] };
+    var to_optional = new Migration.change_column (4, "numbers", integer, optional[0]);
+    var to_text = new Migration.change_column (5, "numbers", optional, new SchemaColumn.text ("value", 24, true));
+
+    try {
+        db.migrate ({ setup, dependents, to_integer });
+        assert_not_reached ();
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+    assert (db.query ("SELECT value FROM numbers WHERE id = 2")[0].get (0) == "01");
+    assert (db.query ("SELECT version FROM vr_migrations").length == 2);
+    if (!postgres)
+        assert (db.query ("PRAGMA foreign_keys")[0].get_integer (0) == 1);
+    db.query ("UPDATE numbers SET value = NULL WHERE id = 2");
+    try {
+        db.migrate ({ setup, dependents, to_integer });
+        assert_not_reached ();
+    } catch (DatabaseError.CONSTRAINT expected) {}
+    db.query ("UPDATE numbers SET value = '7' WHERE id = 2");
+    db.migrate ({ setup, dependents, to_integer });
+    assert (db.query ("SELECT value FROM numbers WHERE id = 1")[0].get_integer (0) == int64.MIN);
+    assert (db.query ("SELECT number_id FROM history")[0].get_integer (0) == 1);
+    assert (db.query ("SELECT name FROM number_names WHERE id = 1")[0].get (0) == "Valide");
+    db.migrate ({ setup, dependents, to_integer, to_optional });
+    db.query ("UPDATE numbers SET value = NULL WHERE id = 2");
+    db.migrate ({ setup, dependents, to_integer, to_optional, to_text });
+    db.query ("UPDATE numbers SET value = NULL, name = 'Modifié' WHERE id = 1");
+    assert (db.query ("SELECT value FROM numbers WHERE id = 1")[0].get (0) == null);
+    if (!postgres) {
+        assert (db.query ("SELECT id FROM notes")[0].get_integer (0) == 1);
+        assert (db.query ("SELECT 1 FROM sqlite_schema WHERE name = 'numbers_value_idx'").length == 1);
+        assert (db.query ("PRAGMA foreign_keys")[0].get_integer (0) == 1);
+    }
+    db.query ("DELETE FROM numbers WHERE id = 1");
+    assert (db.query ("SELECT id FROM history").length == 0);
 }
 
 private void check_schema_drops (Database db, bool postgres) throws DatabaseError {
@@ -734,6 +838,38 @@ private void relational_queries (Database db, Model records, Model items, int64 
     assert (sorted.length == 1 && sorted[0].get_integer (0) == third);
     assert (items.list_related (db, {}, 5, 0, { new EqualFilter ("record_id.id", parent.to_string ()) })
         .length == 1);
+    Filter[] combined = {
+        new Filter.any ({ new Filter.in_values ("record_id.id", { parent.to_string (), null }),
+                          new Filter (title_path, "Autre") }),
+        new Filter.in_values ("id", { first.to_string (), third.to_string (), first_unassigned.to_string () })
+    };
+    var matched = items.list_related_where (db, {}, 5, 0, combined);
+    assert (matched.length == 3 && matched[0].get_integer (0) == third && matched[1].get_integer (0) == first);
+    assert (items.list_where (db, { new Filter.any ({}) }).length == 0);
+    assert (items.list_where (db, { new Filter.in_values ("id", {}) }).length == 0);
+    var summary = items.aggregate_where (db, { new Aggregate (AggregateFunction.COUNT),
+        new Aggregate (AggregateFunction.SUM, "priority"), new Aggregate (AggregateFunction.MAX, "priority") },
+        { new Filter (title_path, title) }, { title_path });
+    assert (summary.length == 1 && summary[0].get (0) == title && summary[0].get_integer (1) == 2);
+    assert (summary[0].get_integer (2) == 3 && summary[0].get_integer (3) == 2);
+    int64 kept = 0;
+    db.transaction (connection => {
+        kept = records.insert (connection, { "Conservé" });
+        try {
+            connection.transaction (nested => {
+                records.insert (nested, { "Annulé, intérieur" });
+                throw new DatabaseError.INVALID_VALUE ("Annuler le point de sauvegarde");
+            });
+        } catch (DatabaseError.INVALID_VALUE expected) {}
+    });
+    try {
+        db.transaction (connection => {
+            records.insert (connection, { "Annulé, extérieur" });
+            throw new DatabaseError.INVALID_VALUE ("Annuler l’ensemble");
+        });
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+    assert (records.list_where (db, { new Filter.like ("title", "Annulé%") }).length == 0);
+    assert (records.remove (db, kept));
 
     foreach (string invalid in new string[] { "", "unknown", "unknown.title", "priority.title",
                                              "record_id.unknown", "record_id.", "record_id.title.id" }) {
@@ -1040,6 +1176,7 @@ public int main (string[] args) {
     Test.add_func ("/database/schema-migrations/upgrade", () => schema_migrations (true));
     Test.add_func ("/database/schema-migrations/identifiers", schema_migration_identifiers);
     Test.add_func ("/database/schema-drops", schema_drops);
+    Test.add_func ("/database/column-changes", () => check_database_in_isolation (check_column_changes));
     Test.add_func ("/database/public-account-migration",
         () => check_database_in_isolation ((db) => public_account_migration (db)));
     Test.add_func ("/database/worker-pool", database_pool);

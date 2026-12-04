@@ -20,27 +20,35 @@ validation complète et revue de la proposition.
 - Distribution : paquet Debian, archive source, extension VSCodium et CI de
   validation.
 
+## Périmètre de la 0.14.0
+
+- Filtres `OR` et `IN`, agrégations et transactions.
+- Layouts statiques à slots, permissions par enregistrement et journal des
+  mutations de l’admin.
+- Reprise Redis des circuits serveur pour les pages publiques qui l’activent.
+- Formulaires JSON et multipart, relais e-mail optionnel, migrations de
+  données, changements explicites de colonnes et d’unicité, champs `bool`
+  dans les composants WebAssembly.
+
+## À départager après la 0.14.0
+
+- Reprise des pages authentifiées, tâches de fond ou stockage des médias.
+  Choisir la prochaine priorité à partir d’un pilote applicatif.
+
 ## Limites connues
 
-- Les changements de type ou de nullabilité, la modification d’une unicité
-  existante et les reprises de données nécessitent des migrations manuelles.
-- L’ORM prend en charge les comparaisons et les motifs `LIKE`, sans `IN`,
-  `OR`, agrégations ni API transactionnelle de haut niveau.
-- Les circuits serveur vivent en mémoire : pas de reprise après déconnexion,
-  pas d’état partagé par Redis, et perte de l’état si l’instance tombe.
-- Le sous-ensemble WebAssembly accepte des champs entiers ou une liste
-  `VrListItem[]`, avec des limites de taille et sans API GObject, réseau ou DOM.
-- Les permissions par objet et le journal d’audit de l’administration
-  restent à étudier.
-- Les formulaires acceptent uniquement `application/x-www-form-urlencoded`
-  (64 Kio), sans multipart, fichier ni corps JSON.
+- Les conversions de colonnes qui ne peuvent pas être effectuées sans perte
+  nécessitent une reprise de données préalable. La reconstruction SQLite
+  est réservée aux tables qui correspondent au schéma de modèle déclaré.
+- WebAssembly automatique reste un sous-ensemble portable, sans accès
+  direct à GObject, au réseau ou au DOM.
 - La production s’appuie sur Nginx pour TLS et les limites de débit. Les
   métriques SQL exposées sont celles de la démonstration.
 - Le rechargement automatique est prévu pour Linux et WSL 2 ; le code natif
   n’est pas remplacé à chaud.
-- Absents du périmètre actuel : i18n, e-mail, tâches de fond, stockage de
-  médias, recherche plein texte, layouts/slots, conteneur d’injection de
-  dépendances et rendu en streaming.
+- Absents du périmètre actuel : i18n, tâches de fond, stockage de médias,
+  recherche plein texte, conteneur d’injection de dépendances et rendu en
+  streaming.
 
 ## Prochaines versions
 
@@ -74,7 +82,7 @@ validation complète et revue de la proposition.
 - Le [projet de référence](examples/accounts/README.md) exerce ces parcours
   avec un affichage local des codes à la place du fournisseur d’e-mail.
 
-### 0.14.0 — Circuits serveur distribués
+### 0.14.0 — Circuits serveur distribués (implémenté en 0.14.0)
 
 - Persister ou transférer l’état d’un circuit pour permettre la reconnexion.
 - Partager les notifications entre instances sans déplacer les objets GObject.

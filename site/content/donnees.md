@@ -66,8 +66,22 @@ champs texte. Comme pour `list_related`, les variantes `_where` acceptent les
 chemins de clés étrangères, par exemple
 `new Filter.like ("project_id.name", "Ref%")`.
 
-Les filtres sont combinés par `AND`. Pour un `OR`, une agrégation ou une
-sous-requête, utilisez `db.query` avec des paramètres liés.
+Les filtres de premier niveau sont combinés par `AND`. Regroupez des
+conditions avec `new Filter.any ({ ... })` (`OR`) ou
+`new Filter.all ({ ... })` (`AND`). `new Filter.in_values ("id", { "1", "3" })`
+applique un `IN` paramétré. Une liste vide ne sélectionne aucune ligne ;
+un élément `null` sélectionne aussi les valeurs SQL `NULL`.
+
+`model.aggregate_where (db, metrics, filters, group_by)` calcule `COUNT`,
+`SUM`, `AVG`, `MIN` et `MAX`. Une ligne contient d’abord les colonnes du
+groupe, puis les agrégats, dans les ordres déclarés. `new Aggregate
+(AggregateFunction.COUNT)` compte toutes les lignes ; un agrégat avec
+colonne ignore les valeurs `NULL`.
+
+Regroupez plusieurs opérations avec `db.transaction (connection => { ... })`.
+Une erreur annule la transaction. Un appel imbriqué ouvre un point de
+sauvegarde, ce qui permet d’annuler le travail intérieur et de continuer
+si l’appelant intercepte l’erreur.
 
 ## Projeter, filtrer et trier des relations
 
@@ -127,7 +141,7 @@ Enregistrez le code sous `relations.vala`. Depuis la racine du dépôt, après a
 
 ```sh
 valac --vapidir=build --pkg=valareborn --pkg=gio-2.0 --pkg=libsoup-3.0 \
-    -X -Ibuild -X -Lbuild -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto \
+    -X -Ibuild -X -Lbuild -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto -X -ljson-glib-1.0 \
     -o relations relations.vala
 ./relations
 ```
@@ -162,7 +176,29 @@ Utilisez `list` pour lire les cibles d’une seule source ou `list_batch` pour l
 
 ## Migrations versionnées
 
-`Database.migrate` attend tout l’historique, numéroté de 1 à N sans trou et dans l’ordre. Il applique les migrations manquantes dans une transaction et enregistre leurs versions dans `vr_migrations`. Déclarez la table parente avant la table qui la référence.
+`Database.migrate` attend tout l’historique, numéroté de 1 à N sans trou et dans l’ordre. Il applique les migrations manquantes dans une transaction et enregistre leurs versions dans `vr_migrations`. Déclarez la table parente avant la table qui la référence. Pour une reprise de données, utilisez `new Migration.data (n, connection => { ... })` entre les versions de schéma concernées ; la transformation et sa version sont validées ou annulées ensemble.
+
+### Changer le type ou la nullabilité d’une colonne
+
+Utilisez `valareborn makemigrations avant.snapshot apres.snapshot
+--change-column commandes.quantite --version 4 --output migration_4.vala`
+pour une colonne texte ou entière. La colonne doit conserver son nom et
+être le seul changement entre les deux instantanés. La proposition utilise
+`Migration.change_column`, à laquelle on peut aussi fournir directement
+les anciennes colonnes de la table et la nouvelle définition du champ.
+
+Les chaînes converties en entiers doivent déjà être la représentation
+décimale d’un entier signé 64 bits : `7` est accepté, `007` est refusé.
+Si des lignes contiennent encore `NULL`, une migration qui rend le champ
+obligatoire échoue. Utilisez une `Migration.data` pour corriger les valeurs
+concernées avant d’appliquer la nouvelle définition.
+
+PostgreSQL utilise `ALTER TABLE` et conserve les dépendances compatibles.
+SQLite reconstruit uniquement une table dont les définitions correspondent
+au modèle déclaré. Il conserve les identifiants, les index et les
+déclencheurs explicites, et vérifie les clés étrangères avant validation.
+Un schéma SQLite personnalisé (par exemple, une contrainte ou une valeur
+par défaut ajoutée en SQL) est refusé et demande une migration dédiée.
 
 `Model.create_table(version)` produit une migration pratique au démarrage d’un projet. Figez chaque migration publiée et ajoutez une nouvelle version pour faire évoluer le schéma.
 
@@ -299,7 +335,7 @@ de compilation comme suit dans le répertoire où vous avez enregistré l’exem
 compiler_taches() {
     valac --pkg=valareborn --pkg=gio-2.0 --pkg=libsoup-3.0 \
          --vapidir="$(pkg-config --variable=vapidir valareborn)" \
-         -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto \
+          -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto -X -ljson-glib-1.0 \
          -o exemple-taches exemple-taches.vala "$@"
 }
 ```
@@ -310,7 +346,7 @@ compilez ValaReborn dans `build`, puis utilisez cette variante :
 ```sh
 compiler_taches() {
     valac --vapidir=build --pkg=valareborn --pkg=gio-2.0 --pkg=libsoup-3.0 \
-        -X -Ibuild -X -Lbuild -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto \
+        -X -Ibuild -X -Lbuild -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto -X -ljson-glib-1.0 \
         -o exemple-taches exemple-taches.vala "$@"
 }
 ```
@@ -409,15 +445,14 @@ La référence versionnée servira à la prochaine comparaison. La commande ne
 modifie aucun instantané et n’écrase aucun fichier de migration. Deux états
 identiques ne produisent aucun fichier.
 
-Une fois `notes` dans l’instantané de référence, passer sa longueur maximale de
-120 à 240 sort du périmètre de `makemigrations` : la commande signale
-`longueur maximale modifiée : tasks.notes` et ne produit aucun fichier, même
-si la comparaison contient aussi un ajout pris en charge. Écrivez une nouvelle
-migration à la main pour modifier la contrainte.
+Une fois `notes` dans l’instantané de référence, sa longueur maximale peut être
+modifiée avec `--change-column tasks.notes`, dans une migration dédiée à cette
+seule modification.
 
 Les suppressions de colonnes, les suppressions ou renommages de tables, les
-changements de type ou de nullabilité et les modifications, suppressions ou
-renommages de relations `ManyToMany` font également échouer la génération.
+changements non déclarés de type ou de nullabilité et les modifications,
+suppressions ou renommages de relations `ManyToMany` font également échouer la
+génération.
 Un index renommé, supprimé ou modifié (y compris un changement d’ordre de ses
 colonnes) est signalé sans produire de migration, même si d’autres ajouts
 sont possibles.
@@ -802,4 +837,4 @@ Après application de la migration 7, revenir au binaire 0.3.0 ne restaure pas l
 
 ## SQL direct
 
-Pour une requête qui traverse une relation plusieurs-à-plusieurs ou fait des agrégations, utilisez `db.query (sql, values)`. Paramétrez les valeurs (`?` dans SQLite, `$1`, `$2`, etc. dans PostgreSQL) au lieu de les concaténer. Ces appels sont synchrones. Pour exécuter un travail SQL hors de la boucle serveur, utilisez `Application.run_database` avec un `DatabaseExecutor` et la connexion fournie au travail. Copiez les entrées avant de lancer le travail ; ne transférez ni le message libsoup ni une connexion ouverte au thread.
+Pour une requête qui traverse une relation plusieurs-à-plusieurs ou utilise une sous-requête libre, utilisez `db.query (sql, values)`. Employez les paramètres `$1`, `$2`, etc. sur les deux moteurs. Ces appels sont synchrones. Pour exécuter un travail SQL hors de la boucle serveur, utilisez `Application.run_database` avec un `DatabaseExecutor` et la connexion fournie au travail. Copiez les entrées avant de lancer le travail ; ne transférez ni le message libsoup ni une connexion ouverte au thread.

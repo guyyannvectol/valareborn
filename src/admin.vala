@@ -5,6 +5,11 @@ namespace ValaReborn {
         mount_model_admin (app, path, database, model, auth, null, "");
     }
 
+    public static void mount_admin_with_policy (Application app, string path, Database database, Model model,
+                                                AdminAuth auth, AdminModelPolicy policy) {
+        mount_model_admin (app, path, database, model, auth, null, "", policy);
+    }
+
     /** Mounts the source model with one editable and filterable collection. */
     public static void mount_admin_with_relation (Application app, string path, Database database,
                                                   ManyToMany relation, string label, AdminAuth auth) {
@@ -12,7 +17,8 @@ namespace ValaReborn {
     }
 
     private static void mount_model_admin (Application app, string path, Database database, Model model,
-                                           AdminAuth auth, ManyToMany? relation, string relation_label) {
+                                           AdminAuth auth, ManyToMany? relation, string relation_label,
+                                           AdminModelPolicy? policy = null) {
         return_if_fail (Regex.match_simple ("^/(?:[a-zA-Z0-9_-]+/)+\\z", path));
         return_if_fail (auth.covers (path));
         var create_schema = new FormSchema ();
@@ -26,10 +32,10 @@ namespace ValaReborn {
             admin_headers (message);
             string method = message.get_method ();
             if (method == "GET" || method == "HEAD") {
-                handle_admin_list (app, message, path, database, model, query, auth, relation, relation_label);
+                handle_admin_list (app, message, path, database, model, query, auth, relation, relation_label, policy);
                 return;
             }
-            handle_admin_change (app, message, path, database, model, auth, relation, relation_label, create_schema);
+            handle_admin_change (app, message, path, database, model, auth, relation, relation_label, create_schema, policy);
         });
     }
 
@@ -70,7 +76,8 @@ namespace ValaReborn {
 
     private static void handle_admin_list (Application app, Soup.ServerMessage message, string path,
                                            Database database, Model model, HashTable<string, string>? query,
-                                           AdminAuth auth, ManyToMany? relation, string relation_label) {
+                                            AdminAuth auth, ManyToMany? relation, string relation_label,
+                                            AdminModelPolicy? policy) {
         string? token = AdminAuth.session_token (message);
         if (!valid_token (token)) {
             auth.require_login (message);
@@ -79,7 +86,7 @@ namespace ValaReborn {
         var input = new AdminListQuery (query);
         if (auth.executor != null && database == auth.database) {
             app.run_database (message, auth.executor, database,
-                admin_list_work (path, model, input, auth, token, relation, relation_label),
+                admin_list_work (path, model, input, auth, token, relation, relation_label, policy),
                 (message, result, error) => {
                     if (error != null)
                         admin_error (message, error);
@@ -91,21 +98,22 @@ namespace ValaReborn {
         try {
             var session = auth.session (message);
             reply_admin_model (message, auth,
-                load_admin_list (path, database, model, input, auth, session, relation, relation_label));
+                load_admin_list (path, database, model, input, auth, session, relation, relation_label, policy));
         } catch (DatabaseError error) {
             admin_error (message, error);
         }
     }
 
     private static DatabaseWork admin_list_work (string path, Model model, AdminListQuery query, AdminAuth auth,
-                                                 string token, ManyToMany? relation, string relation_label) {
+                                                 string token, ManyToMany? relation, string relation_label,
+                                                 AdminModelPolicy? policy) {
         return db => load_admin_list (path, db, model, query, auth, new AuthStore (db).find_session (token),
-            relation, relation_label);
+            relation, relation_label, policy);
     }
 
     private static AdminModelResult load_admin_list (string path, Database database, Model model,
                                                       AdminListQuery query, AdminAuth auth, AccountSession? session,
-                                                      ManyToMany? relation, string relation_label)
+                                                      ManyToMany? relation, string relation_label, AdminModelPolicy? policy)
                                                       throws DatabaseError {
         if (session == null)
             return new AdminModelResult (303);
@@ -120,8 +128,11 @@ namespace ValaReborn {
                 return new AdminModelResult (403, session);
             relation = null;
         }
+        Filter[]? visible = policy == null ? new Filter[0] : policy.filters (session, "view");
+        if (visible == null)
+            return new AdminModelResult (403, session);
         return new AdminModelResult (200, null,
-            admin_page (path, database, model, offset, query, auth, session, relation, relation_label));
+            admin_page (path, database, model, offset, query, auth, session, relation, relation_label, policy, visible));
     }
 
     private static void reply_admin_model (Soup.ServerMessage message, AdminAuth auth, AdminModelResult result) {
@@ -141,7 +152,7 @@ namespace ValaReborn {
 
     private static void handle_admin_change (Application app, Soup.ServerMessage message, string path,
                                              Database database, Model model, AdminAuth auth, ManyToMany? relation,
-                                             string relation_label, FormSchema create_schema) {
+                                             string relation_label, FormSchema create_schema, AdminModelPolicy? policy) {
         string? token = AdminAuth.session_token (message);
         if (!valid_token (token)) {
             auth.require_login (message);
@@ -153,7 +164,7 @@ namespace ValaReborn {
             form = read_admin_form (app, message, out form_status);
         if (auth.executor != null && database == auth.database) {
             app.run_database_with_rejection (message, auth.executor, database,
-                admin_change_work (path, model, auth, relation, relation_label, create_schema, token, form, form_status),
+                admin_change_work (path, model, auth, relation, relation_label, create_schema, token, form, form_status, policy),
                 (message, result, error) => {
                     if (error != null)
                         admin_error (message, error);
@@ -166,7 +177,7 @@ namespace ValaReborn {
         try {
             reply_admin_model (message, auth,
                 submit_admin_change (path, database, model, auth, relation, relation_label, create_schema,
-                    auth.session (message), form, form_status));
+                    auth.session (message), form, form_status, policy));
         } catch (DatabaseError error) {
             admin_error (message, error);
         }
@@ -196,15 +207,16 @@ namespace ValaReborn {
 
     private static DatabaseWork admin_change_work (string path, Model model, AdminAuth auth, ManyToMany? relation,
                                                     string relation_label, FormSchema create_schema, string token,
-                                                    FormData? form, uint form_status) {
+                                                    FormData? form, uint form_status, AdminModelPolicy? policy) {
         return db => submit_admin_change (path, db, model, auth, relation, relation_label, create_schema,
-            new AuthStore (db).find_session (token), form, form_status);
+            new AuthStore (db).find_session (token), form, form_status, policy);
     }
 
     private static AdminModelResult submit_admin_change (string path, Database database, Model model, AdminAuth auth,
                                                           ManyToMany? relation, string relation_label,
                                                           FormSchema create_schema, AccountSession? session,
-                                                          FormData? form, uint form_status) throws DatabaseError {
+                                                          FormData? form, uint form_status, AdminModelPolicy? policy)
+                                                          throws DatabaseError {
         // Keep the login redirect ahead of method and form errors for an expired session.
         if (session == null)
             return new AdminModelResult (303);
@@ -216,6 +228,9 @@ namespace ValaReborn {
         if (action != "create" && action != "update" && action != "delete")
             throw new DatabaseError.INVALID_VALUE ("Action inconnue");
         if (!session.allows (model.table_name + "." + action))
+            return new AdminModelResult (403, session);
+        Filter[]? allowed = policy == null ? new Filter[0] : policy.filters (session, action);
+        if (allowed == null)
             return new AdminModelResult (403, session);
         bool can_view_relation = relation != null && session.allows (relation.target.table_name + ".view");
         bool change_relation = relation != null && action != "delete" && form.lookup ("related") != null;
@@ -230,20 +245,52 @@ namespace ValaReborn {
             int label_index = can_view_relation ? admin_relation_label_index (relation.target.get_columns ()) : 0;
             admin_create_form (html, path, model.get_columns (), session,
                 choices, label_index, can_view_relation ? relation_label : null, created, change_relation ? form : null);
-            admin_relation_options (html, database, model.get_columns (), session);
+            if (policy == null)
+                admin_relation_options (html, database, model.get_columns (), session);
             return new AdminModelResult (400, null, admin_document (html.str));
         }
-        if (admin_change (database, model, action, form, change_relation ? relation : null))
+        int64 id = 0;
+        if (action != "create" && (!parse_decimal (form.lookup ("id") ?? "", out id) || id <= 0))
+            throw new DatabaseError.INVALID_VALUE ("Identifiant invalide");
+        if (policy != null) {
+            bool changed = false;
+            bool outside_scope = false;
+            try {
+                database.transaction (db => {
+                    if (action != "create" && (!db.lock_record (model, id)
+                        || !admin_scope_matches (db, model, id, allowed)))
+                        return;
+                    changed = admin_change (db, model, action, form, null, ref id);
+                    if (!changed)
+                        return;
+                    if (action != "delete" && !admin_scope_matches (db, model, id, allowed)) {
+                        outside_scope = true;
+                        throw new DatabaseError.INVALID_VALUE ("L’enregistrement sort du périmètre autorisé");
+                    }
+                    if (policy.audit)
+                        AdminAudit.append (db, session, model, action, id);
+                });
+            } catch (DatabaseError error) {
+                if (outside_scope)
+                    return new AdminModelResult (403, session);
+                throw error;
+            }
+            return changed ? new AdminModelResult (303, null, null, path) : new AdminModelResult (404);
+        }
+        if (admin_change (database, model, action, form, change_relation ? relation : null, ref id))
             return new AdminModelResult (303, null, null, path);
         return new AdminModelResult (404);
     }
 
+    private static bool admin_scope_matches (Database db, Model model, int64 id, Filter[] allowed)
+                                             throws DatabaseError {
+        return allowed.length == 0 || model.list_where (db,
+            { new Filter ("id", id.to_string ()), new Filter.all (allowed) }, 1).length == 1;
+    }
+
     private static bool admin_change (Database database, Model model, string action,
-                                      FormData form, ManyToMany? relation)
+                                      FormData form, ManyToMany? relation, ref int64 id)
                                      throws DatabaseError {
-        int64 id = 0;
-        if (action != "create" && (!parse_decimal (form.lookup ("id") ?? "", out id) || id <= 0))
-            throw new DatabaseError.INVALID_VALUE ("Identifiant invalide");
         if (action == "delete")
             return model.remove (database, id);
         string?[] values = {};
@@ -255,7 +302,7 @@ namespace ValaReborn {
         if (relation == null) {
             if (action == "update")
                 return model.update (database, id, values);
-            model.insert (database, values);
+            id = model.insert (database, values);
             return true;
         }
 
@@ -272,19 +319,23 @@ namespace ValaReborn {
                 throw new DatabaseError.INVALID_VALUE ("Identifiant de relation invalide");
             target_ids += target_id;
         }
-        return database.write (() => {
+        int64 related_source = id;
+        bool saved = database.write (() => {
             if (action == "create")
-                id = model.insert (database, values);
-            else if (!model.update (database, id, values))
+                related_source = model.insert (database, values);
+            else if (!model.update (database, related_source, values))
                 return false;
-            relation.replace_in_transaction (database, id, target_ids);
+            relation.replace_in_transaction (database, related_source, target_ids);
             return true;
         });
+        id = related_source;
+        return saved;
     }
 
     private static string admin_page (string path, Database database, Model model, int offset,
                                       AdminListQuery query, AdminAuth auth, AccountSession session,
-                                      ManyToMany? relation, string relation_label)
+                                      ManyToMany? relation, string relation_label, AdminModelPolicy? policy,
+                                      Filter[] visible)
                                      throws DatabaseError {
         var html = new StringBuilder ();
         auth.append_navigation (html, session);
@@ -293,6 +344,8 @@ namespace ValaReborn {
         string permission = model.table_name + ".";
         bool can_update = session.allows (permission + "update");
         bool can_delete = session.allows (permission + "delete");
+        Filter[]? updatable = policy == null ? new Filter[0] : policy.filters (session, "update");
+        Filter[]? deletable = policy == null ? new Filter[0] : policy.filters (session, "delete");
         var choices = new GenericArray<Row> ();
         int relation_label_index = 0;
         string related_id = "";
@@ -309,7 +362,7 @@ namespace ValaReborn {
             relation_label_index = admin_relation_label_index (relation.target.get_columns ());
             choices = admin_many_choices (database, relation);
         }
-        if (session.allows (permission + "create"))
+        if (session.allows (permission + "create") && (policy == null || policy.filters (session, "create") != null))
             admin_create_form (html, path, fields, session, choices, relation_label_index,
                 relation != null ? relation_label : null);
         html.append ("<h2>Enregistrements</h2>");
@@ -326,7 +379,7 @@ namespace ValaReborn {
         int base_count = columns.length;
         foreach (var field in fields) {
             var foreign_key = field as ForeignKey;
-            if (foreign_key == null || !session.allows (foreign_key.target.table_name + ".view"))
+            if (policy != null || foreign_key == null || !session.allows (foreign_key.target.table_name + ".view"))
                 continue;
             var target_fields = foreign_key.target.get_columns ();
             int label_index = admin_relation_label_index (target_fields);
@@ -340,10 +393,10 @@ namespace ValaReborn {
             throw new DatabaseError.INVALID_VALUE ("Sens du tri invalide");
         if (!value.validate ())
             throw new DatabaseError.INVALID_VALUE ("Valeur de filtre invalide");
-        EqualFilter[] filters = {};
+        Filter[] filters = visible;
         if (column != "" && value != "")
             filters += new EqualFilter (column, value);
-        var rows = model.list_with_memberships (database, memberships, columns[base_count:columns.length], 21, offset,
+        var rows = model.list_with_memberships_where (database, memberships, columns[base_count:columns.length], 21, offset,
             filters, order, direction == "desc");
         uint page_size = uint.min (rows.length, 20);
         var links = new HashTable<string, GenericArray<Row>> (str_hash, str_equal);
@@ -368,29 +421,32 @@ namespace ValaReborn {
             relation == null ? null : relation_label, choices, relation_label_index, related_id);
         for (uint i = 0; i < page_size; i++) {
             var row = rows[i];
+            int64 row_id = row.get_integer (0) ?? 0;
+            bool update = can_update && updatable != null && admin_scope_matches (database, model, row_id, updatable);
+            bool remove = can_delete && deletable != null && admin_scope_matches (database, model, row_id, deletable);
             var id = Markup.escape_text (row.get (0));
-            if (can_update || can_delete) {
+            if (update || remove) {
                 html.append_printf ("<form method=\"post\" action=\"%s\">", path);
                 append_csrf (html, session.csrf_token);
                 html.append_printf ("<input type=\"hidden\" name=\"id\" value=\"%s\">", id);
             }
             html.append_printf ("<fieldset><legend>#%s</legend>", id);
-            admin_fields (html, fields, row, can_update);
+            admin_fields (html, fields, row, update);
             for (int j = base_count; j < columns.length; j++)
                 html.append_printf ("<p>%s : %s</p>", Markup.escape_text (labels[j]),
                     Markup.escape_text (row.get (j) ?? "—"));
             if (relation != null)
                 admin_many_fields (html, choices, links.lookup (row.get (0)),
-                    relation_label_index, relation_label, can_update);
-            if (can_update)
+                    relation_label_index, relation_label, update);
+            if (update)
                 html.append ("<button name=\"action\" value=\"update\">Enregistrer</button> ");
-            if (can_delete)
+            if (remove)
                 html.append ("<button name=\"action\" value=\"delete\" formnovalidate>Supprimer</button>");
             html.append ("</fieldset>");
-            if (can_update || can_delete)
+            if (update || remove)
                 html.append ("</form>");
         }
-        var page_query = filters.length == 0 ? "" : "&amp;column=" + Uri.escape_string (column)
+        var page_query = column == "" || value == "" ? "" : "&amp;column=" + Uri.escape_string (column)
             + "&amp;value=" + Uri.escape_string (value, null, false);
         if (related_id != "")
             page_query += "&amp;related_id=" + related_id;
@@ -399,7 +455,8 @@ namespace ValaReborn {
             html.append_printf ("<a href=\"?offset=%d%s\">Précédent</a> ", int.max (offset - 20, 0), page_query);
         if (rows.length > 20 && offset <= int.MAX - 40)
             html.append_printf ("<a href=\"?offset=%d%s\">Suivant</a>", offset + 20, page_query);
-        admin_relation_options (html, database, fields, session);
+        if (policy == null)
+            admin_relation_options (html, database, fields, session);
         return admin_document (html.str);
     }
 

@@ -41,6 +41,24 @@ liés. Lisez les mots de passe sur l’entrée standard.
 
 Les sessions expirent après huit heures ; elles sont révoquées en base à la déconnexion. Les mots de passe sont hachés par PBKDF2-HMAC-SHA-256, avec sel et 600 000 itérations. L’admin utilise un cookie `HttpOnly`, `SameSite=Lax` et `Secure` en HTTPS. Les modifications, la connexion et la déconnexion vérifient l’origine et un jeton CSRF.
 
+## Restreindre et journaliser les actions par enregistrement
+
+Pour restreindre les lignes d’un modèle, montez-le avec
+`mount_admin_with_policy` et un `AdminModelPolicy`. La politique renvoie
+des filtres ORM pour chaque action (`view`, `create`, `update`, `delete`) :
+`null` refuse l’action, un tableau vide autorise toutes les lignes si la
+permission de modèle existe. Pour les écritures, utilisez les colonnes du
+modèle lui-même. Une création ou modification doit aussi satisfaire la
+politique après écriture ; sinon, la transaction est annulée. Les politiques
+peuvent s’exécuter sur un thread du pool SQL.
+
+Pour journaliser les mutations réussies du modèle dans la même transaction,
+ajoutez `AdminAudit.migration(n)` à votre historique et activez `audit`
+dans `AdminModelPolicy`. La table `vr_admin_audit` conserve le compte,
+l’action, le modèle, l’identifiant et l’heure UTC, sans les valeurs du
+formulaire. La démo combine ces deux options sur
+`/admin/etiquette-personnelle/`.
+
 ## Exécuter les lectures hors de la boucle serveur
 
 `AdminAuth.with_executor` permet aux listes, aux écritures des formulaires, à la connexion et à la déconnexion de s’exécuter dans des threads de travail avec leur propre connexion SQL. Dans la démo, cela est activé par défaut. Une file pleine renvoie `503` et `Retry-After: 1`. Si un formulaire de modèle est refusé avant exécution, la saisie et les relations sont conservées et le bouton **Réessayer** permet de les resoumettre après ce délai. Consultez [la configuration](/docs/configuration/) pour ajuster les travailleurs et la taille de file.

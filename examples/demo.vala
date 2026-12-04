@@ -10,6 +10,8 @@ private class Counter : Component {
     private int state;
     public override string? wasm_module { owned get { return "/_vr/counter.wasm"; } }
     public override int browser_state { get { return state; } }
+    public override string? save_circuit_state () { return state.to_string (); }
+    public override bool restore_circuit_state (string snapshot) { return int.try_parse (snapshot, out state); }
 
     public override string render () {
         return counter_view ().replace ("{{state}}", state.to_string ());
@@ -120,6 +122,7 @@ private ValaReborn.Application demo (bool development) throws Error {
     app.pwa = !development;
     add_resource (app, "/_vr/counter.wasm", "counter.wasm", "application/wasm");
     add_resource (app, "/_vr/local_list.wasm", "local_list.wasm", "application/wasm");
+    app.add_asset ("/_demo/element.txt", "text/plain; charset=utf-8", new Bytes ("Exemple chargé".data));
     DeclarativeList.register (app);
     if (!development) {
         add_resource (app, "/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json");
@@ -173,6 +176,8 @@ private ValaReborn.Application demo (bool development) throws Error {
         }));
     app.add_page ("/sans-prerendu/", "Sans prérendu — ValaReborn", () =>
         new ValaReborn.Mount (new Counter (), RenderMode.INTERACTIVE_SERVER, false));
+    app.add_resumable_page ("/reprise/", "Compteur avec reprise — ValaReborn", () =>
+        new ValaReborn.Mount (new Counter (), RenderMode.INTERACTIVE_SERVER));
     app.add_page ("/a-propos/", "À propos — ValaReborn", () => new ValaReborn.Mount (
         new Html ("<h1>À propos</h1><p>Cette page est exportable en HTML statique.</p>"
             + "<p><a href=\"/offline/\">Démonstration hors ligne</a></p>")), RenderMode.STATIC, true);
@@ -257,7 +262,8 @@ private void migrate_database (Database database) throws DatabaseError {
             new SchemaOperation.add_nullable_column ("tasks", "notes", SchemaColumnType.TEXT),
             new SchemaOperation.rename_column ("projects", "name", "title"),
             new SchemaOperation.create_index ("projects", "projects_title_idx", { "title" })
-        })
+        }),
+        AdminAudit.migration (8)
     });
 }
 
@@ -283,6 +289,10 @@ private void admin (ValaReborn.Application app) throws Error {
     mount_admin_with_relation (app, "/admin/", database, task_tags, "Étiquettes", auth);
     mount_admin (app, "/admin/projects/", database, projects, auth);
     mount_admin (app, "/admin/tags/", database, tags, auth);
+    mount_admin_with_policy (app, "/admin/etiquette-personnelle/", database, tags, auth,
+        new AdminModelPolicy ((session, action) => {
+            return new Filter[] { new Filter ("name", session.username) };
+        }, true));
     if (Environment.get_variable ("VR_DB_METRICS") == "1") {
         app.add_route ("/_demo/db-metrics", { "GET" }, request => {
             request.respond (200, "text/plain; version=0.0.4; charset=utf-8", executor.format_metrics ());
@@ -375,6 +385,8 @@ public int main (string[] args) {
             || redis_port < 1 || redis_port > 65535)
             throw new IOError.INVALID_ARGUMENT ("VR_REDIS_PORT invalide");
         var redis = redis_host == null || redis_host == "" ? null : new RedisClient (redis_host, (uint16) redis_port);
+        if (redis != null && !development)
+            app.enable_circuit_recovery (redis, "valareborn-demo-v1");
         app.add_channel ("/ws/annonces", new ChannelGroup ("annonces", redis));
         app.listen ((uint) port, !development && Environment.get_variable ("VR_BIND_ALL") == "1",
             development ? null : Environment.get_variable ("VR_ORIGIN"));

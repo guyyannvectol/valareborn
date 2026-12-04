@@ -18,7 +18,8 @@ ESCAPED_TITLE = "Été 東京 🌱 &lt;b&gt;&quot;A+B &amp; C&quot;&lt;/b&gt;"
 
 def demo_forms(client):
     page = client.request(DEMO)
-    assert '<form method="post" action="/demo/formulaire/">' in page and "<script" not in page
+    assert '<form method="post" action="/demo/formulaire/" enctype="multipart/form-data">' in page
+    assert "<script" not in page
 
     page = client.request(DEMO, 422, {"titre": TITLE, "quantite": "2,5", "suivi": "<oui>"})
     assert f'name="titre" value="{ESCAPED_TITLE}"' in page
@@ -52,8 +53,25 @@ def demo_forms(client):
 
     for body in (b"titre=a&%74itre=b", b"x=1&x=2", b"titre=%GG", b"titre=%FF", b"titre=%00", b"titre=a\0"):
         client.request(DEMO, 400, body)
-    for content_type in ("application/json", "multipart/form-data", "application/x-www-form-urlencoded; charset=latin1"):
-        client.request(DEMO, 415, b"x=1", headers={"Content-Type": content_type})
+    client.request(DEMO, 415, b"x=1", headers={"Content-Type": "application/x-www-form-urlencoded; charset=latin1"})
+    json_headers = {"Content-Type": "application/json"}
+    preview = client.request(DEMO, data=b'{"titre":"JSON","quantite":4,"suivi":false}', headers=json_headers)
+    assert "<dd>JSON</dd>" in preview and "<dd>4</dd>" in preview
+    for body in (b"x=1", b'{"a":1,"a":2}', b'{"a":{}}', b'{"a":"nul\\u0000"}', b'{"a":1} {"b":2}',
+                 b"{'a':1}", b'{/*comment*/"a":1}', b'{"a":01}', b'{"a":1,}'):
+        client.request(DEMO, 400, body, headers=json_headers)
+    multipart = (
+        b'--vr-test\r\nContent-Disposition: form-data; name="titre"\r\n\r\nMultipart\r\n'
+        b'--vr-test\r\nContent-Disposition: form-data; name="quantite"\r\n\r\n2\r\n'
+        b'--vr-test\r\nContent-Disposition: form-data; name="suivi"\r\n\r\n0\r\n'
+        b'--vr-test\r\nContent-Disposition: form-data; name="document"; filename="<test>.bin"\r\n'
+        b'Content-Type: application/octet-stream\r\n\r\n\x00\xff\r\n'
+    )
+    multipart_headers = {"Content-Type": "multipart/form-data; boundary=vr-test"}
+    preview = client.request(DEMO, data=multipart + b'--vr-test--\r\n', headers=multipart_headers)
+    assert "<dd>Multipart</dd>" in preview and "&lt;test&gt;.bin (2 octets)" in preview
+    client.request(DEMO, 400, multipart + multipart + b'--vr-test--\r\n', headers=multipart_headers)
+    client.request(DEMO, 400, b"x=1", headers={"Content-Type": "multipart/form-data"})
     prefix = b"titre=A&quantite=1&suivi=0&extra="
     limit = prefix + b"x" * (65536 - len(prefix))
     assert "<h2>Aperçu</h2>" in client.request(DEMO, data=limit)
@@ -96,6 +114,21 @@ def admin_forms(owner, port, database):
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT title, done, project_id FROM tasks").fetchall() == [(TITLE, 1, None)]
         assert db.execute("SELECT count(*) FROM task_tags").fetchone() == (0,)
+
+    scoped = "/admin/etiquette-personnelle/"
+    assert ids(owner.request(scoped)) == []
+    owner.submit(scoped, "update", 404, id=str(tag), field_name="admin")
+    owner.submit(scoped, "create", 403, field_name="autre")
+    owner.submit(scoped, "create", field_name="admin")
+    personal, = ids(owner.request(scoped))
+    owner.submit(scoped, "update", 403, id=str(personal), field_name="autre")
+    owner.submit(scoped, "update", id=str(personal), field_name="admin")
+    owner.submit(scoped, "delete", id=str(personal))
+    assert ids(owner.request(scoped)) == []
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT actor, model, action, record_id FROM vr_admin_audit ORDER BY id").fetchall() == [
+            ("admin", "tags", action, int(personal)) for action in ("create", "update", "delete")
+        ]
 
 
 def run(binary, env, port):

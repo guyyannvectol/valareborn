@@ -16,7 +16,7 @@ Pour les parcours avancés, récupérez un checkout de [ValaReborn sur GitHub](h
 
 Trois éléments sont à distinguer :
 
-- **Serveur et exporteur :** `valac`, un compilateur C, Meson ≥ 1.2, Ninja, `pkg-config`, GLib/GIO ≥ 2.70, libsoup 3, SQLite, libpq et libcrypto (OpenSSL ≥ 3).
+- **Serveur et exporteur :** `valac`, un compilateur C, Meson ≥ 1.2, Ninja, `pkg-config`, GLib/GIO ≥ 2.70, libsoup 3, SQLite, libpq, libcrypto (OpenSSL ≥ 3) et JSON-GLib ≥ 1.8.
 - **Démo avec WebAssembly :** ajoutez Clang, `wasm-ld` et une libc pour WASI Preview 1. Python 3 sert aux tests et au rechargement de développement.
 - **Outils facultatifs :** l’[éditeur et le serveur de langage](/docs/editeurs/) aident à écrire du Vala. PostgreSQL et Redis ne sont pas nécessaires pour essayer la démo avec SQLite et les groupes WebSocket locaux.
 
@@ -29,7 +29,7 @@ Sur Debian 13, les paquets suivants correspondent à l’environnement de réfé
 ```sh
 sudo apt update
 sudo apt install git build-essential valac meson ninja-build pkg-config python3 \
-  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
+  libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev
 # Pour la démo WebAssembly :
 sudo apt install clang lld wasi-libc
 ```
@@ -96,7 +96,7 @@ Tant que cette connexion reste ouverte, le navigateur du client peut ouvrir `htt
 valac --version
 meson --version
 ninja --version
-pkg-config --modversion gio-2.0 libsoup-3.0 sqlite3 libpq libcrypto
+ pkg-config --modversion gio-2.0 libsoup-3.0 sqlite3 libpq libcrypto json-glib-1.0
 ```
 
 Lancez ces commandes dans le même terminal qui exécutera Meson. Un paquet d’exécution peut être présent sans ses en-têtes ni son fichier `.pc`. Si un paquet est installé dans un préfixe non standard, ajoutez son dossier `lib/pkgconfig` à `PKG_CONFIG_PATH` avant `meson setup`.

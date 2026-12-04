@@ -1,6 +1,6 @@
 ## Le build ne trouve pas un outil ou une bibliothèque
 
-Vérifiez `valac --version`, `meson --version` et `pkg-config --modversion gio-2.0 libsoup-3.0 sqlite3 libpq libcrypto`. Une bibliothèque d’exécution seule ne fournit pas ses en-têtes de développement. Si Clang ne trouve pas les en-têtes WASI ou si le linker ne trouve pas `libc`, vérifiez `wasi-libc` et `wasi_sysroot`. Voir [les dépendances](/docs/installation/).
+Vérifiez `valac --version`, `meson --version` et `pkg-config --modversion gio-2.0 libsoup-3.0 sqlite3 libpq libcrypto json-glib-1.0`. Une bibliothèque d’exécution seule ne fournit pas ses en-têtes de développement. Si Clang ne trouve pas les en-têtes WASI ou si le linker ne trouve pas `libc`, vérifiez `wasi-libc` et `wasi_sysroot`. Voir [les dépendances](/docs/installation/).
 
 ## La page répond mais le bouton ne fonctionne pas
 

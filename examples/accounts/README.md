@@ -23,6 +23,21 @@ le répertoire courant. `PORT` permet de choisir le port ;
 l’exemple. Les codes affichés dans le terminal simulent une boîte de
 réception de développement.
 
+## Remettre les codes par e-mail
+
+Avec un relais local compatible sendmail déjà configuré :
+
+```sh
+VR_ACCOUNTS_SENDMAIL=/usr/sbin/sendmail \
+VR_ACCOUNTS_MAIL_FROM=comptes@example.org \
+build-comptes/valareborn-accounts
+```
+
+Le relais reçoit le message sur son entrée standard. Avec ces deux variables,
+la démo n’affiche plus les codes dans le terminal. `PublicAccountMailer`
+fournit les méthodes asynchrones `send_verification` et `send_reset` ; le
+succès indique que le relais a accepté le message.
+
 ## Intégrer les comptes dans une application
 
 - Ajoutez `PublicAccountStore.migration(n)` à votre historique de migrations
@@ -45,9 +60,8 @@ réception de développement.
   code vaut 30 minutes. `reset_password` le consomme en une fois et invalide
   toutes les sessions de ce compte. Lors d’un renvoi, un nouveau code remplace
   l’ancien, avec un délai de 60 secondes entre deux émissions.
-- L’application choisit comment remettre les codes. Remplacez la sortie
-  terminal de l’exemple par une remise privée à l’adresse concernée, par
-  exemple via votre fournisseur d’e-mail. Pour une demande de
+- L’application choisit comment remettre les codes : relais local comme
+  dans l’exemple, ou un fournisseur d’e-mail de son choix. Pour une demande de
   réinitialisation, affichez le même message que l’adresse soit connue ou
   inconnue. La limitation de débit des routes relève de l’application ou
   du proxy.

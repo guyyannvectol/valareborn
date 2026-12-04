@@ -50,7 +50,7 @@ build de cette page n’utilise aucun outil WebAssembly.
 
 ## Sous-ensemble de compilation automatique
 
-- Sans `@state`, le chemin du compteur accepte plusieurs champs `int`,
+- Sans `@state`, le chemin du compteur accepte plusieurs champs `int` ou `bool`,
   des interpolations `{{ champ.to_string () }}` et des clics sans donnée.
   Avec plusieurs champs, renommer ou réordonner les déclarations rend
   l’ancien état incompatible avec le nouveau module.
@@ -88,6 +88,28 @@ build de cette page n’utilise aucun outil WebAssembly.
   La démo applique des limites plus strictes.
 
 [list-source]: https://github.com/guyyannvectol/valareborn/blob/main/examples/declarative_list.vr
+
+## Lire du texte HTTP depuis un composant
+
+Avec `@state`, un bouton peut transmettre la réponse d’une requête HTTP
+à son gestionnaire Vala, par exemple :
+
+```html
+<button type="button" @onclick="add_item" data-vr-fetch="/exemple.txt">
+    Importer un exemple
+</button>
+```
+
+Le navigateur effectue un `GET` sur un chemin de la même origine, sans
+suivre de redirection. Une réponse `text/plain` UTF‑8 réussie, de 4 096 octets
+au plus, est transmise comme argument `string` dans le mode serveur,
+WebAssembly ou Auto. Le gestionnaire applique ses propres règles sur ce
+texte, comme pour une saisie. En cas d’échec il n’est pas appelé et le bouton
+porte `data-vr-fetch-state="error"`. Le moteur annule la lecture après cinq
+secondes ou lorsque la page est démontée.
+
+Ce pont n’ajoute pas d’imports au module WebAssembly. Le code Vala conserve
+le même contrat sur les deux hôtes.
 
 ## Rechargement en développement
 
