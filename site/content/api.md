@@ -33,6 +33,7 @@ Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/do
 | --- | --- |
 | `Database` | `Database.sqlite(path)`, `Database.postgres(connection_string)`, `query(sql, values = {}) → GenericArray<Row>`, `migrate(changes)`. |
 | `Migration` | `Migration(version, sqlite, postgres = null)` ; `version` et tableaux SQL `sqlite`, `postgres`. |
+| `SchemaOperation` | `create_table`, `create_many_to_many_table`, `add_nullable_*`, `add_required_*`, `rename_column`, `create_index`, `create_unique_index`, `drop_index`, `drop_column`, `drop_table`. |
 | `Model` | `Model(table, label, TextField[] fields)` ou `Model.with_fields(table, label, Field[] fields)` ; `label`, `create_table(version)`, `get_fields()`, `get_columns()`. |
 | `Model` (CRUD) | `list(db, limit = 100, offset = 0, filters = {})`, `list_where(db, filters = {}, limit = 100, offset = 0)`, `insert(db, values) → int64`, `update(db, id, values) → bool`, `remove(db, id) → bool`. |
 | `Model` (relations) | `list_related(db, projection = {}, limit = 100, offset = 0, filters = {}, order_by = "id", descending = true)`, `list_related_where(db, projection = {}, limit = 100, offset = 0, filters = {}, order_by = "id", descending = true)`, `list_with_memberships_where(db, memberships, …) → GenericArray<Row>`. |

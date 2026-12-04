@@ -7,15 +7,27 @@ int main (string[] args) {
             new TextField ("title", "Titre"),
             new ForeignKey ("project_id", "Projet", projects)
         });
-        var tasks = new Model.with_fields ("tasks", "Tâches", {
+        Field[] task_fields = {
             new TextField ("title", "Titre"),
             new ForeignKey ("project_id", "Projet", projects),
             new TextField ("status", "Statut", 20)
-        });
+        };
+        #if !CANDIDATE
+            task_fields += new TextField.optional ("legacy_note", "Note héritée", 20);
+        #endif
+        var tasks = new Model.with_fields ("tasks", "Tâches", task_fields);
         tasks.add_index ("tasks_title_idx", { "title" });
         tasks.add_unique_index ("tasks_project_title_unique", { "project_id", "title" });
+        #if !CANDIDATE
+            tasks.add_index ("tasks_legacy_note_idx", { "legacy_note" });
+            var archive_model = new Model ("legacy_archive", "Archive", { new TextField ("name", "Nom", 80) });
+        #endif
         if (args[1] == "snapshot") {
-            print ("%s", ModelSnapshot.capture ({ projects, tasks }));
+            #if CANDIDATE
+                print ("%s", ModelSnapshot.capture ({ projects, tasks }));
+            #else
+                print ("%s", ModelSnapshot.capture ({ projects, archive_model, tasks }));
+            #endif
             return 0;
         }
 
@@ -29,43 +41,65 @@ int main (string[] args) {
             new Migration.schema (4, {
                 new SchemaOperation.create_unique_index ("tasks", "tasks_project_title_unique",
                     { "project_id", "title" })
+            }),
+            new Migration.schema (5, {
+                new SchemaOperation.add_nullable_text_column ("tasks", "legacy_note", 20),
+                new SchemaOperation.create_index ("tasks", "tasks_legacy_note_idx", { "legacy_note" }),
+                new SchemaOperation.create_table ("legacy_archive", { new SchemaColumn.text ("name", 80) })
             }) };
         if (args[1] == "seed") {
             db.migrate (history);
             string project = projects.insert (db, { "Refonte" }).to_string ();
-            tasks.insert (db, { "Maquette", project, "Relue" });
-            tasks.insert (db, { "Prototype", project, "À relire" });
+            db.query ("INSERT INTO tasks (title, project_id, status) VALUES ('Maquette', $1, 'Relue')", { project });
+            db.query ("INSERT INTO tasks (title, project_id, status) VALUES ('Prototype', $1, 'À relire')",
+                { project });
+            db.query ("UPDATE tasks SET legacy_note = 'Note A' WHERE id = 1");
+            db.query ("INSERT INTO legacy_archive (name) VALUES ('Ancien')");
             return 0;
         }
         if (args[1] == "before-upgrade") {
-            var existing = db.query ("SELECT title, status FROM tasks ORDER BY id");
+            var existing = db.query ("SELECT title, status, legacy_note FROM tasks ORDER BY id");
             assert (existing.length == 2 && existing[0].get (0) == "Maquette" && existing[0].get (1) == "Relue"
-                && existing[1].get (0) == "Prototype" && existing[1].get (1) == "À relire");
-            assert (db.query ("SELECT version FROM vr_migrations").length == 4);
+                && existing[0].get (2) == "Note A" && existing[1].get (0) == "Prototype"
+                && existing[1].get (1) == "À relire" && existing[1].get (2) == null);
+            var archive = db.query ("SELECT name FROM legacy_archive");
+            assert (archive.length == 1 && archive[0].get (0) == "Ancien");
+            assert (db.query ("SELECT version FROM vr_migrations").length == 5);
             return 0;
         }
+        #if REVIEWED
+            history += migration_6 ();
+        #endif
         if (args[1] == "migrate") {
             db.migrate (history);
             return 0;
         }
-        if (args[1] == "verify") {
-            var existing = db.query ("SELECT t.title, t.status, p.name FROM tasks t"
-                + " JOIN projects p ON t.project_id = p.id ORDER BY t.id");
-            assert (existing.length == 2 && existing[0].get (0) == "Maquette" && existing[0].get (1) == "Relue"
-                && existing[1].get (0) == "Prototype" && existing[1].get (1) == "À relire");
-            assert (existing[0].get (2) == "Refonte" && existing[1].get (2) == "Refonte");
-            var applied = db.query ("SELECT version FROM vr_migrations ORDER BY version");
-            assert (applied.length == 4 && applied[3].get_integer (0) == 4);
-            try {
-                db.query ("INSERT INTO tasks (title, project_id) VALUES ('Maquette', 1)");
-                assert_not_reached ();
-            } catch (DatabaseError.CONSTRAINT expected) {}
-            #if CANDIDATE
+        #if REVIEWED
+            if (args[1] == "verify") {
+                var existing = db.query ("SELECT t.title, t.status, p.name FROM tasks t"
+                    + " JOIN projects p ON t.project_id = p.id ORDER BY t.id");
+                assert (existing.length == 2 && existing[0].get (0) == "Maquette" && existing[0].get (1) == "Relue"
+                    && existing[1].get (0) == "Prototype" && existing[1].get (1) == "À relire");
+                assert (existing[0].get (2) == "Refonte" && existing[1].get (2) == "Refonte");
+                try {
+                    db.query ("SELECT legacy_note FROM tasks");
+                    assert_not_reached ();
+                } catch (DatabaseError.QUERY expected) {}
+                try {
+                    db.query ("SELECT name FROM legacy_archive");
+                    assert_not_reached ();
+                } catch (DatabaseError.QUERY expected) {}
+                var applied = db.query ("SELECT version FROM vr_migrations ORDER BY version");
+                assert (applied.length == 6 && applied[5].get_integer (0) == 6);
+                try {
+                    db.query ("INSERT INTO tasks (title, project_id) VALUES ('Maquette', 1)");
+                    assert_not_reached ();
+                } catch (DatabaseError.CONSTRAINT expected) {}
                 var filtered = tasks.list_where (db, { new Filter.like ("title", "M%") });
                 assert (filtered.length == 1 && filtered[0].get (1) == "Maquette");
-            #endif
-            return 0;
-        }
+                return 0;
+            }
+        #endif
     } catch (Error error) {
         stderr.printf ("%s\n", error.message);
     }

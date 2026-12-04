@@ -745,7 +745,9 @@ de l’administration à ce préfixe : c’est la destination après connexion.
 
 Pour ajouter des colonnes entières nullables à des tables existantes,
 `ModelSnapshot.capture` et `valareborn makemigrations` permettent de préparer
-une proposition sans connexion à une base. Le
+une proposition sans connexion à une base. Une suppression doit être déclarée
+avec `--drop-index`, `--drop-column` ou `--drop-table` ; sans option, la
+commande refuse de retirer une colonne, un index ou une table. Le
 [guide des données](site/content/donnees.md#proposer-une-migration-à-partir-des-modèles)
 montre comment versionner l’instantané, relire la proposition et appliquer
 explicitement la migration avec `Database.migrate`.
@@ -1043,8 +1045,9 @@ Le moteur serveur garde les circuits en mémoire ; Redis diffuse les messages
 des groupes, pas l’état de rendu des circuits. Sur SQLite et PostgreSQL,
 `Model.list_related` permet de suivre plusieurs clés étrangères,
 `ManyToMany` gère les relations plusieurs-à-plusieurs et `Filter` combine
-égalités, comparaisons et motifs par `AND`. Les évolutions de
-schéma avancées passent par SQL.
+égalités, comparaisons et motifs par `AND`. Les créations et suppressions
+courantes sont déclaratives ; les changements de type, de nullabilité ou de
+contrainte passent par SQL.
 Les accès SQL et la vérification des mots de passe sont synchrones ; utilisez
 `Application.run_database` pour exécuter un travail de base de données hors
 de la boucle serveur.

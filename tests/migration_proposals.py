@@ -253,10 +253,10 @@ def check_table_proposals(work, propose, snapshot, previous, indexed):
          ("dépendance cyclique", "artifacts", "releases")),
         (contents + b"column\tother\tparent_id\tforeign_key\tnullable\tother\n",
          ("dépendance cyclique", "other")),
-        (contents.replace(b"\ttags", b"\tlabels"), ("tables supprimées ou renommées", "tags")),
+        (contents.replace(b"\ttags", b"\tlabels"), ("table supprimée", "tags")),
         (contents.replace(b"relation\ttask_tags\t", b"relation\ttask_labels\t"),
-         ("relations modifiées", "task_tags")),
-        (contents.replace(b"relation\ttask_tags\ttasks\ttags\n", b""), ("relations modifiées", "task_tags")),
+         ("relation supprimée", "task_tags")),
+        (contents.replace(b"relation\ttask_tags\ttasks\ttags\n", b""), ("relation supprimée", "task_tags")),
         (contents + b"relation\tartifact_tags\tartifacts\tmissing\n", ("relation incohérente", "artifact_tags")),
         (contents + b"index\ttasks\ttask_artifacts_target_idx\tid\n",
          ("nom d’index de liaison déjà utilisé", "task_artifacts_target_idx")),
@@ -439,6 +439,169 @@ def check_unique_indexes(work, cli, fixture):
     return output
 
 
+def check_drop_operations(work, cli):
+    indexed = work / "drop-indexed.snapshot"
+    indexed.write_bytes(BASELINE_V070.replace(b"snapshot\t1\n", b"snapshot\t2\n") + (
+        b"index\ttasks\ttasks_notes_idx\tnotes\tproject_id\n"
+        b"index\ttasks\ttasks_title_idx\ttitle\n"
+    ))
+    previous = indexed.read_bytes()
+    without_notes = work / "drop-notes.snapshot"
+    without_notes.write_bytes(previous
+                              .replace(b"column\ttasks\tnotes\ttext\tnullable\t4\n", b"")
+                              .replace(b"index\ttasks\ttasks_notes_idx\tnotes\tproject_id\n", b""))
+    without_title_index = work / "drop-title-index.snapshot"
+    without_title_index.write_bytes(previous.replace(b"index\ttasks\ttasks_title_idx\ttitle\n", b""))
+    without_tags = work / "drop-tags.snapshot"
+    without_tags.write_bytes(previous
+                             .replace(b"table\ttags\n", b"")
+                             .replace(b"column\ttags\tname\ttext\trequired\t200\n", b"")
+                             .replace(b"relation\ttask_tags\ttasks\ttags\n", b""))
+    without_relation = work / "drop-relation.snapshot"
+    without_relation.write_bytes(previous.replace(b"relation\ttask_tags\ttasks\ttags\n", b""))
+    without_estimate = work / "drop-estimate.snapshot"
+    without_estimate.write_bytes(previous.replace(b"column\ttasks\testimate\tinteger\tnullable\n", b""))
+    without_tasks = work / "drop-tasks.snapshot"
+    without_tasks.write_bytes(previous
+                              .replace(b"table\ttasks\n", b"")
+                              .replace(b"column\ttasks\tproject_id\tforeign_key\trequired\tprojects\n", b"")
+                              .replace(b"column\ttasks\ttitle\ttext\trequired\t200\n", b"")
+                              .replace(b"column\ttasks\testimate\tinteger\tnullable\n", b"")
+                              .replace(b"column\ttasks\tnotes\ttext\tnullable\t4\n", b"")
+                              .replace(b"relation\ttask_tags\ttasks\ttags\n", b"")
+                              .replace(b"index\ttasks\ttasks_notes_idx\tnotes\tproject_id\n", b"")
+                              .replace(b"index\ttasks\ttasks_title_idx\ttitle\n", b""))
+
+    def propose(current, output_name, *options, check=False):
+        output = work / output_name
+        if output.exists():
+            output.unlink()
+        if check:
+            command = [*cli, "makemigrations", indexed, current, "--check", *options]
+        else:
+            command = [*cli, "makemigrations", indexed, current, "--version", "9",
+                       "--output", output, *options]
+        return subprocess.run(command, cwd=work, capture_output=True, text=True), output
+
+    result, output = propose(without_notes, "drop-notes.vala")
+    assert result.returncode != 0 and "colonne supprimée : tasks.notes" in result.stderr
+    assert not output.exists(), result
+    result, output = propose(without_notes, "drop-notes.vala", "--drop-column", "tasks.notes")
+    assert result.returncode != 0 and "utilisez --drop-index" in result.stderr and not output.exists(), result
+    result, output = propose(without_notes, "drop-notes.vala", "--drop-index", "tasks_notes_idx",
+                             "--drop-column", "tasks.notes")
+    assert result.returncode == 0, result
+    source = output.read_text(encoding="utf-8")
+    assert source.count("new SchemaOperation.") == 2
+    assert source.index('drop_index ("tasks_notes_idx")') < source.index('drop_column ("tasks", "notes")')
+    result, output = propose(without_notes, "drop-notes.vala", "--drop-index", "tasks_notes_idx",
+                             "--drop-column", "tasks.notes", check=True)
+    assert result.returncode == 1 and "une migration est nécessaire" in result.stderr and not output.exists(), result
+
+    result, output = propose(without_title_index, "drop-title-index.vala")
+    assert result.returncode != 0 and "index supprimé ou renommé : tasks_title_idx" in result.stderr, result
+    result, output = propose(without_title_index, "drop-title-index.vala", "--drop-index", "tasks_title_idx")
+    assert result.returncode == 0, result
+    source = output.read_text(encoding="utf-8")
+    assert source.count("new SchemaOperation.") == 1
+    assert 'drop_index ("tasks_title_idx")' in source
+
+    result, output = propose(without_estimate, "drop-estimate.vala")
+    assert result.returncode != 0 and "colonne supprimée : tasks.estimate" in result.stderr, result
+    result, output = propose(without_estimate, "drop-estimate.vala", "--drop-column", "tasks.estimate")
+    assert result.returncode == 0, result
+    source = output.read_text(encoding="utf-8")
+    assert source.count("new SchemaOperation.") == 1
+    assert 'drop_column ("tasks", "estimate")' in source
+
+    result, output = propose(without_tags, "drop-tags.vala")
+    assert result.returncode != 0 and "table supprimée : tags" in result.stderr, result
+    result, output = propose(without_tags, "drop-tags.vala", "--drop-table", "tags")
+    assert result.returncode != 0 and "relation supprimée : task_tags" in result.stderr, result
+    result, output = propose(without_tags, "drop-tags.vala", "--drop-table", "tags",
+                             "--drop-table", "task_tags")
+    assert result.returncode == 0, result
+    source = output.read_text(encoding="utf-8")
+    assert source.count("new SchemaOperation.") == 2
+    assert source.index('drop_table ("task_tags")') < source.index('drop_table ("tags")')
+
+    result, output = propose(without_relation, "drop-relation.vala")
+    assert result.returncode != 0 and "relation supprimée : task_tags" in result.stderr, result
+    result, output = propose(without_relation, "drop-relation.vala", "--drop-table", "task_tags")
+    assert result.returncode == 0, result
+    source = output.read_text(encoding="utf-8")
+    assert source.count("new SchemaOperation.") == 1 and 'drop_table ("task_tags")' in source
+
+    result, output = propose(without_tasks, "drop-tasks.vala", "--drop-table", "tasks")
+    assert result.returncode != 0 and "relation supprimée : task_tags" in result.stderr, result
+    result, output = propose(without_tasks, "drop-tasks.vala", "--drop-table", "tasks",
+                             "--drop-table", "task_tags")
+    assert result.returncode == 0, result
+    source = output.read_text(encoding="utf-8")
+    assert "drop_index" not in source
+    assert source.count("new SchemaOperation.") == 2
+    assert source.index('drop_table ("task_tags")') < source.index('drop_table ("tasks")')
+
+    self_reference = work / "drop-self.snapshot"
+    self_reference.write_bytes(BASELINE_V060
+                               + b"table\tcategories\n"
+                               + b"column\tcategories\tname\ttext\trequired\t200\n"
+                               + b"column\tcategories\tparent_id\tforeign_key\tnullable\tcategories\n")
+    without_self = work / "drop-self-current.snapshot"
+    without_self.write_bytes(BASELINE_V060)
+    self_output = work / "drop-self.vala"
+    result = subprocess.run([*cli, "makemigrations", self_reference, without_self,
+                             "--drop-table", "categories", "--version", "9",
+                             "--output", self_output], cwd=work, capture_output=True, text=True)
+    assert result.returncode == 0, result
+    self_source = self_output.read_text(encoding="utf-8")
+    assert self_source.count("new SchemaOperation.") == 1 and 'drop_table ("categories")' in self_source
+
+    mixed = work / "drop-mixed.snapshot"
+    mixed.write_bytes(without_tags.read_bytes()
+                      .replace(b"column\ttasks\testimate\tinteger\tnullable\n", b""))
+    result, output = propose(mixed, "drop-mixed.vala", "--drop-table", "tags",
+                             "--drop-table", "task_tags", "--drop-column", "tasks.estimate")
+    assert result.returncode == 0, result
+    source = output.read_text(encoding="utf-8")
+    assert source.index('drop_column ("tasks", "estimate")') < source.index('drop_table ("task_tags")')
+
+    for options, message in (
+        (("--drop-table", "tags"), "table encore présente : tags"),
+        (("--drop-table", "missing"), "table à supprimer inconnue : missing"),
+        (("--drop-column", "tasks.title"), "colonne encore présente : tasks.title"),
+        (("--drop-column", "missing.title"), "colonne à supprimer inconnue : missing.title"),
+        (("--drop-index", "missing"), "index à supprimer inconnu : missing"),
+        (("--drop-index", "tasks_title_idx"), "index encore présent : tasks_title_idx"),
+        (("--drop-table", "tags", "--drop-table", "tags"), "suppression de table déclarée en double"),
+        (("--drop-column", "tasks.estimate", "--drop-column", "tasks.estimate"),
+         "suppression de colonne déclarée en double"),
+        (("--drop-index", "tasks_title_idx", "--drop-index", "tasks_title_idx"),
+         "suppression d’index déclarée en double"),
+    ):
+        result, output = propose(without_estimate if "estimate" in message else indexed, "drop-invalid.vala", *options)
+        assert result.returncode != 0 and message in result.stderr and not output.exists(), (options, result)
+    result, output = propose(without_tags, "drop-invalid.vala", "--drop-table", "tags",
+                             "--drop-table", "task_tags", "--drop-column", "tags.name")
+    assert result.returncode != 0 and "déjà supprimée" in result.stderr and not output.exists(), result
+
+    for options, message in (
+        (("--drop-column", "tasks.id"), "suppression attendue"),
+        (("--drop-column", "tasks"), "suppression attendue"),
+        (("--drop-table", "bad-name"), "nom de table à supprimer invalide"),
+    ):
+        result, output = propose(indexed, "drop-invalid.vala", *options)
+        assert result.returncode == 2 and message in result.stderr and not output.exists(), (options, result)
+
+    renamed = work / "drop-renamed.snapshot"
+    renamed.write_bytes(previous.replace(b"column\ttasks\testimate\tinteger\tnullable\n",
+                                         b"column\ttasks\tduration\tinteger\tnullable\n"))
+    result, output = propose(renamed, "drop-rename-conflict.vala", "--rename-column", "tasks.estimate:duration",
+                             "--drop-column", "tasks.estimate")
+    assert result.returncode != 0 and "colonne renommée : tasks.estimate" in result.stderr, result
+    assert not output.exists()
+
+
 def main(compiler, cli, fixture):
     with tempfile.TemporaryDirectory(prefix="valareborn-proposals-") as directory:
         work = Path(directory)
@@ -452,6 +615,7 @@ def main(compiler, cli, fixture):
             migration, rename = check_proposals(work, cli, snapshot_fixture)
             required = check_required_columns(work, cli)
             unique = check_unique_indexes(work, cli, snapshot_fixture)
+            check_drop_operations(work, cli)
             upgraded_fixture = work / "upgraded-fixture"
             build_fixture(compiler, fixture, upgraded_fixture, "-D", "GENERATED", migration, rename, required, unique)
             subprocess.run([snapshot_fixture, "seed", schema], cwd=work, check=True)

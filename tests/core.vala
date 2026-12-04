@@ -548,6 +548,95 @@ private void check_schema_migrations (Database db, bool postgres, bool upgrade) 
     }
 }
 
+private void check_schema_drops (Database db, bool postgres) throws DatabaseError {
+    var projects = new Model ("drop_projects", "Projets", { new TextField ("name", "Nom") });
+    var tasks = new Model.with_fields ("drop_tasks", "Tâches", {
+        new TextField ("title", "Titre"),
+        new ForeignKey ("project_id", "Projet", projects)
+    });
+    var tags = new Model ("drop_tags", "Étiquettes", { new TextField ("name", "Nom") });
+    var links = new ManyToMany ("drop_task_tags", tasks, tags);
+    Migration[] history = {
+        projects.create_table (1),
+        tasks.create_table (2),
+        tags.create_table (3),
+        links.create_table (4),
+        new Migration.schema (5, {
+            new SchemaOperation.create_index ("drop_tasks", "drop_tasks_title_idx", { "title" })
+        })
+    };
+    db.migrate (history);
+    int64 project = projects.insert (db, { "Refonte" });
+    int64 task = tasks.insert (db, { "Maquette", project.to_string () });
+    int64 tag = tags.insert (db, { "Urgent" });
+    links.add (db, task, tag);
+
+    history += new Migration.schema (6, {
+        new SchemaOperation.drop_index ("drop_tasks_title_idx"),
+        new SchemaOperation.drop_column ("drop_tasks", "title"),
+        new SchemaOperation.drop_table ("drop_task_tags"),
+        new SchemaOperation.drop_table ("drop_tags")
+    });
+    db.migrate (history);
+    db.migrate (history);
+    try {
+        db.query ("SELECT title FROM drop_tasks");
+        Test.fail ();
+    } catch (DatabaseError.QUERY expected) {
+    }
+    foreach (string table in new string[] { "drop_task_tags", "drop_tags" }) {
+        try {
+            db.query ("SELECT id FROM " + table);
+            Test.fail ();
+        } catch (DatabaseError.QUERY expected) {
+        }
+    }
+    var remaining = db.query ("SELECT id, project_id FROM drop_tasks");
+    assert (remaining.length == 1 && remaining[0].get_integer (0) == task
+        && remaining[0].get_integer (1) == project);
+    assert (db.query ("SELECT id FROM drop_projects").length == 1 && project > 0 && tag > 0);
+    var versions = db.query ("SELECT version FROM vr_migrations ORDER BY version");
+    assert (versions.length == 6 && versions[5].get_integer (0) == 6);
+
+    history += new Migration.schema (7, {
+        new SchemaOperation.drop_table ("drop_tasks"),
+        new SchemaOperation.drop_table ("drop_projects")
+    });
+    db.migrate (history);
+    foreach (string table in new string[] { "drop_tasks", "drop_projects" }) {
+        try {
+            db.query ("SELECT id FROM " + table);
+            Test.fail ();
+        } catch (DatabaseError.QUERY expected) {
+        }
+    }
+
+    try {
+        new SchemaOperation.drop_column ("drop_projects", "id");
+        Test.fail ();
+    } catch (DatabaseError.MIGRATION expected) {
+    }
+    try {
+        new SchemaOperation.drop_table ("vr_migrations");
+        Test.fail ();
+    } catch (DatabaseError.MIGRATION expected) {
+    }
+    try {
+        new SchemaOperation.drop_index ("vr_migrations");
+        Test.fail ();
+    } catch (DatabaseError.MIGRATION expected) {
+    }
+    try {
+        new SchemaOperation.drop_column ("Bad;", "name");
+        Test.fail ();
+    } catch (DatabaseError.MIGRATION expected) {
+    }
+}
+
+private void schema_drops () {
+    check_database_in_isolation ((db, postgres) => check_schema_drops (db, postgres));
+}
+
 private delegate void DatabaseCheck (Database db, bool postgres) throws DatabaseError;
 
 private void check_database_in_isolation (DatabaseCheck check) {
@@ -910,6 +999,7 @@ public int main (string[] args) {
     Test.add_func ("/database/schema-migrations/fresh", () => schema_migrations (false));
     Test.add_func ("/database/schema-migrations/upgrade", () => schema_migrations (true));
     Test.add_func ("/database/schema-migrations/identifiers", schema_migration_identifiers);
+    Test.add_func ("/database/schema-drops", schema_drops);
     Test.add_func ("/database/worker-pool", database_pool);
     Test.add_func ("/redis/cache-round-trip", redis_cache);
     return Test.run ();

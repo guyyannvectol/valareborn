@@ -6,7 +6,7 @@ validation complète et revue de la proposition.
 
 ## État actuel
 
-- Dernière version publiée : **0.10.0** (4 décembre 2026).
+- Dernière version publiée : **0.11.0** (4 décembre 2026).
 - Socle disponible : rendu statique, serveur interactif, WebAssembly et Auto ;
   pages `.vr`, routage HTTP, formulaires serveur, export statique et PWA.
 - Données : SQLite et PostgreSQL, CRUD, clés étrangères, relations imbriquées,
@@ -54,7 +54,7 @@ validation complète et revue de la proposition.
 - Documenter les limites : combinaison par `AND`, pas de `OR`, d’agrégation
   ni de sous-requête dans l’API.
 
-### 0.12.0 — Migrations destructives explicites
+### 0.12.0 — Migrations destructives explicites (implémenté en 0.12.0)
 
 - Ajouter `SchemaOperation.drop_column`, `drop_table` et `drop_index`.
 - Étendre `makemigrations` avec des options explicites
