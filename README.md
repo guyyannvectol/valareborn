@@ -941,7 +941,7 @@ les appeler sur une connexion sans transaction en cours.
 
 Les résultats de `list_batch` sont triés par identifiant source puis cible ; un
 lot de 1 à 1 000 sources utilise une seule requête. `list_with_memberships`
-combine les appartenances par `AND` avec les filtres d’égalité, sans multiplier
+combine les appartenances par `AND` avec les filtres, sans multiplier
 les lignes de la source. L’ordre et la pagination sont ceux de `list_related`
 (ordre stable à données constantes). Les collections ne sont pas projetables
 ni utilisables comme clés de tri ; la table de liaison ne porte pas de champs

@@ -16,7 +16,7 @@ Pour une application avec des données, continuer avec [les modèles SQL et les 
 
 - **Vues :** HTML renvoyé par les composants, prérendu, navigation assistée et export. Les composants sont assemblés en Vala.
 - **Interactivité :** circuits serveur en mémoire, ou modules WebAssembly compilés pour une interface d’exécution dédiée. Les objets GObject du serveur ne sont pas compilés automatiquement vers le navigateur.
-- **Données :** CRUD, filtres d’égalité, clés étrangères directes, relations plusieurs-à-plusieurs et migrations sur SQLite ou PostgreSQL.
+- **Données :** CRUD, filtres d’égalité, de comparaison et de motif, clés étrangères directes, relations plusieurs-à-plusieurs et migrations sur SQLite ou PostgreSQL.
 - **Administration :** formulaires générés, comptes, permissions par modèle et sessions. Un exécuteur peut déplacer les lectures et la vérification des mots de passe sur des threads de travail.
 - **Temps réel :** groupes WebSocket locaux ou reliés par Redis Pub/Sub. Redis ne partage pas les circuits de rendu entre les processus.
 
