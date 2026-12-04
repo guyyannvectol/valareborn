@@ -67,6 +67,12 @@ Si vous n’avez pas de paquet local, consultez
 [les instructions pour le construire](#construire-le-paquet-debian)
 et [les parcours depuis les sources](#installer-depuis-larchive-source).
 
+## Exemple : comptes utilisateurs
+
+L’[application de référence](examples/accounts/README.md) montre comment
+utiliser les comptes publics dans cette révision : inscription, connexion,
+vérification d’adresse, page privée et réinitialisation du mot de passe.
+
 ## Construire le paquet Debian
 
 Depuis un checkout de cette révision sur Debian 13 :

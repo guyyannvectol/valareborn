@@ -1,16 +1,17 @@
 # Feuille de route ValaReborn
 
-Cette feuille de route décrit les prochaines étapes après la version 0.10.0.
+Cette feuille de route décrit les prochaines étapes de ValaReborn.
 Les numéros de version sont indicatifs : une version n’est publiée qu’après
 validation complète et revue de la proposition.
 
 ## État actuel
 
-- Dernière version publiée : **0.11.0** (4 décembre 2026).
+- Dernière version publiée : **0.12.0** (4 décembre 2026).
 - Socle disponible : rendu statique, serveur interactif, WebAssembly et Auto ;
   pages `.vr`, routage HTTP, formulaires serveur, export statique et PWA.
 - Données : SQLite et PostgreSQL, CRUD, clés étrangères, relations imbriquées,
-  many-to-many, filtres d’égalité et migrations versionnées.
+  many-to-many, filtres combinés par `AND` et migrations versionnées,
+  dont les suppressions explicites de tables, colonnes et index.
 - Administration : comptes, sessions, permissions par modèle, CSRF et travail
   SQL hors de la boucle serveur.
 - Temps réel : Channels, Redis Pub/Sub, cache Redis et routage multi-instance.
@@ -19,18 +20,16 @@ validation complète et revue de la proposition.
 
 ## Limites connues
 
-- Les migrations destructives ou complexes restent manuelles : suppression de
-  table, de colonne ou d’index, changement de type ou de nullabilité,
-  modification d’une unicité existante et reprise de données.
-- L’ORM ne combine que des égalités. Il n’expose ni comparaisons, ni `LIKE`,
-  ni `IN`, ni `OR`, ni agrégations, ni API transactionnelle de haut niveau.
+- Les changements de type ou de nullabilité, la modification d’une unicité
+  existante et les reprises de données nécessitent des migrations manuelles.
+- L’ORM prend en charge les comparaisons et les motifs `LIKE`, sans `IN`,
+  `OR`, agrégations ni API transactionnelle de haut niveau.
 - Les circuits serveur vivent en mémoire : pas de reprise après déconnexion,
   pas d’état partagé par Redis, et perte de l’état si l’instance tombe.
 - Le sous-ensemble WebAssembly accepte des champs entiers ou une liste
   `VrListItem[]`, avec des limites de taille et sans API GObject, réseau ou DOM.
-- L’authentification concerne l’administration. Il n’y a pas d’inscription
-  publique, de réinitialisation de mot de passe, de vérification e-mail ni de
-  permission par objet.
+- La version publiée ne gère que l’authentification de l’administration.
+  Les comptes publics sont en préparation pour la 0.13.0.
 - Les formulaires acceptent uniquement `application/x-www-form-urlencoded`
   (64 Kio), sans multipart, fichier ni corps JSON.
 - La production s’appuie sur Nginx pour TLS et les limites de débit. Les
@@ -64,12 +63,14 @@ validation complète et revue de la proposition.
   refus de `id` et de `vr_migrations`.
 - Tester SQLite et PostgreSQL sur une base peuplée.
 
-### 0.13.0 — Comptes utilisateurs
+### 0.13.0 — Comptes utilisateurs (en développement)
 
 - Séparer les comptes publics des comptes d’administration.
 - Ajouter inscription, connexion, déconnexion et réinitialisation par jeton.
 - Prévoir la vérification d’adresse et l’envoi d’e-mail comme dépendance
   optionnelle, sans imposer un fournisseur.
+- Le [projet de référence](examples/accounts/README.md) exerce ces parcours
+  avec un affichage local des codes à la place du fournisseur d’e-mail.
 - Étudier les permissions par objet et le journal d’audit de l’admin.
 
 ### 0.14.0 — Circuits serveur distribués

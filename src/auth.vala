@@ -61,9 +61,7 @@ namespace ValaReborn {
                                      throws DatabaseError, AuthError {
             if (!valid_username (username))
                 throw new AuthError.INVALID_VALUE ("Identifiant invalide (1 à 64 caractères ; commencer par une lettre ASCII ou un chiffre, puis utiliser aussi . _ -)");
-            if (password.length > 1024 || !password.validate () || password.char_count () < 12)
-                throw new AuthError.INVALID_VALUE ("Mot de passe UTF-8 : au moins 12 caractères et au plus 1024 octets");
-            var hash = password_hash (password, random_token ());
+            var hash = new_password_hash (password);
             var rows = database.query ("INSERT INTO vr_accounts (username, password_hash, superuser) "
                 + "VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING username",
                 { username, hash, superuser ? "1" : "0" });
@@ -89,19 +87,13 @@ namespace ValaReborn {
             if (password.length > 1024 || !password.validate ())
                 return null;
             // Perform the same password derivation for missing accounts.
-            string stored = HASH_PREFIX + "$" + string.nfill (64, '0') + "$" + string.nfill (44, '0');
-            bool found = false;
+            string? stored = null;
             if (valid_username (username)) {
                 var rows = database.query ("SELECT password_hash FROM vr_accounts WHERE username = $1", { username });
-                if (rows.length != 0) {
+                if (rows.length != 0)
                     stored = rows[0].get (0);
-                    found = true;
-                }
             }
-            string[] parts = stored.split ("$", 3);
-            if (parts.length != 3 || parts[0] != HASH_PREFIX || !valid_token (parts[1]))
-                return null;
-            if (!secure_equal (password_hash (password, parts[1]), stored) || !found)
+            if (!check_password (password, stored))
                 return null;
 
             string token = random_token ();
@@ -139,15 +131,32 @@ namespace ValaReborn {
             return Regex.match_simple ("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\\z", username);
         }
 
-        private static int64 now_seconds () { return get_real_time () / TimeSpan.SECOND; }
-
-        private static string token_hash (string token) {
-            return Checksum.compute_for_string (ChecksumType.SHA256, token);
-        }
     }
 
     private const int PASSWORD_ITERATIONS = 600000;
     private const string HASH_PREFIX = "pbkdf2-sha256:600000";
+
+    internal static int64 now_seconds () { return get_real_time () / TimeSpan.SECOND; }
+
+    internal static string token_hash (string token) {
+        return Checksum.compute_for_string (ChecksumType.SHA256, token);
+    }
+
+    internal static string new_password_hash (string password) throws AuthError {
+        if (password.length > 1024 || !password.validate () || password.char_count () < 12)
+            throw new AuthError.INVALID_VALUE ("Mot de passe UTF-8 : au moins 12 caractères et au plus 1024 octets");
+        return password_hash (password, random_token ());
+    }
+
+    internal static bool check_password (string password, string? stored) throws AuthError {
+        if (password.length > 1024 || !password.validate ())
+            return false;
+        // Derive a password even if the account does not exist.
+        string[] parts = (stored ?? (HASH_PREFIX + "$" + string.nfill (64, '0') + "$")).split ("$", 3);
+        if (parts.length != 3 || parts[0] != HASH_PREFIX || !valid_token (parts[1]))
+            return false;
+        return secure_equal (password_hash (password, parts[1]), stored ?? "");
+    }
 
     private static string password_hash (string password, string salt) throws AuthError {
         var key = new uint8[32];
@@ -172,5 +181,29 @@ namespace ValaReborn {
 
     internal static bool secure_equal (string? left, string right) {
         return left != null && left.length == right.length && OpenSsl.memcmp (left, right, right.length) == 0;
+    }
+
+    internal static string? read_cookie (Soup.ServerMessage message, string name) {
+        var header = message.get_request_headers ().get_list ("Cookie");
+        if (header == null)
+            return null;
+        string? value = null;
+        string prefix = name + "=";
+        foreach (string entry in header.split (";")) {
+            string cookie = entry.strip ();
+            if (cookie.has_prefix (prefix)) {
+                if (value != null)
+                    return null;
+                value = cookie.substring (prefix.length);
+            }
+        }
+        return value;
+    }
+
+    internal static void set_cookie (Application app, Soup.ServerMessage message, string name, string value,
+                                     string path, int max_age) {
+        message.get_response_headers ().append ("Set-Cookie",
+            "%s=%s; Path=%s; Max-Age=%d; HttpOnly; SameSite=Lax%s".printf (
+                name, value, path, max_age, app.uses_https (message) ? "; Secure" : ""));
     }
 }
