@@ -856,7 +856,21 @@ Les valeurs CRUD sont fournies dans l’ordre des champs. Les paramètres utilis
 `null` pour SQL `NULL` et `"0"`/`"1"` pour les booléens sur les deux bases.
 À la lecture, `Row.get_integer()` et `Row.get_boolean()` accèdent aux valeurs
 typées. `EqualFilter` lie les paramètres et combine les filtres par `AND` ;
-une valeur `null` recherche les lignes dont la colonne est `NULL`. Les
+une valeur `null` recherche les lignes dont la colonne est `NULL`. Pour une
+comparaison, un motif ou une différence, utiliser `list_where` avec `Filter` :
+
+```vala
+var matching = tasks.list_where (db, {
+    new Filter.compare ("done", FilterOperator.EQUAL, "0"),
+    new Filter.like ("title", "M%")
+}, 20, 0);
+```
+
+`FilterOperator` fournit `EQUAL`, `NOT_EQUAL`, `LESS`, `LESS_OR_EQUAL`,
+`GREATER`, `GREATER_OR_EQUAL`, `LIKE` et `NOT_LIKE`. `list_related_where`
+accepte les mêmes filtres avec une projection et `list_with_memberships_where`
+les combine aux appartenances. Les filtres restent combinés par `AND` ; pour
+un `OR` ou une agrégation, utiliser `db.query` avec des paramètres liés. Les
 migrations déjà publiées doivent conserver leur SQL, même lorsque les modèles
 évoluent.
 
@@ -1027,8 +1041,9 @@ détaille le test d’affinité, d’Auto, de diffusion Redis et de panne.
 
 Le moteur serveur garde les circuits en mémoire ; Redis diffuse les messages
 des groupes, pas l’état de rendu des circuits. Sur SQLite et PostgreSQL,
-`Model.list_related` permet de suivre plusieurs clés étrangères et
-`ManyToMany` gère les relations plusieurs-à-plusieurs. Les évolutions de
+`Model.list_related` permet de suivre plusieurs clés étrangères,
+`ManyToMany` gère les relations plusieurs-à-plusieurs et `Filter` combine
+égalités, comparaisons et motifs par `AND`. Les évolutions de
 schéma avancées passent par SQL.
 Les accès SQL et la vérification des mots de passe sont synchrones ; utilisez
 `Application.run_database` pour exécuter un travail de base de données hors

@@ -412,6 +412,40 @@ private void database () {
         });
         assert (assigned.length == 1 && assigned[0].get_integer (0) == second);
         assert (assigned[0].get_integer (2) == int64.MAX && assigned[0].get_boolean (3) == true);
+        var greater = items.list_where (db, { new Filter.compare ("priority", FilterOperator.GREATER, "8") });
+        assert (greater.length == 1 && greater[0].get_integer (0) == second);
+        var normalized = items.list_where (db, {
+            new Filter.compare ("priority", FilterOperator.EQUAL, "008")
+        });
+        assert (normalized.length == 1 && normalized[0].get_integer (0) == first);
+        var at_most = items.list_where (db, {
+            new Filter.compare ("priority", FilterOperator.LESS_OR_EQUAL, "8")
+        });
+        assert (at_most.length == 1 && at_most[0].get_integer (0) == first);
+        var not_done = items.list_where (db, { new Filter.compare ("done", FilterOperator.NOT_EQUAL, "1") });
+        assert (not_done.length == 1 && not_done[0].get_integer (0) == first);
+        var linked = items.list_where (db, { new Filter.compare ("record_id", FilterOperator.NOT_EQUAL, null) });
+        assert (linked.length == 1 && linked[0].get_integer (0) == second);
+        var by_title = model.list_where (db, { new Filter.like ("title", "Par%") });
+        assert (by_title.length == 1 && by_title[0].get (1) == "Parent");
+        var nested = items.list_related_where (db, { "record_id.title" }, 10, 0,
+            { new Filter.like ("record_id.title", "Par%") });
+        assert (nested.length == 1 && nested[0].get (4) == "Parent");
+        try {
+            items.list_where (db, { new Filter.compare ("priority", FilterOperator.LESS, null) });
+            Test.fail ();
+        } catch (DatabaseError.INVALID_VALUE expected) {
+        }
+        try {
+            items.list_where (db, { new Filter.like ("priority", "8%") });
+            Test.fail ();
+        } catch (DatabaseError.INVALID_VALUE expected) {
+        }
+        try {
+            items.list_where (db, { new Filter ("missing", "1") });
+            Test.fail ();
+        } catch (DatabaseError.INVALID_VALUE expected) {
+        }
         try {
             items.update (db, second, { "-1", "8", "0" });
             Test.fail ();
@@ -779,6 +813,9 @@ private void many_to_many (Database db, Model items, Migration[] previous, int64
     assert (first_page.length == 1 && first_page[0].get_integer (0) == second);
     assert (next_page.length == 1 && next_page[0].get_integer (0) == first);
     assert (items.list_with_memberships (db, membership, {}, 1, 2).length == 0);
+    var filtered = items.list_with_memberships_where (db, membership, {}, 5, 0,
+        { new Filter.compare ("done", FilterOperator.NOT_EQUAL, "1") });
+    assert (filtered.length == 1 && filtered[0].get_integer (0) == first);
     assert (items.list_with_memberships (db, { new MembershipFilter (relation, red),
                                              new MembershipFilter (relation, blue) }).length == 1);
     assert (items.list_with_memberships (db, {}).length == 5);

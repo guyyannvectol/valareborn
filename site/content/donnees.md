@@ -37,6 +37,38 @@ foreach (var row in rows)
 
 `insert` et `update` reçoivent les valeurs dans l’ordre des champs, sans l’identifiant. Les résultats de `list` commencent par `id` à l’index 0. `Row.get_integer` et `Row.get_boolean` donnent des résultats typés et nullables. `list` combine les `EqualFilter` par `AND` ; un filtre à `null` recherche `IS NULL`. `remove` échoue si une clé étrangère référence la ligne.
 
+### Comparer, rechercher un motif et tester NULL
+
+`EqualFilter` reste le raccourci d’égalité. Pour les autres comparaisons, utilisez
+`Filter` et ses constructeurs nommés avec `list_where`, `list_related_where` ou
+`list_with_memberships_where` :
+
+```vala
+var rows = tasks.list_where (db, {
+    new Filter.compare ("done", FilterOperator.EQUAL, "0"),
+    new Filter.compare ("project_id", FilterOperator.NOT_EQUAL, null),
+    new Filter.like ("title", "M%")
+}, 20, 0);
+```
+
+Les opérateurs disponibles sont `EQUAL`, `NOT_EQUAL`, `LESS`,
+`LESS_OR_EQUAL`, `GREATER`, `GREATER_OR_EQUAL`, `LIKE` et `NOT_LIKE`.
+`new Filter (column, value)` construit un filtre d’égalité, tandis que
+`new Filter.like (column, motif)` et `new Filter.not_like (column, motif)`
+transmettent le motif comme paramètre SQL.
+
+Les valeurs restent validées par le champ : un entier est normalisé, un
+booléen vaut `"0"` ou `"1"` et un identifiant doit être un entier positif.
+`null` n’est accepté qu’avec `EQUAL` ou `NOT_EQUAL`, où il produit `IS NULL`
+ou `IS NOT NULL` ; les autres opérateurs avec `null` lèvent
+`DatabaseError.INVALID_VALUE`. `LIKE` et `NOT_LIKE` ne s’appliquent qu’aux
+champs texte. Comme pour `list_related`, les variantes `_where` acceptent les
+chemins de clés étrangères, par exemple
+`new Filter.like ("project_id.name", "Ref%")`.
+
+Les filtres sont combinés par `AND`. Pour un `OR`, une agrégation ou une
+sous-requête, utilisez `db.query` avec des paramètres liés.
+
 ## Projeter, filtrer et trier des relations
 
 Depuis ValaReborn 0.5.0, `Model.list_related` peut suivre plusieurs clés étrangères déclarées par les modèles. `project_id.name` lit le nom du projet ; `project_id.organization_id.name` passe par le projet pour lire le nom de son organisation. Chaque segment avant le dernier doit être une clé étrangère ; le dernier doit être un champ déclaré ou `id`. Un chemin invalide lève `DatabaseError.INVALID_VALUE` avant l’exécution SQL.
