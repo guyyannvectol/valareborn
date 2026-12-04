@@ -1,0 +1,46 @@
+@component AccountPortal
+
+<h1>Comptes utilisateurs</h1>
+<p role="status">{{ notice }}</p>
+<section>
+    <h2>Inscription</h2>
+    <form method="post" action="/register/">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label>Adresse e-mail <input type="email" name="email" autocomplete="email" required></label>
+        <label>Mot de passe <input type="password" name="password" autocomplete="new-password" minlength="12" required></label>
+        <button>Créer le compte</button>
+    </form>
+</section>
+<section>
+    <h2>Connexion</h2>
+    <form method="post" action="/login/">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label>Adresse e-mail <input type="email" name="email" autocomplete="username" required></label>
+        <label>Mot de passe <input type="password" name="password" autocomplete="current-password" required></label>
+        <button>Se connecter</button>
+    </form>
+</section>
+<section>
+    <h2>Mot de passe oublié</h2>
+    <form method="post" action="/request-reset/">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label>Adresse e-mail <input type="email" name="email" autocomplete="email" required></label>
+        <button>Demander un code</button>
+    </form>
+    <form method="post" action="/reset/">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label>Code reçu <input name="code" maxlength="64" required></label>
+        <label>Nouveau mot de passe <input type="password" name="password" autocomplete="new-password" minlength="12" required></label>
+        <button>Changer le mot de passe</button>
+    </form>
+</section>
+
+@code {
+    private string csrf;
+    private string notice;
+
+    public AccountPortal (string csrf, string notice) {
+        this.csrf = csrf;
+        this.notice = notice;
+    }
+}

@@ -187,10 +187,10 @@ def postgres(directory):
     options = shlex.join(["-k", str(directory), "-c", "listen_addresses="])
     try:
         run(bin_dir / "pg_ctl", "-D", data, "-l", directory / "postgres.log", "-o", options, "-w", "start")
-        for name in ("core", "async_admin", "admin"):
+        databases = ("core", "async_admin", "admin", "public_accounts")
+        for name in databases:
             run(bin_dir / "createdb", "-h", directory, name)
-        yield {name: f"postgresql:///{name}?host={quote(str(directory), safe='')}"
-               for name in ("core", "async_admin", "admin")}
+        yield {name: f"postgresql:///{name}?host={quote(str(directory), safe='')}" for name in databases}
     finally:
         if (data / "postmaster.pid").exists():
             run(bin_dir / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
@@ -431,8 +431,10 @@ def main():
 
         def postgresql_tests():
             with postgres(work / "pg") as dsn:
-                run("meson", "test", "-C", build_dir, "core", "async-admin", "migration-proposals", "--print-errorlogs",
-                    env={**ENV, "VR_TEST_POSTGRES": dsn["core"], "VR_TEST_ASYNC_POSTGRES": dsn["async_admin"]})
+                run("meson", "test", "-C", build_dir, "core", "async-admin", "migration-proposals", "public-accounts",
+                    "--print-errorlogs", env={**ENV, "VR_TEST_POSTGRES": dsn["core"],
+                                             "VR_TEST_ASYNC_POSTGRES": dsn["async_admin"],
+                                             "VR_ACCOUNTS_POSTGRES": dsn["public_accounts"]})
                 if legacy_ok:
                     admin_migration(dsn["admin"])
 

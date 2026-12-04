@@ -637,7 +637,7 @@ private void schema_drops () {
     check_database_in_isolation ((db, postgres) => check_schema_drops (db, postgres));
 }
 
-private delegate void DatabaseCheck (Database db, bool postgres) throws DatabaseError;
+private delegate void DatabaseCheck (Database db, bool postgres) throws Error;
 
 private void check_database_in_isolation (DatabaseCheck check) {
     try {
@@ -960,6 +960,46 @@ private void account_sessions (Database db) throws Error {
     assert (auth.find_session (admin_token) == null);
 }
 
+private void public_account_migration (Database db) throws Error {
+    const string email = "camille@example.test";
+    const string password = "Un été pour Vala !";
+    db.migrate ({ AuthStore.migration (1) });
+    var admin = new AuthStore (db);
+    admin.bootstrap_admin ("camille", password);
+    string? admin_token = admin.sign_in ("camille", password);
+    assert (admin_token != null);
+
+    db.migrate ({ AuthStore.migration (1), PublicAccountStore.migration (2) });
+    var accounts = new PublicAccountStore (db);
+    assert (accounts.register (email, password));
+    string? session = accounts.sign_in (email, password);
+    assert (session != null);
+    assert (admin.find_session (session) == null && accounts.find_session (admin_token) == null);
+    var stored = db.query ("SELECT token_hash FROM vr_public_sessions");
+    assert (stored[0].get (0) == Checksum.compute_for_string (ChecksumType.SHA256, session));
+
+    string? verification = accounts.issue_verification (session);
+    assert (verification != null);
+    stored = db.query ("SELECT verification_hash FROM vr_public_accounts");
+    assert (stored[0].get (0) == Checksum.compute_for_string (ChecksumType.SHA256, verification));
+    db.query ("UPDATE vr_public_accounts SET verification_expires = 0");
+    assert (!accounts.verify_email (session, verification));
+    verification = accounts.issue_verification (session);
+    assert (verification != null && accounts.verify_email (session, verification));
+    assert (!accounts.verify_email (session, verification));
+
+    string? reset = accounts.issue_reset (email);
+    assert (reset != null);
+    stored = db.query ("SELECT reset_hash FROM vr_public_accounts");
+    assert (stored[0].get (0) == Checksum.compute_for_string (ChecksumType.SHA256, reset));
+    db.query ("UPDATE vr_public_accounts SET reset_expires = 0");
+    assert (!accounts.reset_password (reset, "autre mot de passe"));
+    assert (accounts.find_session (session).email_verified);
+    db.query ("UPDATE vr_public_sessions SET expires_at = 0");
+    assert (accounts.find_session (session) == null);
+    assert (admin.find_session (admin_token).allows ("items.delete"));
+}
+
 private async void cache_round_trip (uint16 port) throws Error {
     var redis = new RedisClient ("127.0.0.1", port);
     string key = Uuid.string_random ();
@@ -1000,6 +1040,8 @@ public int main (string[] args) {
     Test.add_func ("/database/schema-migrations/upgrade", () => schema_migrations (true));
     Test.add_func ("/database/schema-migrations/identifiers", schema_migration_identifiers);
     Test.add_func ("/database/schema-drops", schema_drops);
+    Test.add_func ("/database/public-account-migration",
+        () => check_database_in_isolation ((db) => public_account_migration (db)));
     Test.add_func ("/database/worker-pool", database_pool);
     Test.add_func ("/redis/cache-round-trip", redis_cache);
     return Test.run ();
