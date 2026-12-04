@@ -9,7 +9,8 @@ namespace ValaReborn {
     public errordomain RenderError {
         INCOMPATIBLE_MODE,
         MISSING_MODULE,
-        SERVER_REQUIRED
+        SERVER_REQUIRED,
+        INVALID_SLOT
     }
 
     public abstract class Component : Object {
@@ -19,12 +20,21 @@ namespace ValaReborn {
         public virtual int browser_state { get { return 0; } }
         /** Non-null selects the WebAssembly UTF-8 state ABI (including for an empty state). */
         public virtual string? browser_state_text { owned get { return null; } }
+        /** Serializable state for an explicitly resumable public page. Null opts out. */
+        public virtual string? save_circuit_state () { return null; }
+        /** Restore a snapshot into a fresh instance. Return false for incompatible state. */
+        public virtual bool restore_circuit_state (string state) { return false; }
 
         public abstract string render ();
         public virtual bool dispatch (int event_id) { return false; }
         public virtual bool dispatch_payload (int event_id, string payload) {
             return payload == "" && dispatch (event_id);
         }
+    }
+
+    /** A static wrapper with optional <!--vr-slot:name--> insertion points. */
+    public abstract class Layout : Component {
+        public override RenderMode? get_render_mode () { return RenderMode.STATIC; }
     }
 
     /** A component instance and its children. Construct a new tree for each page. */
@@ -35,6 +45,8 @@ namespace ValaReborn {
         public Mount[] children;
         /** Optional stable instance key with a schema version, for dev reload of WebAssembly state. */
         public string? dev_state_key { get; set; }
+        /** When nested under a Layout, use this named slot instead of "default". */
+        public string slot_name { get; set; default = "default"; }
 
         public Mount (Component component, RenderMode? mode = null,
                       bool? prerender = null, Mount[]? children = null) {
@@ -89,6 +101,8 @@ namespace ValaReborn {
                                    bool inherited_prerender) throws RenderError {
             var component = mount.component;
             RenderMode mode = mount.mode ?? component.get_render_mode () ?? fallback;
+            if (component is Layout && mode != RenderMode.STATIC)
+                throw new RenderError.INCOMPATIBLE_MODE ("Un layout doit rester statique");
             if (parent != RenderMode.STATIC && parent != mode)
                 throw new RenderError.INCOMPATIBLE_MODE (
                     "%s ne peut pas être imbriqué dans %s".printf (mode.to_string (), parent.to_string ()));
@@ -131,12 +145,46 @@ namespace ValaReborn {
                 html.append_printf (" data-vr-dev-state=\"%s\"", Markup.escape_text (mount.dev_state_key));
 
             html.append ("><div data-vr-view>");
+            if (component is Layout) {
+                append_layout (component.render (), mount.children, fallback, inherited_prerender);
+                html.append ("</div></div>");
+                return;
+            }
             if (mode == RenderMode.STATIC || prerender)
                 html.append (component.render ());
             html.append ("</div>");
             foreach (var child in mount.children)
                 append_mount (child, mode, mode, prerender);
             html.append ("</div>");
+        }
+
+        private void append_layout (string template, Mount[] children, RenderMode fallback, bool prerender)
+                                    throws RenderError {
+            var slots = new GenericSet<string> (str_hash, str_equal);
+            int position = 0;
+            const string opening = "<!--vr-slot:";
+            const string closing = "-->";
+            while (true) {
+                int start = template.index_of (opening, position);
+                if (start < 0)
+                    break;
+                html.append_len (template.substring (position, start - position), start - position);
+                int name_start = start + opening.length;
+                int end = template.index_of (closing, name_start);
+                if (end < 0)
+                    throw new RenderError.INVALID_SLOT ("Marqueur de slot non terminé");
+                string name = template.substring (name_start, end - name_start);
+                if (!Regex.match_simple ("^[a-z][a-z0-9_-]*\\z", name) || !slots.add (name))
+                    throw new RenderError.INVALID_SLOT ("Nom de slot invalide ou dupliqué : " + name);
+                foreach (var child in children)
+                    if (child.slot_name == name)
+                        append_mount (child, RenderMode.STATIC, fallback, prerender);
+                position = end + closing.length;
+            }
+            html.append (template.substring (position));
+            foreach (var child in children)
+                if (!slots.contains (child.slot_name))
+                    throw new RenderError.INVALID_SLOT ("Slot absent du layout : " + child.slot_name);
         }
     }
 }

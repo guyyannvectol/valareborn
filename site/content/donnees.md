@@ -66,8 +66,22 @@ champs texte. Comme pour `list_related`, les variantes `_where` acceptent les
 chemins de clés étrangères, par exemple
 `new Filter.like ("project_id.name", "Ref%")`.
 
-Les filtres sont combinés par `AND`. Pour un `OR`, une agrégation ou une
-sous-requête, utilisez `db.query` avec des paramètres liés.
+Les filtres de premier niveau sont combinés par `AND`. Regroupez des
+conditions avec `new Filter.any ({ ... })` (`OR`) ou
+`new Filter.all ({ ... })` (`AND`). `new Filter.in_values ("id", { "1", "3" })`
+applique un `IN` paramétré. Une liste vide ne sélectionne aucune ligne ;
+un élément `null` sélectionne aussi les valeurs SQL `NULL`.
+
+`model.aggregate_where (db, metrics, filters, group_by)` calcule `COUNT`,
+`SUM`, `AVG`, `MIN` et `MAX`. Une ligne contient d’abord les colonnes du
+groupe, puis les agrégats, dans les ordres déclarés. `new Aggregate
+(AggregateFunction.COUNT)` compte toutes les lignes ; un agrégat avec
+colonne ignore les valeurs `NULL`.
+
+Regroupez plusieurs opérations avec `db.transaction (connection => { ... })`.
+Une erreur annule la transaction. Un appel imbriqué ouvre un point de
+sauvegarde, ce qui permet d’annuler le travail intérieur et de continuer
+si l’appelant intercepte l’erreur.
 
 ## Projeter, filtrer et trier des relations
 
@@ -127,7 +141,7 @@ Enregistrez le code sous `relations.vala`. Depuis la racine du dépôt, après a
 
 ```sh
 valac --vapidir=build --pkg=valareborn --pkg=gio-2.0 --pkg=libsoup-3.0 \
-    -X -Ibuild -X -Lbuild -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto \
+    -X -Ibuild -X -Lbuild -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto -X -ljson-glib-1.0 \
     -o relations relations.vala
 ./relations
 ```
@@ -162,7 +176,7 @@ Utilisez `list` pour lire les cibles d’une seule source ou `list_batch` pour l
 
 ## Migrations versionnées
 
-`Database.migrate` attend tout l’historique, numéroté de 1 à N sans trou et dans l’ordre. Il applique les migrations manquantes dans une transaction et enregistre leurs versions dans `vr_migrations`. Déclarez la table parente avant la table qui la référence.
+`Database.migrate` attend tout l’historique, numéroté de 1 à N sans trou et dans l’ordre. Il applique les migrations manquantes dans une transaction et enregistre leurs versions dans `vr_migrations`. Déclarez la table parente avant la table qui la référence. Pour une reprise de données, utilisez `new Migration.data (n, connection => { ... })` entre les versions de schéma concernées ; la transformation et sa version sont validées ou annulées ensemble.
 
 `Model.create_table(version)` produit une migration pratique au démarrage d’un projet. Figez chaque migration publiée et ajoutez une nouvelle version pour faire évoluer le schéma.
 
@@ -299,7 +313,7 @@ de compilation comme suit dans le répertoire où vous avez enregistré l’exem
 compiler_taches() {
     valac --pkg=valareborn --pkg=gio-2.0 --pkg=libsoup-3.0 \
          --vapidir="$(pkg-config --variable=vapidir valareborn)" \
-         -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto \
+          -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto -X -ljson-glib-1.0 \
          -o exemple-taches exemple-taches.vala "$@"
 }
 ```
@@ -310,7 +324,7 @@ compilez ValaReborn dans `build`, puis utilisez cette variante :
 ```sh
 compiler_taches() {
     valac --vapidir=build --pkg=valareborn --pkg=gio-2.0 --pkg=libsoup-3.0 \
-        -X -Ibuild -X -Lbuild -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto \
+        -X -Ibuild -X -Lbuild -X -lvalareborn -X -lsqlite3 -X -lpq -X -lcrypto -X -ljson-glib-1.0 \
         -o exemple-taches exemple-taches.vala "$@"
 }
 ```
@@ -802,4 +816,4 @@ Après application de la migration 7, revenir au binaire 0.3.0 ne restaure pas l
 
 ## SQL direct
 
-Pour une requête qui traverse une relation plusieurs-à-plusieurs ou fait des agrégations, utilisez `db.query (sql, values)`. Paramétrez les valeurs (`?` dans SQLite, `$1`, `$2`, etc. dans PostgreSQL) au lieu de les concaténer. Ces appels sont synchrones. Pour exécuter un travail SQL hors de la boucle serveur, utilisez `Application.run_database` avec un `DatabaseExecutor` et la connexion fournie au travail. Copiez les entrées avant de lancer le travail ; ne transférez ni le message libsoup ni une connexion ouverte au thread.
+Pour une requête qui traverse une relation plusieurs-à-plusieurs ou utilise une sous-requête libre, utilisez `db.query (sql, values)`. Employez les paramètres `$1`, `$2`, etc. sur les deux moteurs. Ces appels sont synchrones. Pour exécuter un travail SQL hors de la boucle serveur, utilisez `Application.run_database` avec un `DatabaseExecutor` et la connexion fournie au travail. Copiez les entrées avant de lancer le travail ; ne transférez ni le message libsoup ni une connexion ouverte au thread.

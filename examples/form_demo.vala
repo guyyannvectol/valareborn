@@ -12,14 +12,17 @@ internal void add_form_demo (ValaReborn.Application app) throws RouteError {
     app.add_route (FORM_DEMO_PATH, { "GET", "HEAD", "POST" }, request => {
         request.message.get_response_headers ().replace ("Cache-Control", "no-store");
         FormResult? result = null;
+        FormFile? attachment = null;
         if (request.message.get_method () == "POST") {
             uint status;
-            var data = FormData.read (request.message, out status);
+            var data = FormData.read_with_encodings (request.message,
+                FormEncoding.URL_ENCODED | FormEncoding.MULTIPART | FormEncoding.JSON, out status);
             if (data == null) {
                 request.message.set_status (status, null);
                 return;
             }
             result = schema.bind (data);
+            attachment = data.lookup_file ("document");
             var quantity = result.integer ("quantite");
             if (quantity != null && quantity <= 0)
                 result.set_field_error ("quantite", "La quantité doit être positive.");
@@ -27,11 +30,11 @@ internal void add_form_demo (ValaReborn.Application app) throws RouteError {
                 result.form_error = "Ajoutez une note si vous demandez un suivi.";
         }
         request.respond (result != null && !result.valid ? 422 : 200, "text/html; charset=utf-8",
-            form_demo_page (result));
+            form_demo_page (result, attachment));
     });
 }
 
-private string form_demo_page (FormResult? result) {
+private string form_demo_page (FormResult? result, FormFile? attachment) {
     var html = new StringBuilder ("<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\">"
         + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         + "<title>Formulaire — ValaReborn</title><link rel=\"stylesheet\" href=\"/_vr/style.css\">"
@@ -42,8 +45,11 @@ private string form_demo_page (FormResult? result) {
             Markup.escape_text (result.value ("titre")), result.value ("quantite"),
             result.boolean ("suivi") == true ? "Oui" : "Non", Markup.escape_text (result.value ("note") ?? "—"));
         html.append_printf ("<p><a href=\"%s\">Nouveau formulaire</a></p>", FORM_DEMO_PATH);
+        if (attachment != null && attachment.filename != "")
+            html.append_printf ("<p>Document : %s (%s octets)</p>",
+                Markup.escape_text (attachment.filename), attachment.bytes.get_size ().to_string ());
     } else {
-        html.append_printf ("<form method=\"post\" action=\"%s\">", FORM_DEMO_PATH);
+        html.append_printf ("<form method=\"post\" action=\"%s\" enctype=\"multipart/form-data\">", FORM_DEMO_PATH);
         if (result?.form_error != null)
             html.append_printf ("<p role=\"alert\">%s</p>", Markup.escape_text (result.form_error));
         form_demo_input (html, result, "titre", "Titre");
@@ -58,6 +64,7 @@ private string form_demo_page (FormResult? result) {
         form_demo_error (html, result, "suivi");
         html.append ("</label></p>");
         form_demo_input (html, result, "note", "Note (facultative)");
+        html.append ("<p><label>Document (facultatif) <input name=\"document\" type=\"file\"></label></p>");
         html.append ("<button>Afficher l’aperçu</button></form>");
     }
     html.append ("</main></body></html>");

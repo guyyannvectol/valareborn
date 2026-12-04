@@ -32,7 +32,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential valac meson ninja-build pkg-config \
-            libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev \
+            libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev \
             clang lld wasi-libc postgresql postgresql-client redis-server
 
       - name: Exécuter la validation complète
@@ -79,7 +79,7 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends \
                 build-essential valac meson ninja-build pkg-config \
-                libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev
+                libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev
               bash /src/tools/package-deb.sh /out
             '
           version=$(cat VERSION)

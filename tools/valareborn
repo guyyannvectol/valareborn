@@ -461,7 +461,8 @@ def drop_table_order(drop_tables, old_tables, old_relations):
     return order
 
 
-def migration_operations(previous, current, renames, defaults, drop_columns, drop_tables, drop_indexes, *, check):
+def migration_operations(previous, current, renames, defaults, drop_columns, drop_tables, drop_indexes,
+                         change_uniqueness, *, check):
     old_tables, old_relations, old_indexes = previous
     tables, relations, indexes = current
 
@@ -474,6 +475,11 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
     drop_tables = set(drop_tables)
     drop_columns = set(drop_columns)
     drop_indexes = set(drop_indexes)
+    if len(set(change_uniqueness)) != len(change_uniqueness):
+        raise RuntimeError("changement d’unicité déclaré en double")
+    change_uniqueness = set(change_uniqueness)
+    if not change_uniqueness <= old_indexes.keys() & indexes.keys():
+        raise RuntimeError("un changement d’unicité exige un index présent dans les deux instantanés")
 
     removed_tables = old_tables.keys() - tables.keys()
     removed_relations = old_relations.keys() - relations.keys()
@@ -557,7 +563,14 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
             continue
         table, columns, unique = old_indexes[name]
         mapping = column_renames.get(table, {})
-        if (table, [mapping.get(column, column) for column in columns], unique) != indexes[name]:
+        target_table, target_columns, target_unique = indexes[name]
+        same_columns = (table, [mapping.get(column, column) for column in columns]) == (target_table, target_columns)
+        if name in change_uniqueness:
+            if not same_columns or unique == target_unique:
+                raise RuntimeError(f"seule l’unicité de l’index {name} doit changer")
+        elif same_columns and unique != target_unique:
+            raise RuntimeError(f"index modifié : {name} ; utilisez --change-index-uniqueness")
+        elif not same_columns:
             raise RuntimeError(f"index modifié : {name} ; migration manuelle requise")
 
     defaults_by_column = dict(defaults)
@@ -619,7 +632,7 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
         table, column = min(defaults_by_column)
         raise RuntimeError(f"--default exige une nouvelle colonne obligatoire scalaire : {table}.{column}")
 
-    new_indexes = {name: indexes[name] for name in indexes.keys() - old_indexes.keys()}
+    new_indexes = {name: indexes[name] for name in (indexes.keys() - old_indexes.keys()) | change_uniqueness}
     old_junction_indexes = {junction_index_name(table) for table in old_relations}
     collisions = (new_tables | new_relations | new_indexes.keys()) & old_junction_indexes
     if collisions:
@@ -633,6 +646,8 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
         new_indexes[name] = (table, ["target_id"], False)
 
     for name, (table, columns, unique) in sorted(new_indexes.items()):
+        if name in change_uniqueness:
+            operations.append(f'        new SchemaOperation.drop_index ("{name}")')
         arguments = ", ".join(f'"{column}"' for column in columns)
         constructor = "create_unique_index" if unique else "create_index"
         operations.append(f'        new SchemaOperation.{constructor} ("{table}", "{name}", {{ {arguments} }})')
@@ -645,9 +660,9 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
     return operations
 
 def make_migration(previous, current, version, output, renames, defaults,
-                   drop_columns, drop_tables, drop_indexes, *, check=False):
+                   drop_columns, drop_tables, drop_indexes, change_uniqueness, *, check=False):
     operations = migration_operations(read_snapshot(previous), read_snapshot(current), renames, defaults,
-                                      drop_columns, drop_tables, drop_indexes, check=check)
+                                      drop_columns, drop_tables, drop_indexes, change_uniqueness, check=check)
     if not operations:
         return
     if check:
@@ -700,7 +715,9 @@ def main():
     migrations.add_argument("--drop-table", metavar="TABLE", type=drop_table,
                             action="append", default=[], help="supprimer une table ou une relation (répétable)")
     migrations.add_argument("--drop-index", metavar="INDEX", type=drop_index,
-                            action="append", default=[], help="supprimer un index (répétable)")
+                             action="append", default=[], help="supprimer un index (répétable)")
+    migrations.add_argument("--change-index-uniqueness", metavar="INDEX", type=drop_index,
+                             action="append", default=[], help="remplacer un index dont seule l’unicité change")
     args = parser.parse_args()
     try:
         if args.command == "run":
@@ -714,7 +731,8 @@ def main():
             elif args.version is None or args.output is None:
                 migrations.error("--version et --output sont requis hors --check")
             make_migration(args.previous, args.current, args.version, args.output, args.rename_column, args.default,
-                           args.drop_column, args.drop_table, args.drop_index, check=args.check)
+                           args.drop_column, args.drop_table, args.drop_index, args.change_index_uniqueness,
+                           check=args.check)
         else:
             create_project(args.dossier.expanduser().absolute())
             print(f"Application créée dans {args.dossier}. Lancez valareborn run depuis ce dossier.")

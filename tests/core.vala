@@ -4,11 +4,21 @@ private class TestComponent : Component {
     public override string render () { return "<p>rendu</p>"; }
 }
 
+private class SlotLayout : Layout {
+    public override string render () {
+        return "<header><!--vr-slot:heading--></header><article><!--vr-slot:default--></article>";
+    }
+}
+
 private void render_modes () {
     var app = new ValaReborn.Application ();
     app.render_mode = RenderMode.INTERACTIVE_SERVER;
-    app.add_page ("/", "Test", () => new ValaReborn.Mount (new TestComponent ()),
-        RenderMode.STATIC, true);
+    app.add_page ("/", "Test", () => {
+        var heading = new ValaReborn.Mount (new TestComponent ());
+        heading.slot_name = "heading";
+        return new ValaReborn.Mount (new SlotLayout (), null, null,
+            { new ValaReborn.Mount (new TestComponent ()), heading });
+    }, RenderMode.STATIC, true);
     try {
         string directory = DirUtils.make_tmp ("valareborn-test-XXXXXX");
         app.export_static (directory);
@@ -16,12 +26,28 @@ private void render_modes () {
         string html;
         FileUtils.get_contents (path, out html);
         assert ("<p>rendu</p>" in html);
+        assert ("<header><div data-vr-component=\"2\"" in html);
+        assert ("<article><div data-vr-component=\"3\"" in html);
+        assert (!("<!--vr-slot:" in html));
         assert (!("data-vr-mode" in html));
         FileUtils.unlink (path);
         FileUtils.unlink (Path.build_filename (directory, "_vr", "runtime.js"));
         FileUtils.unlink (Path.build_filename (directory, "_vr", "style.css"));
         DirUtils.remove (Path.build_filename (directory, "_vr"));
         DirUtils.remove (directory);
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+
+    app.add_page ("/", "Test", () => {
+        var child = new ValaReborn.Mount (new TestComponent ());
+        child.slot_name = "missing";
+        return new ValaReborn.Mount (new SlotLayout (), null, null, { child });
+    }, RenderMode.STATIC, true);
+    try {
+        app.export_static (".");
+        Test.fail ();
+    } catch (RenderError.INVALID_SLOT expected) {
     } catch (Error error) {
         Test.fail_printf ("%s", error.message);
     }
@@ -546,6 +572,25 @@ private void check_schema_migrations (Database db, bool postgres, bool upgrade) 
         assert_not_reached ();
     } catch (DatabaseError.CONSTRAINT expected) {
     }
+    var failed = new Migration.data (4, connection => {
+        connection.query ("UPDATE tasks SET notes = $1 WHERE id = 42", { "Annulé" });
+        throw new DatabaseError.INVALID_VALUE ("Annuler la reprise de données");
+    });
+    try {
+        db.migrate ({ changes[0], changes[1], changes[2], failed });
+        Test.fail ();
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+    assert (db.query ("SELECT notes FROM tasks WHERE id = 42")[0].get (0) == null);
+    uint runs = 0;
+    changes += new Migration.data (4, connection => {
+        runs++;
+        connection.transaction (nested => {
+            nested.query ("UPDATE tasks SET notes = $1 WHERE id = 42", { "Repris" });
+        });
+    });
+    db.migrate (changes);
+    db.migrate (changes);
+    assert (runs == 1 && db.query ("SELECT notes FROM tasks WHERE id = 42")[0].get (0) == "Repris");
 }
 
 private void check_schema_drops (Database db, bool postgres) throws DatabaseError {
@@ -734,6 +779,38 @@ private void relational_queries (Database db, Model records, Model items, int64 
     assert (sorted.length == 1 && sorted[0].get_integer (0) == third);
     assert (items.list_related (db, {}, 5, 0, { new EqualFilter ("record_id.id", parent.to_string ()) })
         .length == 1);
+    Filter[] combined = {
+        new Filter.any ({ new Filter.in_values ("record_id.id", { parent.to_string (), null }),
+                          new Filter (title_path, "Autre") }),
+        new Filter.in_values ("id", { first.to_string (), third.to_string (), first_unassigned.to_string () })
+    };
+    var matched = items.list_related_where (db, {}, 5, 0, combined);
+    assert (matched.length == 3 && matched[0].get_integer (0) == third && matched[1].get_integer (0) == first);
+    assert (items.list_where (db, { new Filter.any ({}) }).length == 0);
+    assert (items.list_where (db, { new Filter.in_values ("id", {}) }).length == 0);
+    var summary = items.aggregate_where (db, { new Aggregate (AggregateFunction.COUNT),
+        new Aggregate (AggregateFunction.SUM, "priority"), new Aggregate (AggregateFunction.MAX, "priority") },
+        { new Filter (title_path, title) }, { title_path });
+    assert (summary.length == 1 && summary[0].get (0) == title && summary[0].get_integer (1) == 2);
+    assert (summary[0].get_integer (2) == 3 && summary[0].get_integer (3) == 2);
+    int64 kept = 0;
+    db.transaction (connection => {
+        kept = records.insert (connection, { "Conservé" });
+        try {
+            connection.transaction (nested => {
+                records.insert (nested, { "Annulé, intérieur" });
+                throw new DatabaseError.INVALID_VALUE ("Annuler le point de sauvegarde");
+            });
+        } catch (DatabaseError.INVALID_VALUE expected) {}
+    });
+    try {
+        db.transaction (connection => {
+            records.insert (connection, { "Annulé, extérieur" });
+            throw new DatabaseError.INVALID_VALUE ("Annuler l’ensemble");
+        });
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+    assert (records.list_where (db, { new Filter.like ("title", "Annulé%") }).length == 0);
+    assert (records.remove (db, kept));
 
     foreach (string invalid in new string[] { "", "unknown", "unknown.title", "priority.title",
                                              "record_id.unknown", "record_id.", "record_id.title.id" }) {

@@ -1,8 +1,29 @@
 namespace ValaReborn {
+    [Flags]
+    public enum FormEncoding {
+        URL_ENCODED,
+        MULTIPART,
+        JSON
+    }
+
+    /** A small in-memory upload. The filename and media type are client claims. */
+    public class FormFile : Object {
+        public string filename { get; private set; }
+        public string? content_type { get; private set; }
+        public Bytes bytes { get; private set; }
+
+        internal FormFile (string filename, string? content_type, Bytes bytes) {
+            this.filename = filename;
+            this.content_type = content_type;
+            this.bytes = bytes;
+        }
+    }
+
     /** One UTF-8 value per name, as submitted by a native HTML form. */
     public class FormData : Object {
         public const int MAX_BODY_BYTES = 65536;
         private HashTable<string, string> entries = new HashTable<string, string> (str_hash, str_equal);
+        private HashTable<string, FormFile> files = new HashTable<string, FormFile> (str_hash, str_equal);
 
         private FormData () {}
 
@@ -14,8 +35,16 @@ namespace ValaReborn {
             return entries.get_keys ();
         }
 
+        public unowned FormFile? lookup_file (string name) { return files.lookup (name); }
+
+        public List<weak string> get_file_names () { return files.get_keys (); }
+
         /** On failure returns null and a 400, 413 or 415 status; otherwise status is 0. */
         public static FormData? read (Soup.ServerMessage message, out uint status) {
+            return read_with_encodings (message, FormEncoding.URL_ENCODED, out status);
+        }
+
+        public static FormData? read_with_encodings (Soup.ServerMessage message, FormEncoding allowed, out uint status) {
             var body = message.get_request_body ();
             if (body.length > MAX_BODY_BYTES) {
                 status = 413;
@@ -26,24 +55,45 @@ namespace ValaReborn {
             var type = headers.get_content_type (out parameters);
             string? charset = parameters == null ? null : parameters.lookup ("charset");
             var encoding = headers.get_list ("Content-Encoding");
-            if (type == null || type.ascii_casecmp ("application/x-www-form-urlencoded") != 0
-                || (charset != null && charset.ascii_casecmp ("UTF-8") != 0)
+            if (type == null || (charset != null && charset.ascii_casecmp ("UTF-8") != 0)
                 || (encoding != null && encoding.ascii_casecmp ("identity") != 0)) {
                 status = 415;
                 return null;
             }
 
-            var bytes = body.flatten ();
+            FormData? form;
+            if (type.ascii_casecmp ("application/x-www-form-urlencoded") == 0
+                && (allowed & FormEncoding.URL_ENCODED) != 0)
+                form = read_urlencoded (body.flatten ());
+            else if (type.ascii_casecmp ("multipart/form-data") == 0 && (allowed & FormEncoding.MULTIPART) != 0)
+                form = read_multipart (headers, body.flatten ());
+            else if (type.ascii_casecmp ("application/json") == 0 && (allowed & FormEncoding.JSON) != 0)
+                form = read_json (body.flatten ());
+            else {
+                status = 415;
+                return null;
+            }
+            status = form == null ? 400 : 0;
+            return form;
+        }
+
+        private static string? nul_free_text (Bytes bytes) {
             unowned uint8[] data = bytes.get_data ();
             var source = new uint8[data.length + 1];
-            status = 400;
             for (int i = 0; i < data.length; i++) {
                 if (data[i] == 0)
                     return null;
                 source[i] = data[i];
             }
+            return (string) source;
+        }
+
+        private static FormData? read_urlencoded (Bytes bytes) {
+            string? source = nul_free_text (bytes);
+            if (source == null)
+                return null;
             var form = new FormData ();
-            foreach (string pair in ((string) source).split ("&")) {
+            foreach (string pair in source.split ("&")) {
                 if (pair == "")
                     continue;
                 var parts = pair.split ("=", 2);
@@ -53,7 +103,93 @@ namespace ValaReborn {
                     return null;
                 form.entries.insert (name, value);
             }
-            status = 0;
+            return form;
+        }
+
+        private static FormData? read_multipart (Soup.MessageHeaders headers, Bytes body) {
+            Soup.Multipart? multipart = new Soup.Multipart.from_message (headers, body);
+            if (multipart == null)
+                return null;
+            var form = new FormData ();
+            for (int i = 0; i < multipart.get_length (); i++) {
+                unowned Soup.MessageHeaders part;
+                unowned Bytes bytes;
+                string disposition;
+                HashTable<string, string> parameters;
+                if (!multipart.get_part (i, out part, out bytes))
+                    return null;
+                if (!part.get_content_disposition (out disposition, out parameters)
+                    || disposition.ascii_casecmp ("form-data") != 0 || parameters == null)
+                    return null;
+                var name = parameters.lookup ("name");
+                if (name == null || name == "" || !name.validate ()
+                    || form.entries.contains (name) || form.files.contains (name))
+                    return null;
+                var filename = parameters.lookup ("filename");
+                var type = part.get_content_type (null);
+                if (type != null && type.ascii_down ().has_prefix ("multipart/"))
+                    return null;
+                if (filename != null) {
+                    if (!filename.validate ())
+                        return null;
+                    form.files.insert (name, new FormFile (filename, type, bytes));
+                } else {
+                    var text = nul_free_text (bytes);
+                    if (text == null || !text.validate ())
+                        return null;
+                    form.entries.insert (name, text);
+                }
+            }
+            return form;
+        }
+
+        private static FormData? read_json (Bytes body) {
+            var source = nul_free_text (body);
+            if (source == null || !source.validate () || !source.strip ().has_prefix ("{"))
+                return null;
+            // GLib strings cannot represent the JSON character U+0000.
+            int length = source.length;
+            for (int i = 0; i + 1 < length; i++) {
+                if (source[i] == '\\') {
+                    if (i + 5 < length && source[i + 1] == 'u' && source[i + 2] == '0'
+                        && source[i + 3] == '0' && source[i + 4] == '0' && source[i + 5] == '0')
+                        return null;
+                    i++;
+                }
+            }
+            var parser = new Json.Parser ();
+            parser.set ("strict", true);
+            uint members = 0;
+            parser.object_member.connect (() => { members++; });
+            try {
+                if (!parser.load_from_data (source))
+                    return null;
+            } catch (Error error) {
+                return null;
+            }
+            unowned Json.Node? root = parser.get_root ();
+            if (root == null || root.get_node_type () != Json.NodeType.OBJECT)
+                return null;
+            unowned Json.Object object = root.get_object ();
+            if (members != object.get_size ())
+                return null;
+            var form = new FormData ();
+            foreach (unowned string name in object.get_members ()) {
+                if (name == "")
+                    return null;
+                unowned Json.Node value = object.get_member (name);
+                if (value.get_node_type () != Json.NodeType.VALUE)
+                    return null;
+                Type type = value.get_value_type ();
+                string text;
+                if (type == typeof (string))
+                    text = value.get_string ();
+                else if (type == typeof (bool))
+                    text = value.get_boolean () ? "1" : "0";
+                else
+                    text = Json.to_string (value, false);
+                form.entries.insert (name, text);
+            }
             return form;
         }
 

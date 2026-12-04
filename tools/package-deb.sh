@@ -32,7 +32,7 @@ Architecture: $arch
 Maintainer: ValaReborn <71882794+guyyannvectol@users.noreply.github.com>
 Section: devel
 Priority: optional
-Depends: python3, build-essential, valac, meson (>= 1.2.0), ninja-build, pkg-config, libglib2.0-dev (>= 2.70), libsoup-3.0-dev, libsqlite3-dev, libpq-dev, libssl-dev (>= 3.0)
+Depends: python3, build-essential, valac, meson (>= 1.2.0), ninja-build, pkg-config, libglib2.0-dev (>= 2.70), libsoup-3.0-dev, libsqlite3-dev, libpq-dev, libssl-dev (>= 3.0), libjson-glib-dev (>= 1.10)
 Description: ValaReborn SSR application starter and development library
  Generates, builds and runs a Vala web application with server-side rendering.
  Includes the static library, Vala bindings, header and pkg-config metadata.

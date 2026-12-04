@@ -422,6 +422,16 @@ def check_unique_indexes(work, cli, fixture):
     assert operations.count("new SchemaOperation.") == 1
     assert 'rename_column ("tasks", "details", "remark")' in operations
 
+    ordinary_snapshot = work / "ordinary-index.snapshot"
+    ordinary_snapshot.write_bytes(captured.replace(compound, compound.replace(b"unique_index", b"index")))
+    replacement = work / "unique-replacement.vala"
+    subprocess.run([*cli, "makemigrations", ordinary_snapshot, current, "--version", "9", "--output", replacement,
+                    "--change-index-uniqueness", "tasks_project_details_unique"], check=True)
+    operations = replacement.read_text(encoding="utf-8")
+    assert operations.index('drop_index ("tasks_project_details_unique")') < operations.index(
+        'create_unique_index ("tasks", "tasks_project_details_unique", { "project_id", "details" })'
+    )
+
     for candidate, message in (
         (captured.replace(compound, compound.replace(b"unique_index", b"index")), "index modifié"),
         (captured.replace(compound, compound.replace(b"project_id\tdetails", b"details\tproject_id")), "index modifié"),
@@ -648,5 +658,5 @@ if __name__ == "__main__":
     else:
         library, cli, fixture = (Path(path).resolve() for path in sys.argv[2:])
         build_dir = library.parent
-        flags = [f"-I{build_dir}", f"-L{build_dir}", "-lvalareborn", "-lsqlite3", "-lpq", "-lcrypto"]
+        flags = [f"-I{build_dir}", f"-L{build_dir}", "-lvalareborn", "-lsqlite3", "-lpq", "-lcrypto", "-ljson-glib-1.0"]
         main(compiler_command(sys.argv[1], build_dir, flags), [sys.executable, cli], fixture)

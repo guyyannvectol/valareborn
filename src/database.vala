@@ -292,10 +292,13 @@ namespace ValaReborn {
         }
     }
 
+    public delegate void MigrationBackfill (Database connection) throws DatabaseError;
+
     public class Migration : Object {
         public int version { get; private set; }
         public string[] sqlite;
         public string[] postgres;
+        internal MigrationBackfill? backfill;
 
         public Migration (int version, string[] sqlite, string[]? postgres = null) {
             this.version = version;
@@ -311,6 +314,12 @@ namespace ValaReborn {
                 sqlite[i] = operations[i].statement (true);
                 postgres[i] = operations[i].statement (false);
             }
+        }
+
+        /** Run a data backfill atomically with the migration history, before the next migration. */
+        public Migration.data (int version, owned MigrationBackfill backfill) {
+            this (version, {});
+            this.backfill = (owned) backfill;
         }
     }
 
@@ -443,22 +452,65 @@ namespace ValaReborn {
             return rows;
         }
 
+        public delegate void TransactionWork (Database connection) throws DatabaseError;
         internal delegate bool WriteOperation () throws DatabaseError;
+        private bool managed_transaction;
+        private uint savepoint_depth;
+
+        /** Run a transaction (a savepoint when nested). Do not issue transaction-control SQL in work. */
+        public void transaction (TransactionWork work) throws DatabaseError {
+            run_transaction (() => {
+                work (this);
+                return true;
+            });
+        }
 
         internal bool write (WriteOperation operation) throws DatabaseError {
+            return run_transaction (operation);
+        }
+
+        private bool run_transaction (WriteOperation operation) throws DatabaseError {
+            if (managed_transaction)
+                return with_savepoint (operation);
             bool in_transaction = postgres_connection == null ? sqlite_connection.get_autocommit () == 0
                 : postgres_connection.get_transaction_status () != Postgres.TransactionStatus.IDLE;
             if (in_transaction)
                 throw new DatabaseError.QUERY ("Une transaction est déjà ouverte");
             query (postgres_connection == null ? "BEGIN IMMEDIATE" : "BEGIN ISOLATION LEVEL READ COMMITTED");
+            managed_transaction = true;
             try {
                 bool result = operation ();
+                if (postgres_connection != null && postgres_connection.get_transaction_status () != Postgres.TransactionStatus.INTRANS)
+                    throw new DatabaseError.QUERY ("La transaction PostgreSQL ne peut pas être validée");
                 query ("COMMIT");
                 return result;
             } catch (DatabaseError error) {
                 try { query ("ROLLBACK"); }
                 catch (DatabaseError rollback) { warning ("%s", rollback.message); }
                 throw error;
+            } finally {
+                managed_transaction = false;
+            }
+        }
+
+        private bool with_savepoint (WriteOperation operation) throws DatabaseError {
+            string savepoint = "vr_tx_%u".printf (savepoint_depth + 1);
+            query ("SAVEPOINT " + savepoint);
+            savepoint_depth++;
+            try {
+                bool result = operation ();
+                query ("RELEASE SAVEPOINT " + savepoint);
+                return result;
+            } catch (DatabaseError error) {
+                try {
+                    query ("ROLLBACK TO SAVEPOINT " + savepoint);
+                    query ("RELEASE SAVEPOINT " + savepoint);
+                } catch (DatabaseError rollback) {
+                    warning ("%s", rollback.message);
+                }
+                throw error;
+            } finally {
+                savepoint_depth--;
             }
         }
 
@@ -475,6 +527,7 @@ namespace ValaReborn {
                     throw new DatabaseError.MIGRATION ("Les migrations doivent être numérotées de 1 à N");
             }
             query (postgres_connection == null ? "BEGIN IMMEDIATE" : "BEGIN");
+            managed_transaction = true;
             try {
                 if (postgres_connection != null)
                     query ("SELECT pg_advisory_xact_lock(1985, 76701)");
@@ -489,6 +542,12 @@ namespace ValaReborn {
                 for (int i = (int) applied.length; i < changes.length; i++) {
                     foreach (string sql in postgres_connection == null ? changes[i].sqlite : changes[i].postgres)
                         query (sql);
+                    if (changes[i].backfill != null) {
+                        changes[i].backfill (this);
+                        if (postgres_connection != null
+                            && postgres_connection.get_transaction_status () != Postgres.TransactionStatus.INTRANS)
+                            throw new DatabaseError.MIGRATION ("La reprise de données a invalidé la transaction");
+                    }
                     query ("INSERT INTO vr_migrations (version) VALUES ($1)", { changes[i].version.to_string () });
                 }
                 query ("COMMIT");
@@ -496,6 +555,8 @@ namespace ValaReborn {
                 try { query ("ROLLBACK"); }
                 catch (DatabaseError rollback) { warning ("%s", rollback.message); }
                 throw error;
+            } finally {
+                managed_transaction = false;
             }
         }
     }
@@ -645,6 +706,9 @@ namespace ValaReborn {
         public string column { get; private set; }
         public string? value { get; private set; }
         public FilterOperator operation { get; private set; }
+        internal Filter[]? alternatives;
+        internal string?[]? values;
+        internal bool conjunction;
 
         public Filter (string column, string? value) {
             this.column = column;
@@ -668,6 +732,25 @@ namespace ValaReborn {
             this.column = column;
             this.value = pattern;
             this.operation = FilterOperator.NOT_LIKE;
+        }
+
+        /** Match at least one branch. An empty group matches no rows. */
+        public Filter.any (Filter[] alternatives) {
+            column = "";
+            this.alternatives = alternatives;
+        }
+
+        /** Match every branch. An empty group matches all rows. */
+        public Filter.all (Filter[] conditions) {
+            column = "";
+            alternatives = conditions;
+            conjunction = true;
+        }
+
+        /** Membership with SQL equality; a null item explicitly matches SQL NULL. */
+        public Filter.in_values (string column, string?[] values) {
+            this.column = column;
+            this.values = values;
         }
 
         internal string sql_operator () throws DatabaseError {
@@ -699,6 +782,21 @@ namespace ValaReborn {
 
         internal bool matches_text () {
             return operation == FilterOperator.LIKE || operation == FilterOperator.NOT_LIKE;
+        }
+    }
+
+    public enum AggregateFunction {
+        COUNT, SUM, AVG, MIN, MAX
+    }
+
+    public class Aggregate : Object {
+        public AggregateFunction function { get; private set; }
+        public string? column { get; private set; }
+
+        /** A null column is accepted only for COUNT(*). */
+        public Aggregate (AggregateFunction function, string? column = null) {
+            this.function = function;
+            this.column = column;
         }
     }
 
@@ -958,13 +1056,6 @@ namespace ValaReborn {
             return converted;
         }
 
-        private void validate_base_filters (Filter[] filters) throws DatabaseError {
-            foreach (var filter in filters) {
-                if (filter.column != "id" && !field_by_name.contains (filter.column))
-                    throw new DatabaseError.INVALID_VALUE ("Colonne inconnue : " + filter.column);
-            }
-        }
-
         public GenericArray<Row> list (Database db, int limit = 100, int offset = 0,
                                        EqualFilter[] filters = {}) throws DatabaseError {
             return list_where (db, as_filters (filters), limit, offset);
@@ -972,9 +1063,8 @@ namespace ValaReborn {
 
         /** Lists base rows with comparison, LIKE and NULL filters. */
         public GenericArray<Row> list_where (Database db, Filter[] filters = {},
-                                             int limit = 100, int offset = 0) throws DatabaseError {
-            validate_base_filters (filters);
-            return list_related_where (db, {}, limit, offset, filters);
+                                              int limit = 100, int offset = 0) throws DatabaseError {
+            return select_rows (db, {}, {}, limit, offset, filters, "id", true, true);
         }
 
         /**
@@ -1010,7 +1100,13 @@ namespace ValaReborn {
                                                               string[] projection = {}, int limit = 100,
                                                               int offset = 0, Filter[] filters = {},
                                                               string order_by = "id", bool descending = true)
-                                                              throws DatabaseError {
+                                                               throws DatabaseError {
+            return select_rows (db, memberships, projection, limit, offset, filters, order_by, descending, false);
+        }
+
+        private GenericArray<Row> select_rows (Database db, MembershipFilter[] memberships, string[] projection,
+                                              int limit, int offset, Filter[] filters, string order_by,
+                                              bool descending, bool base_only) throws DatabaseError {
             if (limit < 1 || limit > 1000 || offset < 0)
                 throw new DatabaseError.INVALID_VALUE ("Pagination invalide");
             var aliases = new HashTable<string, string> (str_hash, str_equal);
@@ -1020,35 +1116,7 @@ namespace ValaReborn {
                 select.append (", " + resolve_column (path, aliases, joins, null));
 
             string?[] parameters = { limit.to_string (), offset.to_string () };
-            var where = new StringBuilder ();
-            for (int i = 0; i < filters.length; i++) {
-                var filter = filters[i];
-                unowned Field? field;
-                string column = resolve_column (filter.column, aliases, joins, out field);
-                where.append (where.len == 0 ? " WHERE " : " AND ");
-                where.append (column);
-                if (filter.value == null) {
-                    if (!filter.accepts_null ())
-                        throw new DatabaseError.INVALID_VALUE ("Valeur obligatoire pour le filtre : "
-                            + filter.column);
-                    where.append (filter.operation == FilterOperator.EQUAL ? " IS NULL" : " IS NOT NULL");
-                } else if (filter.matches_text ()) {
-                    if (!(field is TextField) || !filter.value.validate () || filter.value == "")
-                        throw new DatabaseError.INVALID_VALUE ("Motif LIKE invalide pour : " + filter.column);
-                    parameters += filter.value;
-                    where.append_printf (" %s $%d", filter.sql_operator (), parameters.length);
-                } else {
-                    if (field == null) {
-                        int64 id;
-                        if (!parse_decimal (filter.value, out id))
-                            throw new DatabaseError.INVALID_VALUE ("Identifiant invalide");
-                        parameters += id.to_string ();
-                    } else {
-                        parameters += field.normalize (filter.value);
-                    }
-                    where.append_printf (" %s $%d", filter.sql_operator (), parameters.length);
-                }
-            }
+            var where = new StringBuilder (where_clause (filters, aliases, joins, ref parameters, base_only));
             foreach (var membership in memberships) {
                 if (membership.relation.source != this)
                     throw new DatabaseError.INVALID_MODEL ("La relation appartient à un autre modèle source");
@@ -1066,6 +1134,124 @@ namespace ValaReborn {
             return db.query (select.str + " FROM " + table + " AS t0" + joins.str + where.str
                 + " ORDER BY " + sort + direction + null_order
                 + (order_by == "id" ? "" : ", t0.id DESC") + " LIMIT $1 OFFSET $2", parameters);
+        }
+
+        /** Group columns precede aggregate values, both in the caller's order. */
+        public GenericArray<Row> aggregate_where (Database db, Aggregate[] metrics, Filter[] filters = {},
+                                                  string[] group_by = {}) throws DatabaseError {
+            if (metrics.length == 0)
+                throw new DatabaseError.INVALID_VALUE ("Au moins une agrégation est requise");
+            var aliases = new HashTable<string, string> (str_hash, str_equal);
+            var joins = new StringBuilder ();
+            string[] groups = {}, selected = {};
+            foreach (var path in group_by)
+                groups += resolve_column (path, aliases, joins, null);
+            foreach (var metric in metrics) {
+                unowned Field? field = null;
+                string column = metric.column == null ? "*" : resolve_column (metric.column, aliases, joins, out field);
+                if (metric.function != AggregateFunction.COUNT && metric.column == null)
+                    throw new DatabaseError.INVALID_VALUE ("Colonne d’agrégation obligatoire");
+                string function;
+                switch (metric.function) {
+                    case AggregateFunction.COUNT: function = "COUNT"; break;
+                    case AggregateFunction.MIN: function = "MIN"; break;
+                    case AggregateFunction.MAX: function = "MAX"; break;
+                    case AggregateFunction.SUM: function = "SUM"; break;
+                    case AggregateFunction.AVG: function = "AVG"; break;
+                    default: throw new DatabaseError.INVALID_VALUE ("Agrégation inconnue");
+                }
+                if ((metric.function == AggregateFunction.SUM || metric.function == AggregateFunction.AVG)
+                    && field != null && !(field is IntegerField) && !(field is ForeignKey))
+                    throw new DatabaseError.INVALID_VALUE ("L’agrégation requiert un entier");
+                selected += function + "(" + column + ")";
+            }
+            string?[] parameters = {};
+            var where = where_clause (filters, aliases, joins, ref parameters, false);
+            var grouped = string.joinv (", ", groups);
+            var columns = (groups.length == 0 ? "" : grouped + ", ") + string.joinv (", ", selected);
+            return db.query ("SELECT " + columns + " FROM " + table + " AS t0" + joins.str + where
+                + (groups.length == 0 ? "" : " GROUP BY " + grouped), parameters);
+        }
+
+        private string where_clause (Filter[] filters, HashTable<string, string> aliases, StringBuilder joins,
+                                     ref string?[] parameters, bool base_only) throws DatabaseError {
+            var where = new StringBuilder ();
+            foreach (var filter in filters) {
+                where.append (where.len == 0 ? " WHERE " : " AND ");
+                where.append (filter_sql (filter, aliases, joins, ref parameters, base_only, 0));
+            }
+            return where.str;
+        }
+
+        private string filter_sql (Filter filter, HashTable<string, string> aliases, StringBuilder joins,
+                                   ref string?[] parameters, bool base_only, uint depth) throws DatabaseError {
+            if (depth > 16)
+                throw new DatabaseError.INVALID_VALUE ("Groupement de filtres trop profond");
+            if (filter.alternatives != null) {
+                var branches = new StringBuilder ();
+                foreach (var alternative in filter.alternatives) {
+                    if (branches.len != 0)
+                        branches.append (filter.conjunction ? " AND " : " OR ");
+                    branches.append (filter_sql (alternative, aliases, joins, ref parameters, base_only, depth + 1));
+                }
+                return branches.len == 0 ? (filter.conjunction ? "1 = 1" : "1 = 0") : "(" + branches.str + ")";
+            }
+            if (base_only && filter.column != "id" && !field_by_name.contains (filter.column))
+                throw new DatabaseError.INVALID_VALUE ("Colonne inconnue : " + filter.column);
+            unowned Field? field;
+            var column = resolve_column (filter.column, aliases, joins, out field);
+            if (filter.values != null) {
+                var items = new StringBuilder ();
+                bool includes_null = false;
+                foreach (var value in filter.values) {
+                    if (value == null) {
+                        includes_null = true;
+                        continue;
+                    }
+                    string parameter = bind_filter (normalize_filter (field, value), ref parameters);
+                    if (items.len != 0)
+                        items.append (", ");
+                    items.append (parameter);
+                }
+                if (items.len == 0)
+                    return includes_null ? column + " IS NULL" : "1 = 0";
+                string condition = column + " IN (" + items.str + ")";
+                return includes_null ? "(" + condition + " OR " + column + " IS NULL)" : condition;
+            }
+            if (filter.value == null) {
+                if (!filter.accepts_null ())
+                    throw new DatabaseError.INVALID_VALUE ("Valeur obligatoire pour le filtre : " + filter.column);
+                return column + (filter.operation == FilterOperator.EQUAL ? " IS NULL" : " IS NOT NULL");
+            }
+            string? value;
+            if (filter.matches_text ()) {
+                if (!(field is TextField) || !filter.value.validate () || filter.value == "")
+                    throw new DatabaseError.INVALID_VALUE ("Motif LIKE invalide pour : " + filter.column);
+                value = filter.value;
+            } else {
+                value = normalize_filter (field, filter.value);
+            }
+            return column + " " + filter.sql_operator () + " " + bind_filter (value, ref parameters);
+        }
+
+        private static string bind_filter (string? value, ref string?[] parameters) throws DatabaseError {
+            if (parameters.length >= 999)
+                throw new DatabaseError.INVALID_VALUE ("Trop de paramètres de filtre");
+            string?[] expanded = new string?[parameters.length + 1];
+            for (int i = 0; i < parameters.length; i++)
+                expanded[i] = parameters[i];
+            expanded[parameters.length] = value;
+            parameters = (owned) expanded;
+            return "$%d".printf (parameters.length);
+        }
+
+        private static string? normalize_filter (Field? field, string value) throws DatabaseError {
+            if (field != null)
+                return field.normalize (value);
+            int64 id;
+            if (!parse_decimal (value, out id))
+                throw new DatabaseError.INVALID_VALUE ("Identifiant invalide");
+            return id.to_string ();
         }
 
         private string resolve_column (string path, HashTable<string, string> aliases, StringBuilder joins,

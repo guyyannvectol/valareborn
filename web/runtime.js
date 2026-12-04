@@ -149,39 +149,74 @@ function mountPage(page, restored = new Map()) {
     const duplicates = new Set();
     let socket;
     let connected;
+    let circuitReady = false;
+    let circuitRetry;
+    let circuitDelay = 250;
+    const resumable = page.dataset.vrTicket?.startsWith("r.v1.");
+    if (resumable) page.dataset.vrDisconnected = "";
+
+    function connectCircuit() {
+        const url = new URL(`/_vr/socket?${page.dataset.vrTicket}`, location.href);
+        url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+        const current = new WebSocket(url);
+        const initializedViews = new Set();
+        socket = current;
+        connected = new Promise(resolve => {
+            current.addEventListener("open", resolve, { once: true });
+            current.addEventListener("close", resolve, { once: true });
+        });
+        if (!resumable) current.addEventListener("open", () => {
+            for (const [id, view] of serverViews) {
+                if (!view.hasChildNodes()) current.send(`${id}:0`);
+            }
+        }, options);
+        current.addEventListener("message", ({ data }) => {
+            if (resumable && data === "ready\n") {
+                circuitReady = true;
+                circuitDelay = 250;
+                delete page.dataset.vrDisconnected;
+                for (const id of serverViews.keys()) {
+                    if (!initializedViews.has(id)) current.send(`${id}:0`);
+                }
+                return;
+            }
+            const delimiter = data.indexOf("\n");
+            const id = data.slice(0, delimiter);
+            const view = serverViews.get(id);
+            if (view) {
+                if (resumable) initializedViews.add(id);
+                updateView(view, data.slice(delimiter + 1));
+            }
+        }, options);
+        current.addEventListener("close", event => {
+            circuitReady = false;
+            page.dataset.vrDisconnected = "";
+            for (const view of serverViews.values()) disable(view);
+            if (resumable && event.code !== 1008) {
+                circuitRetry = setTimeout(connectCircuit, circuitDelay);
+                circuitDelay = Math.min(circuitDelay * 2, 5000);
+            }
+        }, options);
+    }
 
     function mountServer(element) {
         const id = element.dataset.vrComponent;
         serverViews.set(id, element.firstElementChild);
+        if (resumable && !circuitReady) disable(element.firstElementChild);
         if (!socket) {
-            const url = new URL(`/_vr/socket?${page.dataset.vrTicket}`, location.href);
-            url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-            socket = new WebSocket(url);
-            connected = new Promise(resolve => {
-                socket.addEventListener("open", resolve, { once: true });
-                socket.addEventListener("close", resolve, { once: true });
-            });
-            socket.addEventListener("open", () => {
-                for (const [mountedId, view] of serverViews) {
-                    if (!view.hasChildNodes()) socket.send(`${mountedId}:0`);
-                }
-            }, options);
-            socket.addEventListener("message", ({ data }) => {
-                const delimiter = data.indexOf("\n");
-                const view = serverViews.get(data.slice(0, delimiter));
-                if (view) updateView(view, data.slice(delimiter + 1));
-            }, options);
-            socket.addEventListener("close", () => {
-                page.dataset.vrDisconnected = "";
-                for (const view of serverViews.values()) disable(view);
-            }, options);
-        } else if (socket.readyState === WebSocket.OPEN && !element.firstElementChild.hasChildNodes()) {
+            connectCircuit();
+        } else if (socket.readyState === WebSocket.OPEN &&
+                   (resumable ? circuitReady : !element.firstElementChild.hasChildNodes())) {
             socket.send(`${id}:0`);
         } else if (socket.readyState >= WebSocket.CLOSING) {
             disable(element.firstElementChild);
         }
         return async (eventId, payload) => {
-            await connected;
+            if (resumable) {
+                if (!circuitReady) return;
+            } else {
+                await connected;
+            }
             if (controller.signal.aborted) return;
             if (socket.readyState === WebSocket.OPEN)
                 socket.send(payload === "" ? `${id}:${eventId}` : `${id}:${eventId}:${payload}`);
@@ -272,6 +307,7 @@ function mountPage(page, restored = new Map()) {
         snapshot: () => Array.from(wasmStates, ([key, state]) => [key, state()]),
         unmount() {
             controller.abort();
+            clearTimeout(circuitRetry);
             socket?.close();
         },
     };
@@ -335,7 +371,8 @@ window.addEventListener("pagehide", event => {
     if (event.persisted) mounted.unmount();
 });
 window.addEventListener("pageshow", event => {
-    if (event.persisted && page.hasAttribute("data-vr-ticket")) location.reload();
+    if (event.persisted && page.hasAttribute("data-vr-ticket") && !page.dataset.vrTicket.startsWith("r.v1."))
+        location.reload();
     else if (event.persisted) mounted = mountPage(page);
 });
 

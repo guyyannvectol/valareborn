@@ -20,27 +20,30 @@ validation complète et revue de la proposition.
 - Distribution : paquet Debian, archive source, extension VSCodium et CI de
   validation.
 
+## En développement après la 0.13.0
+
+- Reprise Redis des pages publiques qui déclarent un état sérialisable ;
+  les autres circuits vivent en mémoire.
+- Formulaires JSON et multipart sur les routes qui les activent, et remise
+  des codes de compte via un relais sendmail configurable.
+- Filtres `OR` et `IN`, agrégations, transactions, migrations de données et
+  changement d’unicité explicite des index.
+- Layouts statiques à slots, champs `bool` dans les pages WebAssembly,
+  permissions par enregistrement et journal des mutations de l’admin.
+
 ## Limites connues
 
-- Les changements de type ou de nullabilité, la modification d’une unicité
-  existante et les reprises de données nécessitent des migrations manuelles.
-- L’ORM prend en charge les comparaisons et les motifs `LIKE`, sans `IN`,
-  `OR`, agrégations ni API transactionnelle de haut niveau.
-- Les circuits serveur vivent en mémoire : pas de reprise après déconnexion,
-  pas d’état partagé par Redis, et perte de l’état si l’instance tombe.
-- Le sous-ensemble WebAssembly accepte des champs entiers ou une liste
-  `VrListItem[]`, avec des limites de taille et sans API GObject, réseau ou DOM.
-- Les permissions par objet et le journal d’audit de l’administration
-  restent à étudier.
-- Les formulaires acceptent uniquement `application/x-www-form-urlencoded`
-  (64 Kio), sans multipart, fichier ni corps JSON.
+- Les changements de type ou de nullabilité nécessitent toujours des
+  migrations SQL spécifiques à chaque moteur.
+- WebAssembly automatique reste un sous-ensemble portable, sans accès
+  direct à GObject, au réseau ou au DOM.
 - La production s’appuie sur Nginx pour TLS et les limites de débit. Les
   métriques SQL exposées sont celles de la démonstration.
 - Le rechargement automatique est prévu pour Linux et WSL 2 ; le code natif
   n’est pas remplacé à chaud.
-- Absents du périmètre actuel : i18n, e-mail, tâches de fond, stockage de
-  médias, recherche plein texte, layouts/slots, conteneur d’injection de
-  dépendances et rendu en streaming.
+- Absents du périmètre actuel : i18n, tâches de fond, stockage de médias,
+  recherche plein texte, conteneur d’injection de dépendances et rendu en
+  streaming.
 
 ## Prochaines versions
 

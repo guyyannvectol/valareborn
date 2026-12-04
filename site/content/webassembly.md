@@ -50,7 +50,7 @@ build de cette page n’utilise aucun outil WebAssembly.
 
 ## Sous-ensemble de compilation automatique
 
-- Sans `@state`, le chemin du compteur accepte plusieurs champs `int`,
+- Sans `@state`, le chemin du compteur accepte plusieurs champs `int` ou `bool`,
   des interpolations `{{ champ.to_string () }}` et des clics sans donnée.
   Avec plusieurs champs, renommer ou réordonner les déclarations rend
   l’ancien état incompatible avec le nouveau module.

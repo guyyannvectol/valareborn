@@ -2,7 +2,7 @@ FROM debian:trixie-slim AS build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
        build-essential clang lld wasi-libc meson ninja-build pkg-config python3 valac \
-       libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev \
+       libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .

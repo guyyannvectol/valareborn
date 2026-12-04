@@ -37,12 +37,13 @@ async function observeSockets(page) {
         sockets.get(requestId).frames.push(response.payloadData);
     });
     cdp.on("Network.webSocketClosed", ({ requestId }) => { sockets.get(requestId).closed = true; });
-    return async matches => {
-        const existing = [...sockets.values()].find(socket => socket.status && matches(socket.url));
+    return async (matches, previous) => {
+        const accepts = socket => socket !== previous && socket.status && matches(socket.url);
+        const existing = [...sockets.values()].find(accepts);
         if (existing) return existing;
         // CDP notifications can arrive after page.evaluate reports that a socket opened.
         for await (const [socket] of on(events, "handshake", { signal: AbortSignal.timeout(10000) })) {
-            if (matches(socket.url)) return socket;
+            if (accepts(socket)) return socket;
         }
     };
 }
@@ -158,7 +159,22 @@ async function openVisitors(browser, address) {
 
 async function validate(browser) {
     const visitors = await openVisitors(browser, origin);
-    const [a, b] = visitors;
+    const recoverable = await visitors[0].context.newPage();
+    recoverable.setDefaultTimeout(10000);
+    const recoveryHandshake = await observeSockets(recoverable);
+    const recoveryResponse = await recoverable.goto(origin + "/reprise/");
+    assert(recoveryResponse.ok());
+    const ticket = await recoverable.locator("#vr-page").getAttribute("data-vr-ticket");
+    assert.match(ticket, /^r\.v1\.[a-f0-9]{64}$/);
+    const matchesRecovery = url => url.pathname === "/_vr/socket" && url.search.slice(1) === ticket;
+    const originalSocket = await recoveryHandshake(matchesRecovery);
+    assert.equal(originalSocket.status, 101);
+    await recoverable.waitForFunction(() => !document.querySelector("#vr-page").hasAttribute("data-vr-disconnected"));
+    await click(counter(recoverable), 1);
+    await recoverable.evaluate(() => { window.vrRecoveredWithoutReload = true; });
+    const a = visitors.find(visitor => visitor.instance === originalSocket.instance);
+    const b = visitors.find(visitor => visitor !== a);
+    assert(a && b);
     await click(counter(a.page), 2);
     assert.equal(await counter(b.page).locator("output").textContent(), "1");
 
@@ -186,6 +202,13 @@ async function validate(browser) {
 
     assert(!a.active.closed && !b.active.closed);
     execFileSync(stopCommand[0], [...stopCommand.slice(1), a.instance], { stdio: "inherit", timeout: 45000 });
+    const recovered = await recoveryHandshake(matchesRecovery, originalSocket);
+    assert.equal(recovered.status, 101);
+    assert.equal(recovered.instance, b.instance);
+    await recoverable.waitForFunction(() => !document.querySelector("#vr-page").hasAttribute("data-vr-disconnected"));
+    assert.equal(await counter(recoverable).locator("output").textContent(), "1");
+    assert.equal(await recoverable.evaluate(() => window.vrRecoveredWithoutReload), true);
+    await click(counter(recoverable), 2);
     await click(counter(b.page), 2);
     assert(!b.active.closed, "Le circuit du visiteur sur l’instance restante doit rester ouvert");
     await a.page.locator("#vr-page[data-vr-disconnected]").waitFor();
