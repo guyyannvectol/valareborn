@@ -17,6 +17,7 @@ VERSION = "@VR_VERSION@"
 TOOLS_DIR = "@VR_TOOLS_DIR@"
 SNAPSHOT_V1 = "valareborn-model-snapshot\t1"
 SNAPSHOT_V2 = "valareborn-model-snapshot\t2"
+SNAPSHOT_V3 = "valareborn-model-snapshot\t3"
 IDENTIFIER = re.compile(r"[a-z][a-z0-9_]{0,62}")
 
 
@@ -273,8 +274,10 @@ def read_snapshot(path):
         lines = path.read_text(encoding="ascii").removesuffix("\n").split("\n")
     except UnicodeError as error:
         raise RuntimeError(f"{path} : l’instantané doit être en ASCII") from error
-    if lines[0] not in (SNAPSHOT_V1, SNAPSHOT_V2):
+    index_records = {SNAPSHOT_V1: (), SNAPSHOT_V2: ("index",), SNAPSHOT_V3: ("index", "unique_index")}
+    if lines[0] not in index_records:
         raise RuntimeError(f"{path} : format ou version d’instantané inconnu")
+    allowed_index_records = index_records[lines[0]]
 
     tables = {}
     relations = {}
@@ -300,14 +303,14 @@ def read_snapshot(path):
                 if not IDENTIFIER.fullmatch(table) or table == "vr_migrations" or table in relations:
                     raise ValueError(f"table de liaison invalide ou en double : {table!r}")
                 relations[table] = (source, target)
-            elif record == "index" and lines[0] == SNAPSHOT_V2 and len(values) >= 3:
+            elif record in allowed_index_records and len(values) >= 3:
                 table, name, *columns = values
                 if (not IDENTIFIER.fullmatch(name) or name == "vr_migrations"
                         or name.startswith("sqlite_") or name in indexes):
                     raise ValueError(f"index invalide ou en double : {name!r}")
                 if len(set(columns)) != len(columns):
                     raise ValueError(f"colonnes en double dans l’index {name}")
-                indexes[name] = (table, columns)
+                indexes[name] = (table, columns, record == "unique_index")
             else:
                 raise ValueError("entrée d’instantané inconnue ou mal formée")
         except ValueError as error:
@@ -322,7 +325,7 @@ def read_snapshot(path):
     for table, (source, target) in relations.items():
         if table in tables or source not in tables or target not in tables:
             raise RuntimeError(f"{path} : relation incohérente : {table}")
-    for name, (table, columns) in indexes.items():
+    for name, (table, columns, _) in indexes.items():
         if name in tables or name in relations:
             raise RuntimeError(f"{path} : nom d’index déjà utilisé : {name}")
         if table not in tables or any(column != "id" and column not in tables[table] for column in columns):
@@ -479,9 +482,9 @@ def migration_operations(previous, current, renames, defaults, *, check):
     for name in sorted(old_indexes):
         if name not in indexes:
             raise RuntimeError(f"index supprimé ou renommé : {name} ; migration manuelle requise")
-        table, columns = old_indexes[name]
+        table, columns, unique = old_indexes[name]
         mapping = column_renames.get(table, {})
-        if (table, [mapping.get(column, column) for column in columns]) != indexes[name]:
+        if (table, [mapping.get(column, column) for column in columns], unique) != indexes[name]:
             raise RuntimeError(f"index modifié : {name} ; migration manuelle requise")
 
     # Indexes may reference tables or columns added by this same migration.
@@ -496,11 +499,12 @@ def migration_operations(previous, current, renames, defaults, *, check):
         if name in used_names:
             raise RuntimeError(f"nom d’index de liaison déjà utilisé : {name}")
         used_names.add(name)
-        new_indexes[name] = (table, ["target_id"])
+        new_indexes[name] = (table, ["target_id"], False)
 
-    for name, (table, columns) in sorted(new_indexes.items()):
+    for name, (table, columns, unique) in sorted(new_indexes.items()):
         arguments = ", ".join(f'"{column}"' for column in columns)
-        operations.append(f'        new SchemaOperation.create_index ("{table}", "{name}", {{ {arguments} }})')
+        constructor = "create_unique_index" if unique else "create_index"
+        operations.append(f'        new SchemaOperation.{constructor} ("{table}", "{name}", {{ {arguments} }})')
     return operations
 
 
