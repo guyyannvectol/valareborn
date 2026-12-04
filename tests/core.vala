@@ -428,6 +428,10 @@ private void database () {
         assert (linked.length == 1 && linked[0].get_integer (0) == second);
         var by_title = model.list_where (db, { new Filter.like ("title", "Par%") });
         assert (by_title.length == 1 && by_title[0].get (1) == "Parent");
+        var equality = model.list_where (db, { new Filter ("title", "Parent") });
+        assert (equality.length == 1 && equality[0].get (1) == "Parent");
+        var not_matching = model.list_where (db, { new Filter.not_like ("title", "Par%") });
+        assert (not_matching.length == 0);
         var nested = items.list_related_where (db, { "record_id.title" }, 10, 0,
             { new Filter.like ("record_id.title", "Par%") });
         assert (nested.length == 1 && nested[0].get (4) == "Parent");
