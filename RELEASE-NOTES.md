@@ -22,18 +22,20 @@ La démo expose un compteur sur `/reprise/` quand Redis est configuré.
 
 ## Formulaires JSON et multipart
 
-Les routes qui activent les formulaires acceptent `application/json` et
-`multipart/form-data` en plus de `application/x-www-form-urlencoded`. La
-validation JSON utilise JSON-GLib 1.8 ou supérieur. Les pages interactives
+Les routes peuvent autoriser `application/json` et `multipart/form-data`
+avec `FormData.read_with_encodings`. `FormData.read` continue d’accepter
+uniquement `application/x-www-form-urlencoded`. La validation JSON utilise
+JSON-GLib 1.8 ou supérieur. Les pages interactives
 peuvent aussi transmettre le corps d’une réponse HTTP de même origine
 (`text/plain`) à un gestionnaire via `data-vr-fetch`.
 
 ## Changements de colonnes et migrations de données
 
-`SchemaOperation.change_column` modifie le type ou la nullabilité d’une colonne
-texte ou entière. `valareborn makemigrations --change-column` génère la
-migration correspondante. Les conversions qui ne peuvent pas être effectuées
-sans perte nécessitent une reprise de données préalable via
+`Migration.change_column` modifie le type ou la nullabilité d’une colonne
+texte ou entière, ainsi que la longueur maximale du texte.
+`valareborn makemigrations --change-column` génère la migration correspondante.
+Les conversions qui ne peuvent pas être effectuées sans perte nécessitent une
+reprise de données préalable via
 `Migration.data(n, connection => { ... })`.
 
 La reconstruction SQLite est réservée aux tables qui correspondent au schéma de
@@ -50,10 +52,9 @@ modèle déclaré.
 ## Mise à niveau depuis 0.13.0
 
 Aucune migration n’est obligatoire pour continuer à utiliser un projet 0.13.0.
-La reprise des circuits nécessite Redis et une déclaration explicite. Les
-routes qui activent déjà le traitement des formulaires reconnaissent les
-types JSON et multipart. Pour générer une migration de changement de
-colonne, demandez-la explicitement avec `--change-column`.
+La reprise des circuits nécessite Redis et une déclaration explicite. Le
+traitement JSON et multipart est activé par route. Pour générer une migration
+de changement de colonne, demandez-la explicitement avec `--change-column`.
 
 | Fichier | Usage |
 | --- | --- |
