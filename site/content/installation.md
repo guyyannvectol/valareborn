@@ -12,7 +12,7 @@ Vous pouvez lire la documentation depuis n’importe quel navigateur moderne. Po
 
 ## Récupérer les sources
 
-Pour les parcours avancés, téléchargez [l’archive source de ValaReborn 0.11.0](https://github.com/guyyannvectol/valareborn/releases/download/v0.11.0/valareborn-0.11.0.tar.gz) et [sa somme SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v0.11.0/valareborn-0.11.0.tar.gz.sha256), ou récupérez un checkout de [ValaReborn sur GitHub](https://github.com/guyyannvectol/valareborn). Placez-vous à la racine du dossier qui contient `meson.build` et `Dockerfile`. L’historique Git est nécessaire pour [valider une version complète](/docs/validation/).
+Pour les parcours avancés, téléchargez [l’archive source de ValaReborn 0.12.0](https://github.com/guyyannvectol/valareborn/releases/download/v0.12.0/valareborn-0.12.0.tar.gz) et [sa somme SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v0.12.0/valareborn-0.12.0.tar.gz.sha256), ou récupérez un checkout de [ValaReborn sur GitHub](https://github.com/guyyannvectol/valareborn). Placez-vous à la racine du dossier qui contient `meson.build` et `Dockerfile`. L’historique Git est nécessaire pour [valider une version complète](/docs/validation/).
 
 Si vous mettez à niveau une démo existante, [sauvegardez sa base avant le premier démarrage](/docs/donnees/).
 
