@@ -3,63 +3,78 @@ using ValaReborn;
 int main (string[] args) {
     try {
         var projects = new Model ("projects", "Projets", { new TextField ("name", "Nom") });
-        var old_tasks = new Model.with_fields ("tasks", "Tâches", {
+        var tasks_at_creation = new Model.with_fields ("tasks", "Tâches", {
+            new TextField ("title", "Titre"),
+            new ForeignKey ("project_id", "Projet", projects)
+        });
+        var tasks = new Model.with_fields ("tasks", "Tâches", {
             new TextField ("title", "Titre"),
             new ForeignKey ("project_id", "Projet", projects),
-            new TextField.optional ("notes", "Notes", 120)
+            new TextField ("status", "Statut", 20)
         });
+        tasks.add_index ("tasks_title_idx", { "title" });
         #if CANDIDATE
-            var tasks = new Model.with_fields ("tasks", "Tâches", {
-                new TextField ("title", "Titre"),
-                new ForeignKey ("project_id", "Projet", projects),
-                new TextField.optional ("notes", "Notes", 120),
-                new BooleanField ("archived", "Archivée"),
-                new IntegerField ("priority", "Priorité"),
-                new TextField ("status", "Statut", 20)
-            });
+            tasks.add_unique_index ("tasks_project_title_unique", { "project_id", "title" });
         #endif
         if (args[1] == "snapshot") {
-            #if CANDIDATE
-                print ("%s", ModelSnapshot.capture ({ projects, tasks }));
-            #else
-                print ("%s", ModelSnapshot.capture ({ projects, old_tasks }));
-            #endif
+            print ("%s", ModelSnapshot.capture ({ projects, tasks }));
             return 0;
         }
 
         string? dsn = Environment.get_variable ("VR_DATABASE_URL");
         var db = dsn == null ? new Database.sqlite ("project.sqlite") : new Database.postgres (dsn);
-        Migration[] history = { projects.create_table (1), old_tasks.create_table (2) };
+        Migration[] history = { projects.create_table (1), tasks_at_creation.create_table (2),
+            new Migration.schema (3, {
+                new SchemaOperation.add_required_text_column ("tasks", "status", 20, "À relire"),
+                new SchemaOperation.create_index ("tasks", "tasks_title_idx", { "title" })
+            }) };
         if (args[1] == "seed") {
             db.migrate (history);
             string project = projects.insert (db, { "Refonte" }).to_string ();
-            old_tasks.insert (db, { "Maquette", project, "Relue" });
+            tasks.insert (db, { "Maquette", project, "Relue" });
+            db.query ("INSERT INTO tasks (title, project_id) VALUES ('Maquette', $1)", { project });
             return 0;
         }
         if (args[1] == "before-upgrade") {
-            var existing = db.query ("SELECT notes FROM tasks");
-            assert (existing.length == 1 && existing[0].get (0) == "Relue");
-            assert (db.query ("SELECT version FROM vr_migrations").length == 2);
+            var existing = db.query ("SELECT title, status FROM tasks ORDER BY id");
+            assert (existing.length == 2 && existing[0].get (0) == "Maquette" && existing[0].get (1) == "Relue"
+                && existing[1].get (0) == "Maquette" && existing[1].get (1) == "À relire");
+            assert (db.query ("SELECT version FROM vr_migrations").length == 3);
+            return 0;
+        }
+        if (args[1] == "resolve-duplicate") {
+            db.query ("UPDATE tasks SET title = 'Prototype' WHERE id = 2");
             return 0;
         }
         #if REVIEWED
+            history += migration_4 ();
+            if (args[1] == "conflict") {
+                try {
+                    db.migrate (history);
+                    assert_not_reached ();
+                } catch (DatabaseError.CONSTRAINT expected) {}
+                return 0;
+            }
             if (args[1] == "migrate") {
-                history += migration_3 ();
                 db.migrate (history);
                 return 0;
             }
             if (args[1] == "verify") {
-                var existing = db.query ("SELECT t.title, t.notes, p.name, t.archived, t.priority, t.status FROM tasks t"
-                    + " JOIN projects p ON t.project_id = p.id");
-                assert (existing.length == 1 && existing[0].get (0) == "Maquette" && existing[0].get (1) == "Relue"
-                    && existing[0].get (2) == "Refonte" && existing[0].get_boolean (3) == false
-                    && existing[0].get_integer (4) == 3 && existing[0].get (5) == "À relire");
+                var existing = db.query ("SELECT t.title, t.status, p.name FROM tasks t"
+                    + " JOIN projects p ON t.project_id = p.id ORDER BY t.id");
+                assert (existing.length == 2 && existing[0].get (0) == "Maquette" && existing[0].get (1) == "Relue"
+                    && existing[1].get (0) == "Prototype" && existing[1].get (1) == "À relire");
+                assert (existing[0].get (2) == "Refonte" && existing[1].get (2) == "Refonte");
                 var applied = db.query ("SELECT version FROM vr_migrations ORDER BY version");
-                assert (applied.length == 3 && applied[2].get_integer (0) == 3);
-                db.query ("INSERT INTO tasks (title, project_id) VALUES ('Suivi', 1)");
-                var defaults = db.query ("SELECT archived, priority, status FROM tasks WHERE title = 'Suivi'");
-                assert (defaults.length == 1 && defaults[0].get_boolean (0) == false
-                    && defaults[0].get_integer (1) == 3 && defaults[0].get (2) == "À relire");
+                assert (applied.length == 4 && applied[3].get_integer (0) == 4);
+                try {
+                    db.query ("INSERT INTO tasks (title, project_id) VALUES ('Maquette', 1)");
+                    assert_not_reached ();
+                } catch (DatabaseError.CONSTRAINT expected) {}
+                string other = projects.insert (db, { "Autre projet" }).to_string ();
+                db.query ("INSERT INTO tasks (title, project_id) VALUES ('Maquette', $1)", { other });
+                var added = db.query ("SELECT status FROM tasks WHERE project_id = $1", { other });
+                assert (added.length == 1 && added[0].get (0) == "À relire");
                 return 0;
             }
         #endif
