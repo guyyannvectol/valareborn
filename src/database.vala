@@ -226,7 +226,7 @@ namespace ValaReborn {
 
         /** Drops an index by name. Drop dependent indexes before their columns or tables. */
         public SchemaOperation.drop_index (string index_name) throws DatabaseError {
-            if (index_name == "vr_migrations")
+            if (index_name == "vr_migrations" || index_name.has_prefix ("sqlite_"))
                 throw new DatabaseError.MIGRATION ("Nom d’index réservé");
             string statement = "DROP INDEX " + quote_identifier (index_name);
             sqlite = statement;
@@ -237,6 +237,8 @@ namespace ValaReborn {
         public SchemaOperation.drop_column (string table, string column) throws DatabaseError {
             if (column == "id")
                 throw new DatabaseError.MIGRATION ("La colonne id ne peut pas être supprimée");
+            if (table.has_prefix ("sqlite_"))
+                throw new DatabaseError.MIGRATION ("Table réservée par SQLite : " + table);
             string statement = "ALTER TABLE %s DROP COLUMN %s".printf (
                 quote_table (table), quote_identifier (column));
             sqlite = statement;

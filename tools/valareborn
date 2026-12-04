@@ -257,8 +257,9 @@ def column_default(value):
 
 def drop_column(value):
     table, dot, column = value.partition(".")
-    if not dot or not all(IDENTIFIER.fullmatch(name) for name in (table, column)) or column == "id":
-        raise argparse.ArgumentTypeError("suppression attendue : TABLE.COLONNE (hors id)")
+    if (not dot or not all(IDENTIFIER.fullmatch(name) for name in (table, column))
+            or column == "id" or table == "vr_migrations" or table.startswith("sqlite_")):
+        raise argparse.ArgumentTypeError("suppression attendue : TABLE.COLONNE (hors id et table réservée)")
     return table, column
 
 
@@ -269,7 +270,7 @@ def drop_table(value):
 
 
 def drop_index(value):
-    if not IDENTIFIER.fullmatch(value) or value == "vr_migrations":
+    if not IDENTIFIER.fullmatch(value) or value == "vr_migrations" or value.startswith("sqlite_"):
         raise argparse.ArgumentTypeError("nom d’index à supprimer invalide")
     return value
 
