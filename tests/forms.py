@@ -57,7 +57,8 @@ def demo_forms(client):
     json_headers = {"Content-Type": "application/json"}
     preview = client.request(DEMO, data=b'{"titre":"JSON","quantite":4,"suivi":false}', headers=json_headers)
     assert "<dd>JSON</dd>" in preview and "<dd>4</dd>" in preview
-    for body in (b"x=1", b'{"a":1,"a":2}', b'{"a":{}}', b'{"a":"nul\\u0000"}', b'{"a":1} {"b":2}'):
+    for body in (b"x=1", b'{"a":1,"a":2}', b'{"a":{}}', b'{"a":"nul\\u0000"}', b'{"a":1} {"b":2}',
+                 b"{'a':1}", b'{/*comment*/"a":1}', b'{"a":01}', b'{"a":1,}'):
         client.request(DEMO, 400, body, headers=json_headers)
     multipart = (
         b'--vr-test\r\nContent-Disposition: form-data; name="titre"\r\n\r\nMultipart\r\n'

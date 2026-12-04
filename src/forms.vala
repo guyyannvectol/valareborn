@@ -158,11 +158,10 @@ namespace ValaReborn {
                 }
             }
             var parser = new Json.Parser ();
-            parser.set ("strict", true);
             uint members = 0;
             parser.object_member.connect (() => { members++; });
             try {
-                if (!parser.load_from_data (source))
+                if (!is_flat_json (source) || !parser.load_from_data (source))
                     return null;
             } catch (Error error) {
                 return null;
@@ -191,6 +190,35 @@ namespace ValaReborn {
                 form.entries.insert (name, text);
             }
             return form;
+        }
+
+        private static bool is_flat_json (string source) throws RegexError {
+            // JSON-GLib < 1.10 accepts additional syntaxes, including comments and single quotes.
+            // Match one member at a time to keep regex backtracking bounded by one token.
+            string space = "[ \\t\\r\\n]*";
+            string text = "\"(?:[^\"\\\\\\x00-\\x1f]++|\\\\(?:[\"\\\\/bfnrt]|u[0-9a-fA-F]{4}))*+\"";
+            string number = "-?(?:0|[1-9][0-9]*+)(?:\\.[0-9]++)?(?:[eE][+-]?[0-9]++)?";
+            var opening = new Regex ("\\A" + space + "\\{" + space);
+            var ending = new Regex ("\\G\\}" + space + "\\z");
+            var field = new Regex ("\\G" + space + text + space + ":" + space
+                + "(?:" + text + "|true|false|" + number + ")" + space);
+            MatchInfo match;
+            int position;
+            int length = source.length;
+            if (!opening.match (source, 0, out match))
+                return false;
+            match.fetch_pos (0, null, out position);
+            if (ending.match_full (source, length, position))
+                return true;
+            while (field.match_full (source, length, position, 0, out match)) {
+                match.fetch_pos (0, null, out position);
+                if (ending.match_full (source, length, position))
+                    return true;
+                if (position == length || source[position] != ',')
+                    return false;
+                position++;
+            }
+            return false;
         }
 
         private static string? decode_component (string source) {

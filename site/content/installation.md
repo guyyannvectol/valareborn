@@ -16,7 +16,7 @@ Pour les parcours avancés, récupérez un checkout de [ValaReborn sur GitHub](h
 
 Trois éléments sont à distinguer :
 
-- **Serveur et exporteur :** `valac`, un compilateur C, Meson ≥ 1.2, Ninja, `pkg-config`, GLib/GIO ≥ 2.70, libsoup 3, SQLite, libpq, libcrypto (OpenSSL ≥ 3) et JSON-GLib ≥ 1.10.
+- **Serveur et exporteur :** `valac`, un compilateur C, Meson ≥ 1.2, Ninja, `pkg-config`, GLib/GIO ≥ 2.70, libsoup 3, SQLite, libpq, libcrypto (OpenSSL ≥ 3) et JSON-GLib ≥ 1.8.
 - **Démo avec WebAssembly :** ajoutez Clang, `wasm-ld` et une libc pour WASI Preview 1. Python 3 sert aux tests et au rechargement de développement.
 - **Outils facultatifs :** l’[éditeur et le serveur de langage](/docs/editeurs/) aident à écrire du Vala. PostgreSQL et Redis ne sont pas nécessaires pour essayer la démo avec SQLite et les groupes WebSocket locaux.
 

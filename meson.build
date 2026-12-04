@@ -5,7 +5,7 @@ soup = dependency('libsoup-3.0')
 sqlite = dependency('sqlite3')
 postgres = dependency('libpq')
 crypto = dependency('libcrypto', version: '>=3.0')
-json = dependency('json-glib-1.0', version: '>=1.10')
+json = dependency('json-glib-1.0', version: '>=1.8')
 public_dependencies = [gio, soup]
 # Meson links the static library's private dependencies without exposing their Vala packages.
 core_dependencies = public_dependencies + [sqlite, postgres, crypto, json]
