@@ -238,29 +238,6 @@ namespace ValaReborn {
             Application.respond (message, failed ? 401 : 200, "text/html; charset=utf-8", admin_document (html.str));
         }
 
-        private static string? read_cookie (Soup.ServerMessage message, string name) {
-            var header = message.get_request_headers ().get_list ("Cookie");
-            if (header == null)
-                return null;
-            string? value = null;
-            string prefix = name + "=";
-            foreach (string entry in header.split (";")) {
-                string cookie = entry.strip ();
-                if (cookie.has_prefix (prefix)) {
-                    if (value != null)
-                        return null;
-                    value = cookie.substring (prefix.length);
-                }
-            }
-            return value;
-        }
-
-        private static void set_cookie (Application app, Soup.ServerMessage message, string name, string value,
-                                        string path, int max_age) {
-            message.get_response_headers ().append ("Set-Cookie",
-                "%s=%s; Path=%s; Max-Age=%d; HttpOnly; SameSite=Lax%s".printf (
-                    name, value, path, max_age, app.uses_https (message) ? "; Secure" : ""));
-        }
     }
 
     internal static string admin_document (string content) {

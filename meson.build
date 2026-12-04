@@ -17,7 +17,7 @@ runtime_resources = gnome.compile_resources('valareborn-runtime', 'web/runtime.x
 framework = static_library('valareborn',
   'src/render.vala', 'src/application.vala', 'src/http_router.vala', 'src/database.vala', 'src/auth.vala',
   'src/admin_auth.vala', 'src/admin.vala', 'src/channels.vala', 'src/database_executor.vala', 'src/forms.vala',
-  'src/development.vala', 'src/model_snapshot.vala',
+  'src/development.vala', 'src/model_snapshot.vala', 'src/public_accounts.vala',
   runtime_resources,
   dependencies: core_dependencies,
   include_directories: include_directories('.'),
@@ -122,6 +122,18 @@ if get_option('tests').disable_auto_if(meson.is_subproject()).allowed()
   test('core', core_test)
   python = find_program('python3')
   test_env = ['PYTHONDONTWRITEBYTECODE=1']
+  account_pages = []
+  foreach page : ['portal', 'verification', 'member']
+    account_pages += custom_target('Accounts page ' + page,
+      input: 'examples/accounts/' + page + '.vr',
+      output: 'accounts_' + page + '.vala',
+      command: [python, valareborn_page_compiler, '@INPUT@', '@OUTPUT@'],
+    )
+  endforeach
+  accounts_demo = executable('valareborn-accounts', 'examples/accounts/main.vala', account_pages,
+    dependencies: valareborn_dep)
+  test('public-accounts', python, args: [files('tests/public_accounts.py'), accounts_demo],
+    env: test_env, timeout: 60)
   test('migration-proposals', python,
     args: [files('tests/migration_proposals.py'), find_program('valac').full_path(), framework,
            files('tools/valareborn', 'tests/migration_proposals.vala')],

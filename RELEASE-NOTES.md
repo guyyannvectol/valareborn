@@ -1,36 +1,34 @@
-# ValaReborn 0.12.0
+# ValaReborn 0.13.0
 
-## Supprimer des colonnes, des index et des tables
+## Comptes utilisateurs publics
 
-`SchemaOperation` fournit `drop_index`, `drop_column` et `drop_table`.
-`valareborn makemigrations` ne déduit jamais une suppression : elle doit être
-déclarée avec `--drop-index`, `--drop-column` ou `--drop-table`. Sans option,
-la commande signale l’écart et n’écrit aucun fichier.
+`PublicAccountStore` ajoute l’inscription, la connexion, la déconnexion,
+la vérification d’adresse et la réinitialisation du mot de passe sur
+SQLite et PostgreSQL. Les comptes publics ont leurs propres sessions et
+n’accordent aucune permission dans l’administration.
 
-```sh
-valareborn makemigrations models.snapshot models.next.snapshot \
-    --drop-index tasks_notes_idx \
-    --drop-column tasks.notes \
-    --drop-table task_artifacts \
-    --version 8 --output migration_8.vala
-```
+`PublicAccountHttp` fournit les cookies de session et la vérification
+CSRF pour les formulaires de l’application. Les codes de vérification et
+de réinitialisation expirent et ne sont utilisables qu’une fois. Une
+réinitialisation invalide toutes les sessions du compte.
 
-Les tables de liaison `ManyToMany` se suppriment avec leur nom de table.
-Les index, les colonnes puis les tables sont exécutés dans cet ordre ; les
-tables sont ordonnées pour retirer d’abord celles qui en référencent d’autres.
-La suppression d’une table retire aussi ses index. Une déclaration en double,
-un élément encore présent ou un nom inconnu fait échouer la commande. Une
-table ou une relation conservée qui référence une table supprimée doit être
-traitée manuellement. `--check` accepte ces options sans écrire de fichier.
+L’[application de référence `.vr`](examples/accounts/README.md) montre
+l’intégralité du parcours jusqu’à une page privée. Elle affiche les codes
+dans le terminal pour les essais locaux ; chaque application choisit son
+moyen de les remettre à l’utilisateur.
 
-La 0.12.0 ne modifie pas le schéma par rapport à 0.11.0. Une base 0.11.0 peut
-donc être mise à niveau sans migration obligatoire ; la nouvelle version
-ajoute uniquement la possibilité de préparer explicitement une suppression.
+## Mise à niveau depuis 0.12.0
+
+Aucune migration n’est obligatoire pour continuer à utiliser un projet
+0.12.0. Pour ajouter les comptes publics, ajoutez
+`PublicAccountStore.migration(n)` à votre historique au prochain numéro
+disponible. Cette migration crée des tables distinctes et préserve les
+données et les sessions d’administration existantes.
 
 | Fichier | Usage |
 | --- | --- |
-| `valareborn_0.12.0_amd64.deb` | Installation sur Debian 13 amd64 ; le premier projet SSR démarre sans clone ni chaîne WebAssembly |
-| `valareborn-0.12.0.tar.gz` | Compilation depuis les sources |
-| `valareborn-pages-0.1.9.vsix` | Extension `.vr` pour VSCodium et VS Code, identique à celle du framework 0.11.0 |
+| `valareborn_0.13.0_amd64.deb` | Installation sur Debian 13 amd64 ; le premier projet SSR démarre sans clone ni chaîne WebAssembly |
+| `valareborn-0.13.0.tar.gz` | Compilation depuis les sources |
+| `valareborn-pages-0.1.9.vsix` | Extension `.vr` pour VSCodium et VS Code, version inchangée |
 
 Chaque fichier est accompagné de sa somme SHA-256 (`.sha256`).

@@ -1,0 +1,30 @@
+@component AccountVerification
+
+<h1>Vérifier votre adresse</h1>
+<p>Vous êtes connecté avec {{ email }}. Confirmez cette adresse pour accéder à l’espace privé.</p>
+<p role="status">{{ notice }}</p>
+<form method="post" action="/request-verification/">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button>Demander un code</button>
+</form>
+<form method="post" action="/verify/">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>Code reçu <input name="code" maxlength="64" required></label>
+    <button>Confirmer l’adresse</button>
+</form>
+<form method="post" action="/logout/">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button>Se déconnecter</button>
+</form>
+
+@code {
+    private string email;
+    private string csrf;
+    private string notice;
+
+    public AccountVerification (string email, string csrf, string notice) {
+        this.email = email;
+        this.csrf = csrf;
+        this.notice = notice;
+    }
+}
