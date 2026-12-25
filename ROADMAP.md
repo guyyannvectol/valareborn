@@ -4,7 +4,7 @@ Cette feuille de route décrit les prochaines étapes de ValaReborn.
 Les numéros de version sont indicatifs : une version n’est publiée qu’après
 validation complète et revue de la proposition.
 
-## État dans la 0.13.0
+## État dans la 0.14.0
 
 - Socle disponible : rendu statique, serveur interactif, WebAssembly et Auto ;
   pages `.vr`, routage HTTP, formulaires serveur, export statique et PWA.
@@ -20,7 +20,7 @@ validation complète et revue de la proposition.
 - Distribution : paquet Debian, archive source, extension VSCodium et CI de
   validation.
 
-## Périmètre de la 0.14.0
+### Ajouts de la 0.14.0
 
 - Filtres `OR` et `IN`, agrégations et transactions.
 - Layouts statiques à slots, permissions par enregistrement et journal des
@@ -30,10 +30,42 @@ validation complète et revue de la proposition.
   données, changements explicites de colonnes et d’unicité, champs `bool`
   dans les composants WebAssembly.
 
-## À départager après la 0.14.0
+## Pilote proposé pour la 0.15.0 : préparation de commande
 
-- Reprise des pages authentifiées, tâches de fond ou stockage des médias.
-  Choisir la prochaine priorité à partir d’un pilote applicatif.
+Avec la CLI de cette branche et les dépendances WebAssembly, remplacez
+`pages/home.vr` d’un projet neuf par [preparation.vr](examples/preparation.vr).
+Lancez `valareborn run`. Sur l’accueil, emballez quatre fois : le total
+reste à trois et la commande est prête. Retirez un carnet : elle repasse
+en cours. L’état est local au composant et disparaît au rechargement.
+Le libellé utilise `{{ ready ? "Prête" : "En cours" }}` : un champ `bool`
+et deux textes littéraux sans séquences d’échappement. Le rendu échappe
+les caractères HTML sur les deux hôtes.
+
+| Besoin du pilote | Base disponible | Critère pour la suite |
+| --- | --- | --- |
+| Composants comme dans Blazor | `Mount`, slots de `Layout` statique, modes serveur, WebAssembly et Auto | Réutiliser la ligne pour deux articles de quantités différentes et remonter le total au parent. |
+| Données et droits comme dans Django | ORM, transactions, comptes publics et permissions de l’admin | Enregistrer une commande côté serveur, contrôler son propriétaire et refuser une mise à jour concurrente obsolète sur SQLite et PostgreSQL. |
+| Reprise en production | Reconnexion Redis des pages publiques sans effets externes | Après coupure, relire la commande enregistrée avec une session valide ; vérifier aussi la déconnexion et l’absence de double écriture. |
+
+### Essais sur la branche de développement
+
+- Dans la démo, `/preparation/` monte deux instances de
+  [PackingLine](examples/packing_line.vr). Leur constructeur reçoit le nom
+  et la quantité. Le signal `quantity_changed` appelle `update_total` dans
+  [PackingOrder](examples/packing_order.vr). Pendant un événement serveur,
+  `request_render()` ajoute la vue du parent aux réponses si l’événement
+  est accepté. Les demandes répétées sont regroupées. Hors de ce traitement
+  synchrone, l’appel est sans effet. La commande de démonstration est en mémoire.
+- L’[espace privé](examples/accounts/README.md) réutilise ces composants,
+  recharge la commande dans une transaction et confirme la vue après commit.
+  La reprise privée expérimentale dépend de SQL. La session est contrôlée à
+  chaque action et reconnexion. Un conflit exige un nouveau clic ou, pour
+  le formulaire de secours, une nouvelle soumission après HTTP 409.
+
+Voir l’[audit Django et Blazor](AUDIT.md) pour les écarts et critères
+proposés jusqu’à la 1.0. Prochaine étape : mesurer le coût de reconstruction
+des arbres et tester l’évolution des lignes avant de généraliser la liaison
+bidirectionnelle ou de stabiliser le protocole privé.
 
 ## Limites connues
 
@@ -50,7 +82,7 @@ validation complète et revue de la proposition.
   recherche plein texte, conteneur d’injection de dépendances et rendu en
   streaming.
 
-## Prochaines versions
+## Historique
 
 ### 0.11.0 — Filtres ORM (implémenté en 0.11.0)
 

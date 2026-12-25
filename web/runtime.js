@@ -176,7 +176,15 @@ function mountPage(page, restored = new Map()) {
     let circuitReady = false;
     let circuitRetry;
     let circuitDelay = 250;
-    const resumable = page.dataset.vrTicket?.startsWith("r.v1.");
+    const privateCircuit = page.dataset.vrTicket?.startsWith("p.v1.");
+    const resumable = privateCircuit || page.dataset.vrTicket?.startsWith("r.v1.");
+    const status = privateCircuit && page.querySelector("[data-vr-circuit-status]");
+    let challenge;
+    let interrupted = false;
+    if (privateCircuit) {
+        for (const fallback of page.querySelectorAll("[data-vr-circuit-fallback]")) fallback.hidden = true;
+        if (status) status.textContent = "Connexion…";
+    }
     if (resumable) page.dataset.vrDisconnected = "";
 
     function connectCircuit() {
@@ -184,6 +192,7 @@ function mountPage(page, restored = new Map()) {
         url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
         const current = new WebSocket(url);
         const initializedViews = new Set();
+        const pendingViews = new Map();
         socket = current;
         connected = new Promise(resolve => {
             current.addEventListener("open", resolve, { once: true });
@@ -195,12 +204,22 @@ function mountPage(page, restored = new Map()) {
             }
         }, options);
         current.addEventListener("message", ({ data }) => {
-            if (resumable && data === "ready\n") {
+            if (privateCircuit && data.startsWith("ready\n")) {
+                const [, next, conflict] = data.split("\n");
+                for (const [view, html] of pendingViews) updateView(view, html);
+                pendingViews.clear();
+                if (status) status.textContent = conflict ? "Modification concurrente. Vérifiez les valeurs avant de réessayer."
+                    : interrupted ? "État rechargé. Vérifiez les valeurs avant de réessayer."
+                    : challenge ? "État confirmé." : "";
+                interrupted = false;
+                challenge = next;
+            }
+            if (resumable && data.startsWith("ready\n")) {
                 circuitReady = true;
                 circuitDelay = 250;
                 delete page.dataset.vrDisconnected;
                 for (const id of serverViews.keys()) {
-                    if (!initializedViews.has(id)) current.send(`${id}:0`);
+                    if (!privateCircuit && !initializedViews.has(id)) current.send(`${id}:0`);
                 }
                 return;
             }
@@ -209,11 +228,16 @@ function mountPage(page, restored = new Map()) {
             const view = serverViews.get(id);
             if (view) {
                 if (resumable) initializedViews.add(id);
-                updateView(view, data.slice(delimiter + 1));
+                if (privateCircuit) pendingViews.set(view, data.slice(delimiter + 1));
+                else updateView(view, data.slice(delimiter + 1));
             }
         }, options);
         current.addEventListener("close", event => {
             circuitReady = false;
+            interrupted = true;
+            if (status) status.textContent = event.code === 1008
+                ? "Accès interrompu. Rechargez la page pour vous reconnecter."
+                : "Connexion interrompue. Nouvelle tentative sans répéter la dernière action…";
             page.dataset.vrDisconnected = "";
             for (const view of serverViews.values()) disable(view);
             if (resumable && event.code !== 1008) {
@@ -242,8 +266,14 @@ function mountPage(page, restored = new Map()) {
                 await connected;
             }
             if (controller.signal.aborted) return;
-            if (socket.readyState === WebSocket.OPEN)
-                socket.send(payload === "" ? `${id}:${eventId}` : `${id}:${eventId}:${payload}`);
+            if (socket.readyState !== WebSocket.OPEN) return;
+            const event = payload === "" ? `${id}:${eventId}` : `${id}:${eventId}:${payload}`;
+            if (privateCircuit) {
+                circuitReady = false;
+                for (const view of serverViews.values()) disable(view);
+                if (status) status.textContent = "Confirmation en attente…";
+                socket.send(`${challenge}:${event}`);
+            } else socket.send(event);
         };
     }
 

@@ -259,6 +259,8 @@ def browser(source, demo, work, *, install_deps):
     from admin import Admin, serve
 
     chromium = install_chromium(work, install_deps=install_deps)
+    run(PYTHON, source / "tests/public_accounts.py", demo.parent / "valareborn-accounts",
+        env={**ENV, **chromium, "VR_ACCOUNTS_BROWSER": "1"})
     exported = work / "export"
     run(demo, "export", exported, cwd=work)
     port = free_port()

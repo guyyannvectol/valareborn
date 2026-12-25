@@ -338,7 +338,7 @@ namespace ValaReborn {
         private Sqlite.Database? sqlite_connection;
         private Postgres.Database? postgres_connection;
         private string connection_spec;
-        private bool is_postgres;
+        internal bool is_postgres;
         private bool sqlite_session_changed;
 
         public Database.sqlite (string path) throws DatabaseError {
