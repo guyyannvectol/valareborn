@@ -20,7 +20,14 @@ namespace ValaReborn {
         public Database db;
         public DatabaseExecutor executor;
         public PrivateLoader load;
-        private string scope;
+        public string scope;
+        public uint64 connects { get; private set; }
+        public uint64 events { get; private set; }
+        public uint64 conflicts { get; private set; }
+        public uint64 rejected { get; private set; }
+        public DatabaseTimings transactions = new DatabaseTimings ();
+        public DatabaseTimings renders = new DatabaseTimings ();
+        public DatabaseTimings durations = new DatabaseTimings ();
 
         public PrivatePage (string scope, Database db, DatabaseExecutor executor, owned PrivateLoader load) {
             this.scope = scope;
@@ -33,12 +40,63 @@ namespace ValaReborn {
             string prefix = "p.v1." + scope + "." + nonce;
             return prefix + "." + Hmac.compute_for_string (ChecksumType.SHA256, token.data, prefix);
         }
+
+        public void record_rejection () {
+            rejected++;
+        }
+
+        public void record_completion (bool is_event, bool conflict, int64 tx_us, int64 render_us, int64 total_us) {
+            if (is_event)
+                events++;
+            else
+                connects++;
+            if (conflict)
+                conflicts++;
+            transactions.record (tx_us);
+            renders.record (render_us);
+            durations.record (total_us);
+        }
+
+        public static void append_all_metrics (StringBuilder output, GenericArray<PrivatePage> pages) {
+            if (pages.length == 0)
+                return;
+            output.append ("# TYPE vr_private_connects_total counter\n");
+            foreach (var page in pages)
+                output.append_printf ("vr_private_connects_total{scope=\"%s\"} %" + uint64.FORMAT + "\n",
+                    page.scope, page.connects);
+            output.append ("# TYPE vr_private_events_total counter\n");
+            foreach (var page in pages)
+                output.append_printf ("vr_private_events_total{scope=\"%s\"} %" + uint64.FORMAT + "\n",
+                    page.scope, page.events);
+            output.append ("# TYPE vr_private_conflicts_total counter\n");
+            foreach (var page in pages)
+                output.append_printf ("vr_private_conflicts_total{scope=\"%s\"} %" + uint64.FORMAT + "\n",
+                    page.scope, page.conflicts);
+            output.append ("# TYPE vr_private_rejected_total counter\n");
+            foreach (var page in pages)
+                output.append_printf ("vr_private_rejected_total{scope=\"%s\"} %" + uint64.FORMAT + "\n",
+                    page.scope, page.rejected);
+            output.append ("# TYPE vr_private_transaction_microseconds histogram\n");
+            foreach (var page in pages)
+                page.transactions.append_metrics (output, "vr_private_transaction_microseconds",
+                    "scope=\"%s\"".printf (page.scope), false);
+            output.append ("# TYPE vr_private_render_microseconds histogram\n");
+            foreach (var page in pages)
+                page.renders.append_metrics (output, "vr_private_render_microseconds",
+                    "scope=\"%s\"".printf (page.scope), false);
+            output.append ("# TYPE vr_private_event_duration_microseconds histogram\n");
+            foreach (var page in pages)
+                page.durations.append_metrics (output, "vr_private_event_duration_microseconds",
+                    "scope=\"%s\"".printf (page.scope), false);
+        }
     }
 
     internal class PrivateReply : Object {
         public string revision;
         public string[] frames = {};
         public bool conflict;
+        public int64 transaction_us;
+        public int64 render_us;
 
         public static RenderedPage render (Mount root) throws DatabaseError {
             try {
@@ -91,35 +149,57 @@ namespace ValaReborn {
 
         private PrivateReply? execute (Database db, int id, int event_id, string payload) throws DatabaseError {
             PrivateReply? reply = null;
+            int64 render_us = 0;
+            int64 tx_started = get_monotonic_time ();
             db.transaction (connection => {
                 var account = new PublicAccountStore (connection).lock_session (token);
                 if (account == null || !account.email_verified)
                     return;
                 var view = page.load (connection, account);
+                int64 render_start = get_monotonic_time ();
                 var tree = PrivateReply.render (view.root);
-                reply = new PrivateReply ();
-                if (id != 0) {
-                    if (revision != view.revision) {
-                        reply.conflict = true;
-                    } else {
-                        if (tree.dispatch_event (id, event_id, payload).length == 0) {
-                            reply = null;
-                            return;
+                render_us += get_monotonic_time () - render_start;
+                try {
+                    reply = new PrivateReply ();
+                    if (id != 0) {
+                        if (revision != view.revision) {
+                            reply.conflict = true;
+                        } else {
+                            if (tree.dispatch_event (id, event_id, payload).length == 0) {
+                                reply = null;
+                                return;
+                            }
+                            view.save ();
+                            tree.dispose_page ();
+                            // Only return values read back from the database.
+                            view = page.load (connection, account);
+                            render_start = get_monotonic_time ();
+                            tree = PrivateReply.render (view.root);
+                            render_us += get_monotonic_time () - render_start;
                         }
-                        view.save ();
-                        // Only return values read back from the database.
-                        view = page.load (connection, account);
-                        tree = PrivateReply.render (view.root);
                     }
+                    reply.revision = view.revision;
+                    render_start = get_monotonic_time ();
+                    foreach (int key in tree.server_components.get_keys ()) {
+                        string? rendered = tree.initial_views.lookup (key);
+                        reply.frames += "%d\n%s".printf (key,
+                            rendered ?? tree.server_components.lookup (key).render ());
+                    }
+                    render_us += get_monotonic_time () - render_start;
+                } finally {
+                    tree.dispose_page ();
                 }
-                reply.revision = view.revision;
-                foreach (int key in tree.server_components.get_keys ())
-                    reply.frames += "%d\n%s".printf (key, tree.server_components.lookup (key).render ());
             });
+            if (reply != null) {
+                reply.transaction_us = get_monotonic_time () - tx_started;
+                reply.render_us = render_us;
+            }
             return reply;
         }
 
         private void submit (Soup.WebsocketConnection socket, int id, int event_id, string payload) {
+            int64 received_at = get_monotonic_time ();
+            bool is_event = id != 0;
             pending = new DatabaseJob (page.executor, page.db, db => execute (db, id, event_id, payload),
                 (result, error) => {
                     pending = null;
@@ -138,12 +218,15 @@ namespace ValaReborn {
                         foreach (string frame in reply.frames)
                             socket.send_text (frame);
                         socket.send_text ("ready\n" + challenge + (reply.conflict ? "\nconflict" : ""));
+                        page.record_completion (is_event, reply.conflict, reply.transaction_us,
+                            reply.render_us, get_monotonic_time () - received_at);
                     } catch (Error failure) {
                         socket.close (1011, "État indisponible");
                     }
                 });
             if (page.executor.submit (pending) != DatabaseAdmission.ACCEPTED) {
                 pending = null;
+                page.record_rejection ();
                 socket.close (1011, "Serveur occupé");
             }
         }

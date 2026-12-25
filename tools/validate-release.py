@@ -187,7 +187,7 @@ def postgres(directory):
     options = shlex.join(["-k", str(directory), "-c", "listen_addresses="])
     try:
         run(bin_dir / "pg_ctl", "-D", data, "-l", directory / "postgres.log", "-o", options, "-w", "start")
-        databases = ("core", "async_admin", "admin", "public_accounts")
+        databases = ("core", "async_admin", "admin", "public_accounts", "pilot_metrics")
         for name in databases:
             run(bin_dir / "createdb", "-h", directory, name)
         yield {name: f"postgresql:///{name}?host={quote(str(directory), safe='')}" for name in databases}
@@ -437,6 +437,8 @@ def main():
                     "--print-errorlogs", env={**ENV, "VR_TEST_POSTGRES": dsn["core"],
                                              "VR_TEST_ASYNC_POSTGRES": dsn["async_admin"],
                                              "VR_ACCOUNTS_POSTGRES": dsn["public_accounts"]})
+                run("meson", "test", "-C", build_dir, "pilot-metrics", "--print-errorlogs",
+                    env={**ENV, "VR_ACCOUNTS_POSTGRES": dsn["pilot_metrics"]})
                 if legacy_ok:
                     admin_migration(dsn["admin"])
 

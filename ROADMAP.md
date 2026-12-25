@@ -63,9 +63,32 @@ les caractères HTML sur les deux hôtes.
   le formulaire de secours, une nouvelle soumission après HTTP 409.
 
 Voir l’[audit Django et Blazor](AUDIT.md) pour les écarts et critères
-proposés jusqu’à la 1.0. Prochaine étape : mesurer le coût de reconstruction
-des arbres et tester l’évolution des lignes avant de généraliser la liaison
-bidirectionnelle ou de stabiliser le protocole privé.
+proposés jusqu’à la 1.0.
+
+## Ajouts de la 0.16.0 : clés stables, cycle de vie et mesures du pilote
+
+- **Mesure du pilote privé** : `Application.format_private_circuit_metrics()`
+  expose en format Prometheus les compteurs (`connects`, `events`, `conflicts`,
+  `rejected`) et histogrammes (transaction SQL, rendu sous verrou et durée
+  totale). `tests/pilot_metrics.py` valide la latence séquentielle, la part du
+  rendu sous verrou SQL (~12 % sur SQLite, ~8 % sur PostgreSQL) et le rejet
+  propre (`1011`) en saturation de l’exécuteur sur les deux bases.
+- **Clés stables et réconciliation dynamique** : `Mount.key`, `Mount.keyed`
+  (création paresseuse et mise à jour de paramètres sans remontage) et
+  `Component.get_children()` permettent d’insérer, permuter et retirer des
+  lignes serveur sans transférer l’état ni détruire les nœuds DOM existants
+  (`/lignes/`, `tests/core.vala`, `tests/keyed_lines.py`, `tests/browser.cjs`).
+- **Cycle de vie serveur** : `Component.on_mount()` et `Component.on_unmount()`
+  sont appelés de façon symétrique au montage, à la suppression lors d’une
+  réconciliation et à la fermeture ou expiration d’un circuit.
+- **Parité Server / WebAssembly / Auto** : `/preparation-parite/` monte le même
+  composant `.vr` (`examples/preparation_parity.vr`) sur les trois hôtes et
+  vérifie une sortie HTML identique à chaque transition (`tests/keyed_lines.py`,
+  `tests/browser.cjs`).
+
+Prochaine étape (0.17.0) : formaliser l’initialisation asynchrone des
+composants, la liaison bidirectionnelle avec validation et une extension
+maîtrisée de la syntaxe `.vr`.
 
 ## Limites connues
 

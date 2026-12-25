@@ -1165,9 +1165,318 @@ private void redis_cache () {
     loop.run ();
 }
 
+private class LifecycleTracker : Object {
+    public int mounts;
+    public int unmounts;
+    public string log = "";
+}
+
+private class KeyedItem : Component {
+    public string label;
+    public int target;
+    public int count;
+    private LifecycleTracker tracker;
+    public signal void changed ();
+
+    public KeyedItem (string label, int target, LifecycleTracker tracker) {
+        this.label = label;
+        this.target = target;
+        this.tracker = tracker;
+    }
+
+    public override void on_mount () {
+        tracker.mounts++;
+        tracker.log += "+%s;".printf (label);
+    }
+
+    public override void on_unmount () {
+        tracker.unmounts++;
+        tracker.log += "-%s;".printf (label);
+    }
+
+    public void update_target (int next_target) {
+        if (target == next_target)
+            return;
+        target = next_target;
+        request_render ();
+    }
+
+    public override string render () {
+        return "<p>%s:%d/%d</p>".printf (label, count, target);
+    }
+
+    public override bool dispatch (int event_id) {
+        if (event_id == 1) {
+            count++;
+            changed ();
+            return true;
+        }
+        return false;
+    }
+}
+
+private class KeyedSpec : Object {
+    public string key;
+    public string label;
+    public int target;
+    public weak KeyedItem? mounted;
+
+    public KeyedSpec (string key, string label, int target) {
+        this.key = key;
+        this.label = label;
+        this.target = target;
+    }
+}
+
+private class KeyedContainer : Component {
+    public GenericArray<KeyedSpec> specs = new GenericArray<KeyedSpec> ();
+    private LifecycleTracker tracker;
+
+    public KeyedContainer (LifecycleTracker tracker) {
+        this.tracker = tracker;
+        specs.add (new KeyedSpec ("carnets", "Carnets", 3));
+        specs.add (new KeyedSpec ("stylos", "Stylos", 2));
+    }
+
+    public override void on_mount () {
+        tracker.mounts++;
+        tracker.log += "+parent;";
+    }
+
+    public override void on_unmount () {
+        tracker.unmounts++;
+        tracker.log += "-parent;";
+    }
+
+    public override string render () {
+        int sum = 0;
+        for (uint i = 0; i < specs.length; i++)
+            if (specs[i].mounted != null)
+                sum += specs[i].mounted.count;
+        return "<div>total:%d</div>".printf (sum);
+    }
+
+    public override ValaReborn.Mount[]? get_children () {
+        var result = new ValaReborn.Mount[specs.length];
+        for (uint i = 0; i < specs.length; i++) {
+            var spec = specs[i];
+            result[i] = new ValaReborn.Mount.keyed (spec.key, () => {
+                var item = new KeyedItem (spec.label, spec.target, tracker);
+                item.changed.connect (() => request_render ());
+                spec.mounted = item;
+                return item;
+            }, existing => {
+                var item = (KeyedItem) existing;
+                spec.mounted = item;
+                item.update_target (spec.target);
+            });
+        }
+        return result;
+    }
+
+    public override bool dispatch (int event_id) {
+        switch (event_id) {
+            case 1: // Insert at head
+                specs.insert (0, new KeyedSpec ("classeurs", "Classeurs", 4));
+                return true;
+            case 2: // Reverse order
+                for (uint i = 0; i < specs.length / 2; i++) {
+                    uint j = specs.length - 1 - i;
+                    var tmp = specs[i];
+                    specs[i] = specs[j];
+                    specs[j] = tmp;
+                }
+                return true;
+            case 3: // Remove first item
+                if (specs.length > 0)
+                    specs.remove_index (0);
+                return true;
+            case 4: // Update parameter of "stylos" without remounting
+                for (uint i = 0; i < specs.length; i++)
+                    if (specs[i].key == "stylos")
+                        specs[i].target += 2;
+                return true;
+            default:
+                return false;
+        }
+    }
+}
+
+private class InvalidDynamicContainer : Component {
+    private bool duplicate;
+
+    public InvalidDynamicContainer (bool duplicate) {
+        this.duplicate = duplicate;
+    }
+
+    public override string render () { return "<div/>"; }
+
+    public override ValaReborn.Mount[]? get_children () {
+        if (!duplicate)
+            return { new ValaReborn.Mount (new TestComponent ()) };
+        var a = new ValaReborn.Mount (new TestComponent ());
+        a.key = "same";
+        var b = new ValaReborn.Mount (new TestComponent ());
+        b.key = "same";
+        return { a, b };
+    }
+}
+
+private async void keyed_round_trip () throws Error {
+    var tracker = new LifecycleTracker ();
+    var app = new ValaReborn.Application ();
+    app.add_page ("/bad-key/", "Bad", () => {
+        var m = new ValaReborn.Mount (new TestComponent ());
+        m.key = "bad key!";
+        return m;
+    }, RenderMode.STATIC, true);
+    try {
+        app.export_static (".");
+        assert_not_reached ();
+    } catch (RenderError.INVALID_KEY expected) {}
+
+    app.add_page ("/bad-key/", "Missing", () => new ValaReborn.Mount (new InvalidDynamicContainer (false)),
+        RenderMode.STATIC, true);
+    try {
+        app.export_static (".");
+        assert_not_reached ();
+    } catch (RenderError.INVALID_KEY expected) {}
+
+    app.add_page ("/bad-key/", "Duplicate", () => new ValaReborn.Mount (new InvalidDynamicContainer (true)),
+        RenderMode.STATIC, true);
+    try {
+        app.export_static (".");
+        assert_not_reached ();
+    } catch (RenderError.INVALID_KEY expected) {}
+
+    var live = new ValaReborn.Application ();
+    live.add_page ("/keyed/", "Keyed", () =>
+        new ValaReborn.Mount (new KeyedContainer (tracker), RenderMode.INTERACTIVE_SERVER));
+    var listener = new SocketListener ();
+    uint16 port = listener.add_any_inet_port (null);
+    listener.close ();
+    live.listen (port);
+    string origin = "http://127.0.0.1:%u".printf (port);
+    var client = new Soup.Session ();
+    client.timeout = 3;
+
+    var get_msg = new Soup.Message ("GET", origin + "/keyed/");
+    var bytes = yield client.send_and_read_async (get_msg, Priority.DEFAULT, null);
+    assert_cmpuint (get_msg.status_code, CompareOperator.EQ, 200);
+    string html = (string) bytes.get_data ();
+    assert ("data-vr-key=\"carnets\"" in html && "data-vr-key=\"stylos\"" in html);
+    assert_cmpint (tracker.mounts, CompareOperator.EQ, 3);
+    assert_cmpint (tracker.unmounts, CompareOperator.EQ, 0);
+
+    MatchInfo match;
+    assert (new Regex ("data-vr-ticket=\"([^\"]+)\"").match (html, 0, out match));
+    string ticket = match.fetch (1);
+
+    var ws_msg = new Soup.Message ("GET", "ws://127.0.0.1:%u/_vr/socket?%s".printf (port, ticket));
+    ws_msg.request_headers.append ("Origin", origin);
+    var ws = yield client.websocket_connect_async (ws_msg, null, null, Priority.DEFAULT, null);
+    var frames = new Queue<string> ();
+    ws.message.connect ((type, data) => {
+        frames.push_tail (((string) data.get_data ()).substring (0, (long) data.get_size ()));
+    });
+
+    // Helper: wait until at least N frames arrive.
+    // Pack Carnets (id=2) twice and Stylos (id=3) once.
+    ws.send_text ("2:1");
+    ws.send_text ("2:1");
+    ws.send_text ("3:1");
+    int64 deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (frames.length < 6 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (frames.length, CompareOperator.EQ, 6);
+    frames.clear ();
+
+    // 1. Insert "classeurs" at index 0 (parent id=1, event=1).
+    ws.send_text ("1:1");
+    deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (frames.length < 2 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (frames.length, CompareOperator.EQ, 2);
+    string parent_view = frames.pop_head ();
+    string insert_patch = frames.pop_head ();
+    assert (parent_view == "1\n<div>total:3</div>");
+    assert (insert_patch.has_prefix ("children\n"));
+    assert ("\"order\":[4,2,3]" in insert_patch);
+    assert ("\"removed\":[]" in insert_patch);
+    assert ("data-vr-key=\\\"classeurs\\\"" in insert_patch);
+    assert_cmpint (tracker.mounts, CompareOperator.EQ, 4);
+    assert_cmpint (tracker.unmounts, CompareOperator.EQ, 0);
+
+    // 2. Permute / reverse order (parent id=1, event=2): zero mounts/unmounts!
+    ws.send_text ("1:2");
+    deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (frames.length < 2 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (frames.length, CompareOperator.EQ, 2);
+    frames.pop_head ();
+    string reverse_patch = frames.pop_head ();
+    assert ("\"order\":[3,2,4]" in reverse_patch);
+    assert ("\"added\":[]" in reverse_patch && "\"removed\":[]" in reverse_patch);
+    assert_cmpint (tracker.mounts, CompareOperator.EQ, 4);
+    assert_cmpint (tracker.unmounts, CompareOperator.EQ, 0);
+
+    // 3. Update "stylos" target via Mount.keyed updater (parent id=1, event=4): no remount, state preserved!
+    ws.send_text ("1:4");
+    deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (frames.length < 2 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (frames.length, CompareOperator.EQ, 2);
+    frames.pop_head ();
+    string updated_stylos = frames.pop_head ();
+    assert (updated_stylos == "3\n<p>Stylos:1/4</p>");
+    assert_cmpint (tracker.mounts, CompareOperator.EQ, 4);
+    assert_cmpint (tracker.unmounts, CompareOperator.EQ, 0);
+
+    // 4. Remove first item ("stylos", id=3) (parent id=1, event=3): only Stylos unmounted, Carnets keeps 2!
+    ws.send_text ("1:3");
+    deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (frames.length < 2 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (frames.length, CompareOperator.EQ, 2);
+    assert (frames.pop_head () == "1\n<div>total:2</div>");
+    string remove_patch = frames.pop_head ();
+    assert ("\"order\":[2,4]" in remove_patch && "\"removed\":[3]" in remove_patch);
+    assert_cmpint (tracker.unmounts, CompareOperator.EQ, 1);
+    assert ("-Stylos;" in tracker.log);
+
+    // Clicking removed id=3 must be ignored; clicking Carnets (id=2) increments 2 -> 3.
+    ws.send_text ("3:1");
+    ws.send_text ("2:1");
+    deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (frames.length < 2 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (frames.length, CompareOperator.EQ, 2);
+    assert (frames.pop_head () == "2\n<p>Carnets:3/3</p>");
+    assert (frames.pop_head () == "1\n<div>total:3</div>");
+
+    // 5. Close circuit: all remaining mounted components (parent, Carnets, Classeurs) unmount cleanly.
+    ws.close (Soup.WebsocketCloseCode.NORMAL, null);
+    deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (tracker.unmounts < 4 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpint (tracker.mounts, CompareOperator.EQ, 4);
+    assert_cmpint (tracker.unmounts, CompareOperator.EQ, 4);
+}
+
+private void keyed_reconciliation () {
+    var loop = new MainLoop ();
+    keyed_round_trip.begin ((source, result) => {
+        try { keyed_round_trip.end (result); }
+        catch (Error error) { Test.fail_printf ("%s", error.message); }
+        loop.quit ();
+    });
+    loop.run ();
+}
+
 public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/render/modes", render_modes);
+    Test.add_func ("/render/keyed-reconciliation", keyed_reconciliation);
     Test.add_func ("/render/local-list", local_list);
     Test.add_func ("/http/router", http_router);
     Test.add_func ("/database/crud-and-migrations", database);

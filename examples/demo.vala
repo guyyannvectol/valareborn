@@ -56,6 +56,153 @@ private class Notice : Component {
     }
 }
 
+private class DynamicPackingLine : Component {
+    private string article;
+    private int quantity;
+    public int packed { get; private set; }
+    public signal void quantity_changed (int delta);
+
+    public DynamicPackingLine (string article, int quantity, int initial = 0) {
+        this.article = article;
+        this.quantity = quantity;
+        this.packed = initial;
+    }
+
+    public void set_quantity (int next_quantity) {
+        if (quantity == next_quantity)
+            return;
+        quantity = next_quantity;
+        if (packed > quantity) {
+            int delta = quantity - packed;
+            packed = quantity;
+            quantity_changed (delta);
+        }
+        request_render ();
+    }
+
+    public override string render () {
+        string label = Markup.escape_text (article);
+        return ("<section><h2>%s</h2><output>%d / %d</output>"
+            + "<label>Note <input type=\"text\" aria-label=\"Note %s\"></label>"
+            + "<button type=\"button\" data-vr-event=\"1\">Emballer</button>"
+            + "<button type=\"button\" data-vr-event=\"2\">Retirer</button></section>")
+            .printf (label, packed, quantity, label);
+    }
+
+    public override bool dispatch (int event_id) {
+        if (event_id == 1) {
+            if (packed < quantity) {
+                packed++;
+                quantity_changed (1);
+            }
+            return true;
+        }
+        if (event_id == 2) {
+            if (packed > 0) {
+                packed--;
+                quantity_changed (-1);
+            }
+            return true;
+        }
+        return false;
+    }
+}
+
+private class LineSpec : Object {
+    public string key;
+    public string article;
+    public int quantity;
+    public weak DynamicPackingLine? mounted;
+
+    public LineSpec (string key, string article, int quantity) {
+        this.key = key;
+        this.article = article;
+        this.quantity = quantity;
+    }
+}
+
+private class DynamicPackingOrder : Component {
+    private GenericArray<LineSpec> specs = new GenericArray<LineSpec> ();
+    private bool inserted;
+
+    public DynamicPackingOrder () {
+        specs.add (new LineSpec ("carnets", "Carnets", 3));
+        specs.add (new LineSpec ("stylos", "Stylos", 2));
+    }
+
+    private void on_line_changed (int delta) {
+        request_render ();
+    }
+
+    public override string render () {
+        int packed = 0;
+        int total = 0;
+        for (uint i = 0; i < specs.length; i++) {
+            total += specs[i].quantity;
+            if (specs[i].mounted != null)
+                packed += specs[i].mounted.packed;
+        }
+        string status = total > 0 && packed == total ? "Prête" : "En cours";
+        return ("<h1>Lignes dynamiques</h1><output aria-live=\"polite\">%d / %d — %s</output>"
+            + "<div><button type=\"button\" data-vr-event=\"1\">Ajouter en tête</button>"
+            + "<button type=\"button\" data-vr-event=\"2\">Inverser l’ordre</button>"
+            + "<button type=\"button\" data-vr-event=\"3\">Retirer la première</button>"
+            + "<button type=\"button\" data-vr-event=\"4\">Augmenter l’objectif</button></div>")
+            .printf (packed, total, status);
+    }
+
+    public override ValaReborn.Mount[]? get_children () {
+        var result = new ValaReborn.Mount[specs.length];
+        for (uint i = 0; i < specs.length; i++) {
+            var spec = specs[i];
+            result[i] = new ValaReborn.Mount.keyed (spec.key, () => {
+                var line = new DynamicPackingLine (spec.article, spec.quantity);
+                line.quantity_changed.connect (on_line_changed);
+                spec.mounted = line;
+                return line;
+            }, existing => {
+                var line = (DynamicPackingLine) existing;
+                spec.mounted = line;
+                line.set_quantity (spec.quantity);
+            });
+        }
+        return result;
+    }
+
+    public override bool dispatch (int event_id) {
+        switch (event_id) {
+            case 1:
+                if (inserted)
+                    return true;
+                inserted = true;
+                specs.insert (0, new LineSpec ("classeurs", "Classeurs", 4));
+                return true;
+            case 2:
+                for (uint i = 0; i < specs.length / 2; i++) {
+                    uint j = specs.length - 1 - i;
+                    var tmp = specs[i];
+                    specs[i] = specs[j];
+                    specs[j] = tmp;
+                }
+                return true;
+            case 3:
+                if (specs.length > 0)
+                    specs.remove_index (0);
+                return true;
+            case 4:
+                for (uint i = 0; i < specs.length; i++) {
+                    if (specs[i].key == "stylos") {
+                        specs[i].quantity += 2;
+                        break;
+                    }
+                }
+                return true;
+            default:
+                return false;
+        }
+    }
+}
+
 private void add_resource (ValaReborn.Application app, string path, string resource, string type) throws Error {
     app.add_asset (path, type, resources_lookup_data ("/valareborn/" + resource, 0));
 }
@@ -124,7 +271,20 @@ private ValaReborn.Application demo (bool development) throws Error {
     add_resource (app, "/_vr/local_list.wasm", "local_list.wasm", "application/wasm");
     app.add_asset ("/_demo/element.txt", "text/plain; charset=utf-8", new Bytes ("Exemple chargé".data));
     DeclarativeList.register (app);
+    PreparationParity.register (app);
     app.add_page ("/preparation/", "Préparation de commande — ValaReborn", PackingOrder.create_order);
+    app.add_page ("/lignes/", "Lignes dynamiques — ValaReborn", () =>
+        new ValaReborn.Mount (new DynamicPackingOrder (), RenderMode.INTERACTIVE_SERVER));
+    app.add_page ("/preparation-parite/", "Parité de préparation — ValaReborn", () => new ValaReborn.Mount (
+        new Html ("<h1>Parité de préparation</h1><p>Le même composant .vr sur Serveur, WebAssembly et Auto.</p>"),
+        RenderMode.STATIC, null, {
+            component_section ("Serveur interactif", "parity-server", new PreparationParity (),
+                RenderMode.INTERACTIVE_SERVER),
+            component_section ("WebAssembly interactif", "parity-wasm", new PreparationParity (),
+                RenderMode.INTERACTIVE_WEBASSEMBLY),
+            component_section ("Auto interactif", "parity-auto", new PreparationParity (),
+                RenderMode.INTERACTIVE_AUTO)
+        }));
     if (!development) {
         add_resource (app, "/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json");
         add_resource (app, "/sw.js", "sw.js", "text/javascript; charset=utf-8");

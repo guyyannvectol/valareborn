@@ -283,6 +283,8 @@ avec `meson setup build -Dwasi_sysroot=/chemin/vers/le/sysroot`.
 | `/mix/` | Quatre modes sur une même page. Le lien depuis l’accueil utilise la navigation côté client. |
 | `/auto/` | Sur un profil neuf, le compteur tourne côté serveur. Après la mise en cache du module, recharger pour le voir fonctionner sans WebSocket. |
 | `/listes/` | La même liste locale montée en Serveur, WebAssembly et Auto. Saisir du texte puis appuyer sur Entrée ou cliquer sur « Ajouter ». |
+| `/lignes/` | Lignes serveur dynamiques réconciliées par clés stables (`Mount.keyed`, `get_children()`, `on_mount()` / `on_unmount()`). |
+| `/preparation-parite/` | Même page `.vr` montée en Serveur, WebAssembly et Auto avec parité HTML vérifiée. |
 | `/sans-prerendu/` | Composant serveur interactif dont le HTML est rendu à l’ouverture du WebSocket. |
 | `/reprise/` | Compteur serveur qui retrouve son état après bascule si Redis est configuré. |
 | `/demo/projets/atlas/` | Page SSR avec paramètre de chemin, accessible aussi par navigation améliorée. |

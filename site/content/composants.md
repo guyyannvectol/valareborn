@@ -73,3 +73,23 @@ Une fabrique de page peut renvoyer le `Mount` du layout et y insérer des
 composants `.vr`. Les marqueurs doivent être dans des positions HTML où
 un élément peut être rendu ; le layout et les noms de slots sont définis
 par l’application.
+
+## Enfants dynamiques, clés stables et cycle de vie serveur
+
+Pour une liste dynamique d’enfants serveur, surchargez `get_children()` et
+déclarez chaque enfant avec `new Mount.keyed(key, create, update)`. La clé
+(`Mount.key`) doit respecter `[a-zA-Z0-9_.:-]{1,128}` et rester unique dans
+la fratrie ; dans le cas contraire, le moteur renvoie `RenderError.INVALID_KEY`.
+
+Lors d’un événement accepté qui actualise le parent, la réconciliation :
+
+- conserve les instances existantes qui portent la même clé (sans transfert
+  d’état ni recréation de nœud DOM) et appelle leur rappel `update` s’il est
+  fourni ;
+- crée et monte uniquement les nouvelles clés via `create` ;
+- démonte les clés retirées et appelle `on_unmount()`.
+
+`on_mount()` est appelé lors du montage initial ou dynamique d’un composant
+serveur ; `on_unmount()` est appelé à la suppression d’un enfant comme à la
+fermeture, à l’expiration ou à l’éviction du circuit.
+

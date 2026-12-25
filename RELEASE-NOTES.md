@@ -1,37 +1,44 @@
-# ValaReborn 0.15.0
+# ValaReborn 0.16.0
 
-## Préparation de commande
+## Clés stables, enfants dynamiques et cycle de vie serveur
 
-`/preparation/` assemble deux lignes réutilisables. Le constructeur Vala
-reçoit les paramètres typés et un signal remonte les changements au parent.
-`Component.request_render()` demande son actualisation pendant l’événement
-serveur. Les interpolations WebAssembly acceptent une condition booléenne
-avec deux textes littéraux, par exemple `{{ ready ? "Prête" : "En cours" }}`.
+`Mount.key` et `Mount.keyed(key, create, update)` associent une identité
+stable à chaque enfant serveur d’une fratrie. `Component.get_children()`
+déclare une liste dynamique réconciliée côté serveur : insertion en tête,
+permutation, mise à jour de paramètres via le rappel `update` et retrait
+s’appliquent sans transférer l’état ni recréer les nœuds DOM existants
+(trame `children\n` dans `web/runtime.js`). Une clé invalide ou dupliquée
+renvoie `RenderError.INVALID_KEY`.
 
-Dans `examples/accounts`, `/member/` réutilise les lignes avec une commande
-par compte vérifié. Chaque modification est confirmée après commit SQL.
-Un conflit recharge les valeurs et demande de réessayer manuellement.
-Sans JavaScript, le formulaire conserve le contrôle de révision et HTTP 409.
+`Component.on_mount()` et `Component.on_unmount()` encadrent de façon
+symétrique le montage, la suppression lors d’une réconciliation et la
+fermeture ou l’expiration d’un circuit. La démo expose `/lignes/` pour
+vérifier l’identité DOM et `/preparation-parite/` pour contrôler la parité
+HTML octet pour octet entre `InteractiveServer`, `InteractiveWebAssembly`
+et `InteractiveAuto`.
 
-## Reprise privée expérimentale
+## Mesure du pilote privé sur SQLite et PostgreSQL
 
-`Application.add_private_circuit` et `respond_private_page` associent un arbre
-serveur stable à un chargeur `PrivateView`. La session est vérifiée à la
-connexion et à chaque opération. La reprise relit SQL sur toute instance
-compatible, y compris si Redis est indisponible. Aucune action en attente
-n’est renvoyée. Une session révoquée est refusée à la prochaine opération.
-Les instantanés Redis publics restent réservés aux pages sans effets externes.
+`Application.format_private_circuit_metrics()` expose au format Prometheus
+les compteurs (`connects`, `events`, `conflicts`, `rejected`) et les
+histogrammes des circuits privés (durée de transaction SQL, coût de rendu
+sous verrou et durée totale). La passe de rendu redondante sur les circuits
+privés est supprimée et la libération `dispose_page()` est systématique.
 
-## Mise à niveau depuis 0.14.0
+`tests/pilot_metrics.py` (exécuté sur SQLite et PostgreSQL dans la
+validation) mesure la latence séquentielle, le coût du rendu sous verrou
+SQL (~8 % sur PostgreSQL, ~12 % sur SQLite), les conflits optimistes et le
+rejet `1011` en saturation de l’exécuteur.
 
-La migration 2 de l’exemple crée `packing_orders`. Aucune migration globale
-du framework n’est requise. `PublicAccountHttp.set_session` invalide le
-cookie CSRF précédent : rechargez les formulaires après changement de session.
-Actualisez le runtime et la règle Nginx `p.v1` sur toutes les instances
-avant d’activer les circuits privés.
+## Mise à niveau depuis 0.15.0
+
+Aucune migration de base de données n’est requise. Les méthodes virtuelles
+`on_mount()`, `on_unmount()` et `get_children()` ont des implémentations
+par défaut compatibles avec les composants existants. Actualisez le runtime
+embarqué pour bénéficier des trames `children\n`.
 
 | Fichier | Usage |
 | --- | --- |
-| `valareborn_0.15.0_amd64.deb` | Installation sur Debian 13 amd64 |
-| `valareborn-0.15.0.tar.gz` | Compilation depuis les sources |
+| `valareborn_0.16.0_amd64.deb` | Installation sur Debian 13 amd64 |
+| `valareborn-0.16.0.tar.gz` | Compilation depuis les sources |
 | `valareborn-pages-0.1.9.vsix` | Extension `.vr` pour VSCodium et VS Code, version inchangée |

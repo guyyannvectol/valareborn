@@ -341,6 +341,18 @@ namespace ValaReborn {
             private_pages.insert (scope, new PrivatePage (scope, db, executor, (owned) load));
         }
 
+        /** Aggregate Prometheus text-format metrics for registered private circuits. */
+        public string format_private_circuit_metrics () {
+            var output = new StringBuilder ();
+            var scopes = private_pages.get_keys ();
+            scopes.sort (strcmp);
+            var pages = new GenericArray<PrivatePage> ();
+            foreach (unowned string scope in scopes)
+                pages.add (private_pages.lookup (scope));
+            PrivatePage.append_all_metrics (output, pages);
+            return output.str;
+        }
+
         /** Respond after authorizing the HTTP request. The server mounts must match the loader. */
         public void respond_private_page (Soup.ServerMessage message, string title, Mount root, string scope)
                                           throws Error {
@@ -350,8 +362,10 @@ namespace ValaReborn {
             if (!valid_token (token) || route == null)
                 throw new IOError.INVALID_ARGUMENT ("Circuit privé ou session absent");
             var page = PrivateReply.render (root);
-            string? ticket = message.get_method () == "GET" ? route.ticket (token, make_ticket ()) : null;
-            respond (message, 200, "text/html; charset=utf-8", document (title, RenderMode.STATIC, page, ticket, false));
+            string html = document (title, RenderMode.STATIC, page,
+                message.get_method () == "GET" ? route.ticket (token, make_ticket ()) : null, false);
+            page.dispose_page ();
+            respond (message, 200, "text/html; charset=utf-8", html);
         }
 
         private PrivatePage? private_route (string? ticket) {
@@ -418,7 +432,12 @@ namespace ValaReborn {
 
         private void prune_pending () {
             int64 now = get_monotonic_time ();
-            pending.foreach_remove ((key, page) => page.expires_at <= now);
+            pending.foreach_remove ((key, page) => {
+                if (page.expires_at > now)
+                    return false;
+                page.dispose_page ();
+                return true;
+            });
         }
 
         private void evict_oldest_ticket () {
@@ -433,8 +452,12 @@ namespace ValaReborn {
                     oldest = key;
                 }
             }
-            if (oldest != null)
+            if (oldest != null) {
+                var evicted = pending.lookup (oldest);
                 pending.remove (oldest);
+                if (evicted != null)
+                    evicted.dispose_page ();
+            }
         }
 
         private void check_upgrade (Soup.Server _, Soup.ServerMessage message, string path,
@@ -506,6 +529,7 @@ namespace ValaReborn {
             }
             pending.remove (ticket);
             prepare_socket (connection);
+            connection.closed.connect (() => { page.dispose_page (); });
             connection.message.connect ((socket, type, data) => handle_event (socket, page, type, data));
         }
 
@@ -563,8 +587,11 @@ namespace ValaReborn {
                     send_view (socket, id, component);
                 return;
             }
-            foreach (int update in page.dispatch_event (id, event_id, payload))
-                send_view (socket, update, page.server_components.lookup (update));
+            var update = page.dispatch_update (id, event_id, payload);
+            foreach (int view_id in update.views)
+                send_view (socket, view_id, page.server_components.lookup (view_id));
+            foreach (var patch in update.patches)
+                socket.send_text (patch.to_frame ());
         }
 
         internal static bool parse_event (Bytes data, out int id, out int event_id, out string payload) {

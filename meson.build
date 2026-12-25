@@ -90,9 +90,15 @@ if build_demo
     command: [find_program('env'), 'WASI_SYSROOT=' + get_option('wasi_sysroot'),
               find_program('python3'), valareborn_page_compiler, '@INPUT@', '@OUTPUT@'],
   )
+  preparation_parity = custom_target('Preparation parity',
+    input: 'examples/preparation_parity.vr',
+    output: 'preparation_parity.vala',
+    command: [find_program('env'), 'WASI_SYSROOT=' + get_option('wasi_sysroot'),
+              find_program('python3'), valareborn_page_compiler, '@INPUT@', '@OUTPUT@'],
+  )
   demo = executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala',
     'examples/local_list_logic.vala', 'examples/form_demo.vala', declarative_list,
-    packing_components, resources,
+    preparation_parity, packing_components, resources,
     dependencies: valareborn_dep,
     vala_args: ['--pkg=posix'],
     install: true,
@@ -147,6 +153,8 @@ if build_tests
     dependencies: valareborn_dep)
   test('public-accounts', python, args: [files('tests/public_accounts.py'), accounts_demo],
     env: test_env, timeout: 60)
+  test('pilot-metrics', python, args: [files('tests/pilot_metrics.py'), accounts_demo],
+    env: test_env, timeout: 60)
   test('migration-proposals', python,
     args: [files('tests/migration_proposals.py'), find_program('valac').full_path(), framework,
            files('tools/valareborn', 'tests/migration_proposals.vala')],
@@ -155,11 +163,15 @@ if build_tests
   if build_demo
     test('async-admin', python, args: [files('tests/async_admin.py'), demo], env: test_env)
     test('forms-http', python, args: [files('tests/forms.py'), demo], env: test_env)
+    node = find_program('node', required: false)
+    if node.found()
+      test('keyed-lines', python, args: [files('tests/keyed_lines.py'), demo, node.full_path()],
+        env: test_env, timeout: 60)
+    endif
   endif
   standalone_args = [files('tests/standalone_app.py'), meson.current_source_dir(), find_program('meson').full_path()]
   standalone_env = test_env
   if build_demo
-    node = find_program('node', required: false)
     if node.found()
       standalone_args += [node.full_path()]
       standalone_env += ['WASI_SYSROOT=' + get_option('wasi_sysroot')]

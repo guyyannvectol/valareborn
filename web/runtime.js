@@ -193,6 +193,7 @@ function mountPage(page, restored = new Map()) {
         const current = new WebSocket(url);
         const initializedViews = new Set();
         const pendingViews = new Map();
+        const pendingPatches = [];
         socket = current;
         connected = new Promise(resolve => {
             current.addEventListener("open", resolve, { once: true });
@@ -204,10 +205,17 @@ function mountPage(page, restored = new Map()) {
             }
         }, options);
         current.addEventListener("message", ({ data }) => {
+            if (data.startsWith("children\n")) {
+                const patch = JSON.parse(data.slice(9));
+                if (privateCircuit) pendingPatches.push(patch);
+                else applyChildrenPatch(patch);
+                return;
+            }
             if (privateCircuit && data.startsWith("ready\n")) {
                 const [, next, conflict] = data.split("\n");
                 for (const [view, html] of pendingViews) updateView(view, html);
                 pendingViews.clear();
+                for (const patch of pendingPatches.splice(0)) applyChildrenPatch(patch);
                 if (status) status.textContent = conflict ? "Modification concurrente. Vérifiez les valeurs avant de réessayer."
                     : interrupted ? "État rechargé. Vérifiez les valeurs avant de réessayer."
                     : challenge ? "État confirmé." : "";
@@ -247,13 +255,13 @@ function mountPage(page, restored = new Map()) {
         }, options);
     }
 
-    function mountServer(element) {
+    function mountServer(element, alreadyRendered = false) {
         const id = element.dataset.vrComponent;
         serverViews.set(id, element.firstElementChild);
         if (resumable && !circuitReady) disable(element.firstElementChild);
         if (!socket) {
             connectCircuit();
-        } else if (socket.readyState === WebSocket.OPEN &&
+        } else if (!alreadyRendered && socket.readyState === WebSocket.OPEN &&
                    (resumable ? circuitReady : !element.firstElementChild.hasChildNodes())) {
             socket.send(`${id}:0`);
         } else if (socket.readyState >= WebSocket.CLOSING) {
@@ -275,6 +283,61 @@ function mountPage(page, restored = new Map()) {
                 socket.send(`${challenge}:${event}`);
             } else socket.send(event);
         };
+    }
+
+    function unmountSubtree(rootElement) {
+        if (!rootElement) return;
+        for (const nested of rootElement.querySelectorAll("[data-vr-component]")) {
+            serverViews.delete(nested.dataset.vrComponent);
+            handlers.delete(nested);
+        }
+        serverViews.delete(rootElement.dataset.vrComponent);
+        handlers.delete(rootElement);
+        rootElement.remove();
+    }
+
+    function mountDynamicServerSubtree(rootElement) {
+        const nodes = rootElement.matches("[data-vr-mode]")
+            ? [rootElement, ...rootElement.querySelectorAll("[data-vr-mode]")]
+            : Array.from(rootElement.querySelectorAll("[data-vr-mode]"));
+        for (const element of nodes) {
+            handlers.set(element, Promise.resolve({ host: "server", dispatch: mountServer(element, true) }));
+        }
+    }
+
+    function applyChildrenPatch(patch) {
+        const parentView = serverViews.get(String(patch.parent));
+        const parentElement = parentView?.parentElement;
+        if (!parentElement) return;
+        for (const removedId of patch.removed ?? []) {
+            const view = serverViews.get(String(removedId));
+            const element = view?.parentElement ??
+                Array.from(parentElement.children).find(child => child.dataset?.vrComponent === String(removedId));
+            unmountSubtree(element);
+        }
+        const addedById = new Map();
+        for (const item of patch.added ?? []) {
+            const template = document.createElement("template");
+            template.innerHTML = item.html.trim();
+            const element = template.content.firstElementChild;
+            if (!element) continue;
+            mountDynamicServerSubtree(element);
+            addedById.set(String(item.id), element);
+        }
+        const existingById = new Map();
+        for (const child of Array.from(parentElement.children)) {
+            if (child.dataset?.vrComponent) existingById.set(child.dataset.vrComponent, child);
+        }
+        let anchor = parentElement.firstElementChild;
+        for (const rawId of patch.order ?? []) {
+            const id = String(rawId);
+            const element = addedById.get(id) ?? existingById.get(id);
+            if (!element) continue;
+            if (anchor.nextElementSibling !== element) {
+                parentElement.insertBefore(element, anchor.nextElementSibling);
+            }
+            anchor = element;
+        }
     }
 
     const disable = view => view.querySelectorAll("button[data-vr-event], form[data-vr-event] button").forEach(button => {

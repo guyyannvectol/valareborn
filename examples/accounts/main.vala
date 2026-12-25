@@ -154,8 +154,18 @@ private class AccountsDemo : Object {
     public AccountsDemo (Database db, PublicAccountMailer? mailer) throws Error {
         this.db = db;
         this.mailer = mailer;
-        executor = new DatabaseExecutor (2, 8);
+        int workers = 0, queue_capacity = 0;
+        if (!int.try_parse (Environment.get_variable ("VR_DB_WORKERS") ?? "2", out workers)
+            || !int.try_parse (Environment.get_variable ("VR_DB_QUEUE") ?? "8", out queue_capacity))
+            throw new IOError.INVALID_ARGUMENT ("VR_DB_WORKERS ou VR_DB_QUEUE invalide");
+        executor = new DatabaseExecutor (workers, queue_capacity);
         app.add_private_circuit ("packing-v1", db, executor, load_private_order);
+        if (Environment.get_variable ("VR_ACCOUNTS_METRICS") == "1") {
+            app.add_route ("/_demo/metrics", { "GET" }, request => {
+                request.respond (200, "text/plain; version=0.0.4; charset=utf-8",
+                    executor.format_metrics () + app.format_private_circuit_metrics ());
+            });
+        }
         app.enhanced_navigation = false;
         app.add_route ("/", { "GET", "HEAD" }, request => show_portal (request.message, ""));
         app.add_route ("/member/", { "GET", "HEAD" }, request => show_member (request.message));

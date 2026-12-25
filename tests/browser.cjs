@@ -396,13 +396,120 @@ async function offline(browser) {
     }
 }
 
+async function keyedLines(browser) {
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    try {
+        const page = await context.newPage();
+        assert((await page.goto(at(demo, "/lignes/"))).ok());
+        const lineKeys = () => page.locator("[data-vr-key]").evaluateAll(
+            elements => elements.map(element => element.dataset.vrKey));
+        assert.deepEqual(await lineKeys(), ["carnets", "stylos"]);
+
+        const carnets = page.locator('[data-vr-key="carnets"]');
+        const stylos = page.locator('[data-vr-key="stylos"]');
+        await carnets.getByRole("button", { name: "Emballer" }).click();
+        await carnets.locator("output").getByText("1 / 3", { exact: true }).waitFor();
+        await carnets.getByRole("button", { name: "Emballer" }).click();
+        await carnets.locator("output").getByText("2 / 3", { exact: true }).waitFor();
+        await stylos.getByRole("button", { name: "Emballer" }).click();
+        await stylos.locator("output").getByText("1 / 2", { exact: true }).waitFor();
+        await page.locator('[data-vr-component="1"] > [data-vr-view] output')
+            .getByText("3 / 5 — En cours", { exact: true }).waitFor();
+
+        // Store DOM identity and a browser-only input draft on "stylos" before mutations.
+        await stylos.getByLabel("Note Stylos").fill("fragile");
+        await page.evaluate(() => {
+            window.__stylosNode = document.querySelector('[data-vr-key="stylos"]');
+            window.__carnetsNode = document.querySelector('[data-vr-key="carnets"]');
+        });
+
+        // 1. Insert "classeurs" at head: existing lines keep state, DOM identity and input draft.
+        await page.getByRole("button", { name: "Ajouter en tête" }).click();
+        await page.locator('[data-vr-key="classeurs"]').waitFor();
+        assert.deepEqual(await lineKeys(), ["classeurs", "carnets", "stylos"]);
+        assert.equal(await page.locator('[data-vr-key="classeurs"] output').textContent(), "0 / 4");
+        assert.equal(await carnets.locator("output").textContent(), "2 / 3");
+        assert.equal(await stylos.locator("output").textContent(), "1 / 2");
+        assert.equal(await stylos.getByLabel("Note Stylos").inputValue(), "fragile");
+        assert.equal(await page.evaluate(() =>
+            document.querySelector('[data-vr-key="stylos"]') === window.__stylosNode
+            && document.querySelector('[data-vr-key="carnets"]') === window.__carnetsNode), true);
+
+        // 2. Permute (reverse): order changes without remounting or transferring state.
+        await page.getByRole("button", { name: "Inverser l’ordre" }).click();
+        await page.waitForFunction(() =>
+            Array.from(document.querySelectorAll("[data-vr-key]"), el => el.dataset.vrKey).join(",")
+            === "stylos,carnets,classeurs");
+        assert.equal(await stylos.locator("output").textContent(), "1 / 2");
+        assert.equal(await carnets.locator("output").textContent(), "2 / 3");
+        assert.equal(await page.locator('[data-vr-key="classeurs"] output').textContent(), "0 / 4");
+        assert.equal(await stylos.getByLabel("Note Stylos").inputValue(), "fragile");
+        assert.equal(await page.evaluate(() =>
+            document.querySelector('[data-vr-key="stylos"]') === window.__stylosNode
+            && document.querySelector('[data-vr-key="carnets"]') === window.__carnetsNode), true);
+
+        // 3. Update target parameter on "stylos" via Mount.keyed updater without remounting.
+        await page.getByRole("button", { name: "Augmenter l’objectif" }).click();
+        await stylos.locator("output").getByText("1 / 4", { exact: true }).waitFor();
+        assert.equal(await page.evaluate(() =>
+            document.querySelector('[data-vr-key="stylos"]') === window.__stylosNode), true);
+
+        // 4. Remove first line ("stylos"): "carnets" and "classeurs" keep their exact state and nodes.
+        await page.getByRole("button", { name: "Retirer la première" }).click();
+        await stylos.waitFor({ state: "detached" });
+        assert.deepEqual(await lineKeys(), ["carnets", "classeurs"]);
+        assert.equal(await carnets.locator("output").textContent(), "2 / 3");
+        assert.equal(await page.locator('[data-vr-key="classeurs"] output').textContent(), "0 / 4");
+        await page.locator('[data-vr-component="1"] > [data-vr-view] output')
+            .getByText("2 / 7 — En cours", { exact: true }).waitFor();
+        assert.equal(await page.evaluate(() =>
+            document.querySelector('[data-vr-key="carnets"]') === window.__carnetsNode), true);
+
+        // Newly inserted "classeurs" is fully interactive on the same circuit.
+        await page.locator('[data-vr-key="classeurs"]').getByRole("button", { name: "Emballer" }).click();
+        await page.locator('[data-vr-key="classeurs"] output').getByText("1 / 4", { exact: true }).waitFor();
+        await page.locator('[data-vr-component="1"] > [data-vr-view] output')
+            .getByText("3 / 7 — En cours", { exact: true }).waitFor();
+    } finally {
+        await context.close();
+    }
+}
+
+async function preparationParity(browser) {
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    try {
+        const page = await context.newPage();
+        assert((await page.goto(at(demo, "/preparation-parite/"))).ok());
+        const views = ["server", "wasm", "auto"].map(host => page.locator(mode(host)));
+        for (const view of views) {
+            await view.locator("output").getByText("0 / 3 — En cours", { exact: true }).waitFor();
+            await view.getByRole("button", { name: "Retirer un carnet" }).click();
+            await view.getByRole("button", { name: "Emballer un carnet" }).click();
+            await view.locator("output").getByText("1 / 3 — En cours", { exact: true }).waitFor();
+            await view.getByRole("button", { name: "Emballer un carnet" }).click();
+            await view.getByRole("button", { name: "Emballer un carnet" }).click();
+            await view.locator("output").getByText("3 / 3 — Prête", { exact: true }).waitFor();
+            await view.getByRole("button", { name: "Emballer un carnet" }).click();
+            await view.getByRole("button", { name: "Retirer un carnet" }).click();
+            await view.locator("output").getByText("2 / 3 — En cours", { exact: true }).waitFor();
+        }
+        const [serverHtml, wasmHtml, autoHtml] = await Promise.all(views.map(view => view.innerHTML()));
+        assert.equal(wasmHtml, serverHtml);
+        assert.equal(autoHtml, serverHtml);
+    } finally {
+        await context.close();
+    }
+}
+
 (async () => {
     const browser = await chromium.launch();
     try {
         await hosted(browser);
         await declarativeList(browser);
+        await keyedLines(browser);
+        await preparationParity(browser);
         await offline(browser);
-        console.log("Chromium : SSR dynamique, liste déclarative dans les trois modes, isolation, export et hors ligne validés.");
+        console.log("Chromium : SSR dynamique, liste déclarative, lignes à clés stables, parité Server/WASM, isolation, export et hors ligne validés.");
         if (dev) await reloadDeclarativeList(browser);
     } finally {
         await browser.close();

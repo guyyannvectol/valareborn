@@ -109,13 +109,15 @@ namespace ValaReborn {
         }
     }
 
-    private class DatabaseTimings : Object {
+    internal class DatabaseTimings : Object {
         private const int[] BOUNDS = { 100, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000, 250000, 1000000 };
         private uint64[] buckets = new uint64[BOUNDS.length];
         private uint64 sum;
         private uint64 count;
 
         public void record (int64 elapsed) {
+            if (elapsed < 0)
+                elapsed = 0;
             sum += (uint64) elapsed;
             count++;
             for (int i = 0; i < BOUNDS.length; i++) {
@@ -124,13 +126,18 @@ namespace ValaReborn {
             }
         }
 
-        public void append_metrics (StringBuilder output, string name) {
-            output.append_printf ("# TYPE %s histogram\n", name);
+        public void append_metrics (StringBuilder output, string name, string? labels = null,
+                                    bool include_type = true) {
+            if (include_type)
+                output.append_printf ("# TYPE %s histogram\n", name);
+            string prefix = labels == null ? "" : labels + ",";
+            string suffix = labels == null ? "" : "{" + labels + "}";
             for (int i = 0; i < BOUNDS.length; i++)
-                output.append_printf ("%s_bucket{le=\"%d\"} %" + uint64.FORMAT + "\n", name, BOUNDS[i], buckets[i]);
-            output.append_printf ("%s_bucket{le=\"+Inf\"} %" + uint64.FORMAT + "\n", name, count);
-            output.append_printf ("%s_count %" + uint64.FORMAT + "\n", name, count);
-            output.append_printf ("%s_sum %" + uint64.FORMAT + "\n", name, sum);
+                output.append_printf ("%s_bucket{%sle=\"%d\"} %" + uint64.FORMAT + "\n",
+                    name, prefix, BOUNDS[i], buckets[i]);
+            output.append_printf ("%s_bucket{%sle=\"+Inf\"} %" + uint64.FORMAT + "\n", name, prefix, count);
+            output.append_printf ("%s_count%s %" + uint64.FORMAT + "\n", name, suffix, count);
+            output.append_printf ("%s_sum%s %" + uint64.FORMAT + "\n", name, suffix, sum);
         }
     }
 

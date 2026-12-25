@@ -1,0 +1,27 @@
+@component PreparationParity
+@page "/preparation-parite/auto/"
+@title "Parité de préparation"
+@rendermode InteractiveAuto
+
+<h1>Commande 1042</h1>
+<p>Articles à emballer : 3 carnets</p>
+<output>{{ packed.to_string () }} / 3 — {{ ready ? "Prête" : "En cours" }}</output>
+<button type="button" @onclick="pack">Emballer un carnet</button>
+<button type="button" @onclick="unpack">Retirer un carnet</button>
+
+@code {
+    private int packed;
+    private bool ready;
+
+    private void pack () {
+        if (packed < 3)
+            packed++;
+        ready = packed == 3;
+    }
+
+    private void unpack () {
+        if (packed > 0)
+            packed--;
+        ready = false;
+    }
+}
