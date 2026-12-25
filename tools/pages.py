@@ -1,6 +1,7 @@
 """Compile declarative HTML and Vala into native components and browser modules."""
 
 import base64
+import html
 import json
 import os
 from pathlib import Path
@@ -252,6 +253,26 @@ def template_parts(markup, markup_start, state_field, *, for_completion):
     return parts, bindings
 
 
+def scalar_expression(text, fields, offset):
+    field = re.fullmatch(rf"(?:this\s*\.\s*)?({IDENTIFIER})\s*\.\s*to_string\s*\(\s*\)", text)
+    if field and field[1] in fields:
+        name = field[1]
+        if fields[name] == "int":
+            return f"vr_decimal (this.{name})"
+        return f'(this.{name} ? "true" : "false")'
+
+    # Only plain literals: Vala escape sequences would require a Vala lexer.
+    literal = r'"([^"\\\x00-\x1f\x7f-\x9f]*)"'
+    label = re.fullmatch(rf'(?:this\s*\.\s*)?({IDENTIFIER})\s*\?\s*{literal}\s*:\s*{literal}', text)
+    if label and fields.get(label[1]) == "bool":
+        # Match GLib.Markup.escape_text in the native renderer.
+        yes, no = (vala_string(html.escape(s).replace("&#x27;", "&apos;")) for s in label.group(2, 3))
+        return f"(this.{label[1]} ? {yes} : {no})"
+    raise PageError("le WebAssembly automatique attend une interpolation de type "
+                    '{{ champ.to_string () }} (int ou bool) ou {{ booléen ? "oui" : "non" }}',
+                    offset, offset + len(text))
+
+
 def render_statements(parts, escape, scalar_fields=None):
     has_loop = any(part.kind == "loop" for part in parts)
     if has_loop:
@@ -272,13 +293,7 @@ def render_statements(parts, escape, scalar_fields=None):
         if kind == "literal":
             yield prefix + vala_string(text) + suffix, None, "", ""
         elif scalar_fields is not None:
-            field = re.fullmatch(rf"(?:this\s*\.\s*)?({IDENTIFIER})\s*\.\s*to_string\s*\(\s*\)", text)
-            if not field or field[1] not in scalar_fields:
-                raise PageError("le WebAssembly automatique attend une interpolation de type "
-                                "{{ champ.to_string () }} (int ou bool)", offset, offset + len(text))
-            name = field[1]
-            expression = f"vr_decimal (this.{name})" if scalar_fields[name] == "int" else (
-                f'(this.{name} ? "true" : "false")')
+            expression = scalar_expression(text, scalar_fields, offset)
             yield prefix + expression + suffix, offset, "", ""
         else:
             yield prefix + f"{escape} ((", offset, text, "))" + suffix

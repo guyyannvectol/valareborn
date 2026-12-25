@@ -3,7 +3,6 @@
 from base64 import b64decode
 from contextlib import closing
 from http.client import HTTPConnection, RemoteDisconnected
-import base64
 import os
 from pathlib import Path
 import re
@@ -216,6 +215,34 @@ def check_factory(app, port, log, node):
         assert 'data-vr-mode="server"' in updated
 
 
+def run_scalar_module(node, port, html, checks):
+    module = re.search(r'data-vr-module="([^"]+)"', html)[1]
+    with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as client:
+        client.request("GET", module)
+        response = client.getresponse()
+        assert response.status == 200 and response.getheader("Content-Type") == "application/wasm"
+        wasm = response.read()
+    initial = b64decode(re.search(r'data-vr-initial-text="([^"]+)"', html)[1]).decode()
+    subprocess.run([node, "-e", """
+        const assert = require("node:assert/strict");
+        const api = new WebAssembly.Instance(new WebAssembly.Module(require("node:fs").readFileSync(0))).exports;
+        const initial = process.argv[1];
+        function put(text) {
+            const bytes = new TextEncoder().encode(text + String.fromCharCode(0));
+            const pointer = api.malloc(bytes.length);
+            new Uint8Array(api.memory.buffer).set(bytes, pointer);
+            return pointer;
+        }
+        function view(state) {
+            const output = api.vr_text_view(state);
+            const bytes = new Uint8Array(api.memory.buffer);
+            return new TextDecoder().decode(bytes.subarray(output, bytes.indexOf(0, output)));
+        }
+        assert.equal(api.vr_text_validate(put(initial)), 1);
+    """ + checks, initial], input=wasm, check=True, timeout=5)
+    return module
+
+
 def check_wasm(page, port, log, node):
     source = """\
 @component HomePage
@@ -311,38 +338,25 @@ def check_wasm(page, port, log, node):
 
     mixed_source = multi_source.replace(
         'score: {{ this.score.to_string () }}',
-        'score: {{ this.score.to_string () }}; visible: {{ visible.to_string () }}',
+        'score: {{ this.score.to_string () }}; visible: {{ visible.to_string () }}; '
+        '''{{ this.visible ? "Prête & emballée" : "<En cours>" }}''',
     ).replace("private int score", "private bool visible = true;\n    private int score").replace(
         "age = 41;", "age = 41;\n        visible = !visible;"
     )
     page.write_text(mixed_source, encoding="utf-8")
-    wait_for(lambda: "visible: true" in request(port, "GET", "/"))
+    wait_for(lambda: "visible: true; Prête &amp; emballée" in request(port, "GET", "/"))
     html = request(port, "GET", "/")
-    mixed_module = re.search(r'data-vr-module="([^"]+)"', html)[1]
-    with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as client:
-        client.request("GET", mixed_module)
-        response = client.getresponse()
-        assert response.status == 200 and response.getheader("Content-Type") == "application/wasm"
-        mixed_wasm = response.read()
-    initial = base64.b64decode(re.search(r'data-vr-initial-text="([^"]+)"', html)[1]).decode("utf-8")
-    subprocess.run([node, "-e", """
-        const assert = require("node:assert/strict");
-        const api = new WebAssembly.Instance(new WebAssembly.Module(require("node:fs").readFileSync(0))).exports;
-        const initial = process.argv[1];
-        function put(text) {
-            const bytes = new TextEncoder().encode(text + String.fromCharCode(0));
-            const pointer = api.malloc(bytes.length);
-            new Uint8Array(api.memory.buffer).set(bytes, pointer);
-            return pointer;
-        }
-        assert.equal(api.vr_text_validate(put(initial)), 1);
+    mixed_module = run_scalar_module(node, port, html, """
         assert.equal(api.vr_text_validate(put(initial.replace(":18,1,", ":18,2,"))), 0);
+        assert.match(view(put(initial)), /visible: true; Prête &amp; emballée/);
         const after = api.vr_text_dispatch(put(initial), 1, put(""));
         assert.notEqual(after, 0);
-        const output = api.vr_text_view(after);
-        const bytes = new Uint8Array(api.memory.buffer);
-        assert.match(new TextDecoder().decode(bytes.subarray(output, bytes.indexOf(0, output))), /visible: false/);
-    """, initial], input=mixed_wasm, check=True, timeout=5)
+        assert.match(view(after), /visible: false; &lt;En cours&gt;/);
+    """)
+
+    page.write_text(mixed_source.replace("this.visible ?", "age ?"), encoding="utf-8")
+    wait_for(lambda: "le WebAssembly automatique attend une interpolation" in log_text(log))
+    assert mixed_module in request(port, "GET", "/")
 
     broken = wasm_source.replace("age = 41;", 'GLib.Environment.get_variable ("USER");')
     page.write_text(broken, encoding="utf-8")
@@ -350,6 +364,19 @@ def check_wasm(page, port, log, node):
     wait_for(lambda: f"pages/home.vr:{line}" in log_text(log))
     home = request(port, "GET", "/")
     assert mixed_module in home and "age: 18; score: -2147483648; visible: true" in home
+    pilot = Path(__file__).resolve().parents[1] / "examples" / "preparation.vr"
+    page.write_text(pilot.read_text(encoding="utf-8"), encoding="utf-8")
+    wait_for(lambda: "<output>0 / 3 — En cours</output>" in request(port, "GET", "/"))
+    home = request(port, "GET", "/")
+    assert 'data-vr-mode="auto"' in home
+    run_scalar_module(node, port, home, """
+        let state = put(initial);
+        for (const [event, count] of [[2,0], [1,1], [1,2], [1,3], [1,3], [2,2]]) {
+            state = api.vr_text_dispatch(state, event, put(""));
+            assert.notEqual(state, 0);
+            assert.ok(view(state).includes(`<output>${count} / 3 — ${count === 3 ? "Prête" : "En cours"}</output>`));
+        }
+    """)
     page.write_text(source, encoding="utf-8")
     wait_for(lambda: 'data-vr-mode="server"' in request(port, "GET", "/"))
 
