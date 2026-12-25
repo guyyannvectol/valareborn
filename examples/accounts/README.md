@@ -23,6 +23,20 @@ le répertoire courant. `PORT` permet de choisir le port ;
 l’exemple. Les codes affichés dans le terminal simulent une boîte de
 réception de développement.
 
+## Reprendre une préparation de commande
+
+Chaque adresse vérifiée dispose d’une commande de trois carnets et deux
+stylos. Ouvrez `/member/` dans deux onglets. Enregistrez les quantités dans
+le premier, puis soumettez le second : la réponse HTTP 409 affiche les
+valeurs enregistrées et demande une nouvelle confirmation. La migration 2
+de l’exemple crée `packing_orders`. Le serveur déduit le propriétaire de la
+session et vérifie la version dans la requête SQL d’écriture.
+
+Après un redémarrage avec la même base, rechargez `/member/` : une session
+encore valide retrouve la dernière commande enregistrée. Les modifications
+non soumises restent dans le navigateur. Ce parcours utilise des formulaires
+HTTP avec protection CSRF ; il ne restaure pas de circuit WebSocket privé.
+
 ## Remettre les codes par e-mail
 
 Avec un relais local compatible sendmail déjà configuré :

@@ -125,7 +125,8 @@ namespace ValaReborn {
                             Application.send_view (socket, id, component);
                         continue;
                     }
-                    if (!component.dispatch_payload (event_id, payload))
+                    var updates = page.dispatch_event (id, event_id, payload);
+                    if (updates.length == 0)
                         continue;
                     var next = CircuitStore.snapshot (path, page);
                     if (!(yield store.update (ticket, revision, next))) {
@@ -133,8 +134,9 @@ namespace ValaReborn {
                         break;
                     }
                     revision = next;
-                    if (socket.state == Soup.WebsocketState.OPEN)
-                        Application.send_view (socket, id, component);
+                    foreach (int update in updates)
+                        if (socket.state == Soup.WebsocketState.OPEN)
+                            Application.send_view (socket, update, page.server_components.lookup (update));
                 }
             } catch (Error error) {
                 if (socket.state == Soup.WebsocketState.OPEN)

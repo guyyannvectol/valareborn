@@ -124,6 +124,7 @@ private ValaReborn.Application demo (bool development) throws Error {
     add_resource (app, "/_vr/local_list.wasm", "local_list.wasm", "application/wasm");
     app.add_asset ("/_demo/element.txt", "text/plain; charset=utf-8", new Bytes ("Exemple chargé".data));
     DeclarativeList.register (app);
+    app.add_page ("/preparation/", "Préparation de commande — ValaReborn", PackingOrder.create_order);
     if (!development) {
         add_resource (app, "/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json");
         add_resource (app, "/sw.js", "sw.js", "text/javascript; charset=utf-8");

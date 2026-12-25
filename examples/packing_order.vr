@@ -1,0 +1,29 @@
+@component PackingOrder
+
+<h1>Commande 1042</h1>
+<output aria-live="polite">{{ packed.to_string () }} / {{ total.to_string () }} — {{ packed == total ? "Prête" : "En cours" }}</output>
+
+@code {
+    private int total;
+    private int packed;
+
+    private void update_total (int delta) {
+        packed += delta;
+        request_render ();
+    }
+
+    private ValaReborn.Mount line (string article, int quantity) {
+        total += quantity;
+        var item = new PackingLine (article, quantity);
+        item.quantity_changed.connect (update_total);
+        return new ValaReborn.Mount (item);
+    }
+
+    public static ValaReborn.Mount create_order () {
+        var order = new PackingOrder ();
+        return new ValaReborn.Mount (order, ValaReborn.RenderMode.INTERACTIVE_SERVER, true, {
+            order.line ("Carnets", 3),
+            order.line ("Stylos", 2)
+        });
+    }
+}

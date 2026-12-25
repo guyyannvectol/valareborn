@@ -79,9 +79,17 @@ if build_demo
     command: [find_program('env'), 'WASI_SYSROOT=' + get_option('wasi_sysroot'),
               find_program('python3'), valareborn_page_compiler, '@INPUT@', '@OUTPUT@'],
   )
+  packing_components = []
+  foreach component : ['packing_line', 'packing_order']
+    packing_components += custom_target(component,
+      input: 'examples/' + component + '.vr',
+      output: component + '.vala',
+      command: [find_program('python3'), valareborn_page_compiler, '@INPUT@', '@OUTPUT@'],
+    )
+  endforeach
   demo = executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala',
     'examples/local_list_logic.vala', 'examples/form_demo.vala', declarative_list,
-    resources,
+    packing_components, resources,
     dependencies: valareborn_dep,
     vala_args: ['--pkg=posix'],
     install: true,

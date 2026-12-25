@@ -47,8 +47,23 @@ les caractères HTML sur les deux hôtes.
 | Données et droits comme dans Django | ORM, transactions, comptes publics et permissions de l’admin | Enregistrer une commande côté serveur, contrôler son propriétaire et refuser une mise à jour concurrente obsolète sur SQLite et PostgreSQL. |
 | Reprise en production | Reconnexion Redis des pages publiques sans effets externes | Après coupure, relire la commande enregistrée avec une session valide ; vérifier aussi la déconnexion et l’absence de double écriture. |
 
-Priorité proposée : tester d’abord la reprise authentifiée. Une modification
-de stock doit être confirmée par le serveur avant de compter comme acquise.
+### Essais sur la branche de développement
+
+- Dans la démo, `/preparation/` monte deux instances de
+  [PackingLine](examples/packing_line.vr). Leur constructeur reçoit le nom
+  et la quantité. Le signal `quantity_changed` appelle `update_total` dans
+  [PackingOrder](examples/packing_order.vr). Pendant un événement serveur,
+  `request_render()` ajoute la vue du parent aux réponses si l’événement
+  est accepté. Les demandes répétées sont regroupées. Hors de ce traitement
+  synchrone, l’appel est sans effet. La commande de démonstration est en mémoire.
+- L’[espace privé](examples/accounts/README.md) teste séparément la sauvegarde
+  HTTP et la reprise après redémarrage avec SQLite et PostgreSQL. Chaque
+  compte vérifié peut modifier sa commande. Deux écritures concurrentes sur
+  la même version produisent une réussite et un conflit HTTP 409.
+
+Prochaine étape : relier les deux parcours et définir comment révoquer un
+circuit privé lorsque la session expire. Une modification de stock doit
+être confirmée par le serveur avant de compter comme acquise.
 Les tâches de fond et le stockage de médias restent à évaluer si le pilote
 nécessite l’envoi différé d’une confirmation ou une photo du colis.
 

@@ -2,6 +2,16 @@
 
 <h1>Espace privé</h1>
 <p>Bienvenue, {{ email }}.</p>
+<h2>Préparation de ma commande</h2>
+<p role="status">{{ notice }}</p>
+<p>Dernier enregistrement : {{ notebooks == "3" && pens == "2" ? "Prête" : "En cours" }}</p>
+<form method="post" action="/member/order/">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="revision" value="{{ revision }}">
+    <label>Carnets emballés sur 3 <input type="number" name="notebooks" value="{{ notebooks }}" min="0" max="3" required></label>
+    <label>Stylos emballés sur 2 <input type="number" name="pens" value="{{ pens }}" min="0" max="2" required></label>
+    <button>Enregistrer la préparation</button>
+</form>
 <form method="post" action="/logout/">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <button>Se déconnecter</button>
@@ -11,8 +21,17 @@
     private string email;
     private string csrf;
 
-    public AccountMember (string email, string csrf) {
+    private string notice;
+    private string revision;
+    private string notebooks;
+    private string pens;
+
+    public AccountMember (string email, string csrf, string notice, string revision, string notebooks, string pens) {
         this.email = email;
         this.csrf = csrf;
+        this.notice = notice;
+        this.revision = revision;
+        this.notebooks = notebooks;
+        this.pens = pens;
     }
 }

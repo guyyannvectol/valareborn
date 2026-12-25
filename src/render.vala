@@ -26,6 +26,13 @@ namespace ValaReborn {
         public virtual bool restore_circuit_state (string state) { return false; }
 
         public abstract string render ();
+        internal signal void render_requested ();
+
+        /** Include this view in the current accepted server event's response. */
+        public void request_render () {
+            render_requested ();
+        }
+
         public virtual bool dispatch (int event_id) { return false; }
         public virtual bool dispatch_payload (int event_id, string payload) {
             return payload == "" && dispatch (event_id);
@@ -75,6 +82,38 @@ namespace ValaReborn {
             new HashTable<int, Component> (direct_hash, direct_equal);
         public bool has_browser_components;
         public int64 expires_at;
+        private bool dispatching;
+        private GenericSet<Component> requested = new GenericSet<Component> (direct_hash, direct_equal);
+
+        public void register_server (int id, Component component) {
+            server_components.insert (id, component);
+            component.render_requested.connect (queue_render);
+        }
+
+        private void queue_render (Component component) {
+            if (dispatching)
+                requested.add (component);
+        }
+
+        public int[] dispatch_event (int id, int event_id, string payload) {
+            var target = server_components.lookup (id);
+            if (target == null || dispatching)
+                return {};
+            dispatching = true;
+            bool accepted = target.dispatch_payload (event_id, payload);
+            dispatching = false;
+            int[] updates = {};
+            if (accepted) {
+                updates += id;
+                if (requested.length > 0) {
+                    foreach (int other in server_components.get_keys ())
+                        if (other != id && requested.contains (server_components.lookup (other)))
+                            updates += other;
+                }
+            }
+            requested.remove_all ();
+            return updates;
+        }
     }
 
     internal class Renderer : Object {
@@ -126,7 +165,7 @@ namespace ValaReborn {
                 page.has_browser_components = true;
             }
             if (server)
-                page.server_components.insert (id, component);
+                page.register_server (id, component);
 
             html.append_printf ("<div data-vr-component=\"%d\"", id);
             if (server || browser) {

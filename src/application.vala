@@ -511,9 +511,14 @@ namespace ValaReborn {
                 return;
             if (!parse_event (data, out id, out event_id, out payload))
                 return;
-            var component = page.server_components.lookup (id);
-            if (component != null && (event_id == 0 ? payload == "" : component.dispatch_payload (event_id, payload)))
-                send_view (socket, id, component);
+            if (event_id == 0) {
+                var component = page.server_components.lookup (id);
+                if (component != null && payload == "")
+                    send_view (socket, id, component);
+                return;
+            }
+            foreach (int update in page.dispatch_event (id, event_id, payload))
+                send_view (socket, update, page.server_components.lookup (update));
         }
 
         internal static bool parse_event (Bytes data, out int id, out int event_id, out string payload) {
