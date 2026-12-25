@@ -26,16 +26,51 @@ réception de développement.
 ## Reprendre une préparation de commande
 
 Chaque adresse vérifiée dispose d’une commande de trois carnets et deux
-stylos. Ouvrez `/member/` dans deux onglets. Enregistrez les quantités dans
-le premier, puis soumettez le second : la réponse HTTP 409 affiche les
-valeurs enregistrées et demande une nouvelle confirmation. La migration 2
+stylos. Ouvrez `/member/` dans deux onglets. Cliquez sur « Emballer » dans
+le premier, puis dans le second. Le second affiche un conflit et les valeurs
+enregistrées. Vérifiez-les avant de cliquer à nouveau. Le total et les deux
+lignes changent ensemble après validation de la transaction. Sans JavaScript,
+le formulaire HTTP protégé par CSRF conserve le même contrôle (HTTP 409).
+La migration 2
 de l’exemple crée `packing_orders`. Le serveur déduit le propriétaire de la
 session et vérifie la version dans la requête SQL d’écriture.
 
-Après un redémarrage avec la même base, rechargez `/member/` : une session
-encore valide retrouve la dernière commande enregistrée. Les modifications
-non soumises restent dans le navigateur. Ce parcours utilise des formulaires
-HTTP avec protection CSRF ; il ne restaure pas de circuit WebSocket privé.
+Redémarrez le serveur sur le même port avec la même base. L’onglet se
+reconnecte et une session valide retrouve la dernière commande enregistrée.
+Si la réponse s’est perdue, vérifiez l’état avant toute nouvelle tentative :
+l’écriture a pu aboutir. Une erreur SQL ou une file saturée ferme la connexion
+(1011), puis le navigateur réessaie la lecture avec un délai croissant.
+Une session révoquée ou expirée est refusée à la connexion ou à la prochaine
+action (1008). Un onglet inactif peut encore afficher le dernier rendu.
+
+## Contrat du circuit privé expérimental
+
+`add_private_circuit("packing-v1", db, executor, load_private_order)` associe
+un nom versionné à un chargeur. Après avoir contrôlé l’accès HTTP, utilisez
+`respond_private_page` avec le même nom. Le ticket contient un aléa et une
+signature liée au cookie de session ; gardez les URL WebSocket hors des logs.
+L’origine, le cookie puis la session SQL vérifiée sont contrôlés à la reprise.
+Le ticket ne donne à lui seul aucun droit. Chaque action utilise un jeton
+à usage unique propre à la connexion. Le navigateur n’envoie qu’une action
+à la fois. Il ne rejoue jamais une écriture.
+
+Le chargeur construit un `PrivateView` avec un arbre `Mount`, une révision
+et une fonction d’enregistrement. Il tourne dans `DatabaseExecutor`, dans
+une transaction qui verrouille la session et le compte. Le chargeur doit
+filtrer les données par compte et contrôler les droits métier. Le rendu et
+les gestionnaires Vala travaillent sur des objets neufs, sans accès à libsoup
+ni effets externes. La sauvegarde vérifie la révision, l’incrémente pour chaque
+mutation et lève `DatabaseError` en cas d’échec. Après écriture, le chargeur
+relit les valeurs. Seules les vues serveur sont renvoyées, après commit.
+Gardez le même ordre de montage et changez le nom versionné si la structure
+ou les événements changent. Les éléments statiques ne sont pas actualisés.
+
+Toutes les instances partagent le schéma, les comptes et les commandes
+(PostgreSQL recommandé en déploiement distribué). La reprise privée ne
+consulte jamais Redis : une panne Redis laisse ce parcours disponible si SQL
+répond. La reprise publique par instantanés conserve ses propres règles.
+Ce protocole ne couvre ni les paiements ni les effets externes nécessitant
+une clé d’idempotence durable.
 
 ## Remettre les codes par e-mail
 

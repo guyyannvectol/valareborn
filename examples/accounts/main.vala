@@ -53,24 +53,50 @@ private void load_order (Database db, Reply reply) throws DatabaseError {
     }
 }
 
+private bool write_order (Database connection, string owner, string revision, string notebooks, string pens)
+                          throws DatabaseError {
+    if (revision == "0")
+        return connection.query ("INSERT INTO packing_orders (owner_email, notebooks, pens, revision) "
+            + "VALUES ($1, $2, $3, 1) ON CONFLICT (owner_email) DO NOTHING RETURNING revision",
+            { owner, notebooks, pens }).length == 1;
+    return connection.query ("UPDATE packing_orders SET notebooks = $1, pens = $2, "
+        + "revision = revision + 1 WHERE owner_email = $3 AND revision = $4 RETURNING revision",
+        { notebooks, pens, owner, revision }).length == 1;
+}
+
+private ValaReborn.Mount member_tree (Reply member, string csrf, PackingOrder order) {
+    var wrapper = new AccountMember (member.account.email, csrf, "", member.revision, member.notebooks, member.pens);
+    return new ValaReborn.Mount (wrapper, RenderMode.STATIC, true, { order.mount_order () });
+}
+
+private PackingOrder packing_order (Reply member) {
+    return new PackingOrder (int.parse (member.notebooks), int.parse (member.pens), "Préparation de ma commande");
+}
+
+private PrivateView load_private_order (Database db, PublicAccountSession account) throws DatabaseError {
+    var member = new Reply ();
+    member.account = account;
+    load_order (db, member);
+    var order = packing_order (member);
+    return new PrivateView (member_tree (member, "", order), member.revision, () => {
+        string notebooks = order.notebooks.packed.to_string ();
+        string pens = order.pens.packed.to_string ();
+        if (notebooks == member.notebooks && pens == member.pens)
+            return;
+        if (!write_order (db, account.email, member.revision, notebooks, pens))
+            throw new DatabaseError.CONSTRAINT ("Révision obsolète");
+    });
+}
+
 private void save_order (Database db, Submission input, Reply reply) throws DatabaseError, AuthError {
     if (!Regex.match_simple ("^[0-9]{1,18}\\z", input.revision)
         || !Regex.match_simple ("^[0-3]\\z", input.notebooks) || !Regex.match_simple ("^[0-2]\\z", input.pens))
         throw new AuthError.INVALID_VALUE ("Quantités ou version de commande invalides.");
     db.transaction (connection => {
-        reply.account = new PublicAccountStore (connection).find_session (input.session);
+        reply.account = new PublicAccountStore (connection).lock_session (input.session);
         if (reply.account == null || !reply.account.email_verified)
             return;
-        string owner = reply.account.email;
-        if (input.revision == "0") {
-            reply.accepted = connection.query ("INSERT INTO packing_orders (owner_email, notebooks, pens, revision) "
-                + "VALUES ($1, $2, $3, 1) ON CONFLICT (owner_email) DO NOTHING RETURNING revision",
-                { owner, input.notebooks, input.pens }).length == 1;
-        } else {
-            reply.accepted = connection.query ("UPDATE packing_orders SET notebooks = $1, pens = $2, "
-                + "revision = revision + 1 WHERE owner_email = $3 AND revision = $4 RETURNING revision",
-                { input.notebooks, input.pens, owner, input.revision }).length == 1;
-        }
+        reply.accepted = write_order (connection, reply.account.email, input.revision, input.notebooks, input.pens);
         if (!reply.accepted)
             load_order (connection, reply);
     });
@@ -129,6 +155,7 @@ private class AccountsDemo : Object {
         this.db = db;
         this.mailer = mailer;
         executor = new DatabaseExecutor (2, 8);
+        app.add_private_circuit ("packing-v1", db, executor, load_private_order);
         app.enhanced_navigation = false;
         app.add_route ("/", { "GET", "HEAD" }, request => show_portal (request.message, ""));
         app.add_route ("/member/", { "GET", "HEAD" }, request => show_member (request.message));
@@ -259,6 +286,11 @@ private class AccountsDemo : Object {
     private void render_member (Soup.ServerMessage message, Reply member, string notice = "", uint status = 200) {
         try {
             string csrf = PublicAccountHttp.form_token (app, message);
+            if (status == 200) {
+                app.respond_private_page (message, "Espace privé", member_tree (member, csrf, packing_order (member)),
+                    "packing-v1");
+                return;
+            }
             app.respond_page (message, "Espace privé",
                 new ValaReborn.Mount (new AccountMember (member.account.email, csrf, notice,
                     member.revision, member.notebooks, member.pens)), null, status);

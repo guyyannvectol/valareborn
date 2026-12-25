@@ -127,11 +127,11 @@ def expect_waiting(sock):
 
 
 @contextmanager
-def websocket(admin, port, path):
+def websocket(admin, port, path, cookie=""):
     key = base64.b64encode(os.urandom(16)).decode()
     with connect(port) as sock, sock.makefile("rb") as stream:
         sock.sendall((f"GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n"
-                      f"Origin: {admin.origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                      f"Origin: {admin.origin}\r\nCookie: {cookie}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
                       f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n").encode())
         assert stream.readline().startswith(b"HTTP/1.1 101 ")
         for line in stream:

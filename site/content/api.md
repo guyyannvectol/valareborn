@@ -6,6 +6,7 @@ Tous ces types appartiennent à l’espace de noms `ValaReborn`. Le build Meson 
 | --- | --- |
 | `Application()` | Initialise le serveur, le runtime et la feuille de style par défaut. |
 | `add_page(path, title, factory, mode = null, exportable = false)` | Enregistre une route exacte ; `PageFactory` est un délégué qui retourne un `Mount`. |
+| `add_private_circuit(scope, db, executor, load)`, `respond_private_page(message, title, root, scope)` | Expérimental : reprise SQL pour compte vérifié. Autoriser la requête HTTP avant le rendu. Le chargeur vérifie les droits métier et retourne un `PrivateView(root, revision, save)` dans la transaction. Arbre serveur stable, révision contrôlée à l’écriture, aucun effet externe. |
 | `enable_circuit_recovery(redis, deployment, ttl_seconds = 1800)`, `add_resumable_page(path, title, factory, mode = null)` | Active la [reprise Redis](/docs/deploiement/#activer-la-reprise-d-une-page-publique) par page publique. La fabrique doit reconstruire le même arbre, ses composants serveur sérialisent leur état en UTF-8 et leurs gestionnaires ne produisent aucun effet externe. |
 | `add_asset(path, content_type, bytes)` | Enregistre des `GLib.Bytes` comme ressource servie et exportable. |
 | `add_handler(path, handler)` | Enregistre une réponse HTTP, via `Soup.ServerCallback`. |
@@ -23,6 +24,7 @@ Tous ces types appartiennent à l’espace de noms `ValaReborn`. Le build Meson 
 | --- | --- |
 | `Component` | `render() → string`, `dispatch(event_id) → bool`, `dispatch_payload(event_id, payload) → bool`, `get_render_mode() → RenderMode?`. Propriétés virtuelles : `prerender`, `wasm_module`, `browser_state` et `browser_state_text`. |
 | `Component` (reprise) | `save_circuit_state() → string?`, `restore_circuit_state(state) → bool`. |
+| `Component.request_render()` | Demande la mise à jour de la vue pendant le traitement synchrone d’un événement serveur accepté. Les demandes répétées sont regroupées. |
 | `Layout`, `Mount` | `Layout` est un wrapper statique à slots. `Mount(component, mode = null, prerender = null, children = null)` expose `component`, `children`, `slot_name` et `dev_state_key`. |
 | `RenderMode` | `STATIC`, `INTERACTIVE_SERVER`, `INTERACTIVE_WEBASSEMBLY`, `INTERACTIVE_AUTO`. |
 | `RenderError` | `INCOMPATIBLE_MODE`, `MISSING_MODULE`, `SERVER_REQUIRED`, `INVALID_SLOT`. |

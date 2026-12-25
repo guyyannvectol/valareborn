@@ -10,12 +10,13 @@
 @code {
     private string article;
     private int quantity;
-    private int packed;
+    public int packed { get; private set; }
     public signal void quantity_changed (int delta);
 
-    public PackingLine (string article, int quantity) {
+    public PackingLine (string article, int quantity, int initial = 0) {
         this.article = article;
         this.quantity = quantity;
+        this.packed = initial;
     }
 
     private void pack () {

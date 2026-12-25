@@ -37,6 +37,7 @@ namespace ValaReborn {
         private string ticket_prefix = "";
         private DocumentHead? document_head;
         private CircuitStore? circuit_store;
+        private HashTable<string, PrivatePage> private_pages = new HashTable<string, PrivatePage> (str_hash, str_equal);
         private uint circuit_creations;
         private GenericSet<string> resumable_pages = new GenericSet<string> (str_hash, str_equal);
 
@@ -332,6 +333,33 @@ namespace ValaReborn {
             }
         }
 
+        /** Register a versioned tree rebuilt from SQL for verified public accounts. */
+        public void add_private_circuit (string scope, Database db, DatabaseExecutor executor,
+                                         owned PrivateLoader load) throws IOError {
+            if (!Regex.match_simple ("^[a-zA-Z0-9_-]{1,80}\\z", scope) || private_pages.contains (scope))
+                throw new IOError.INVALID_ARGUMENT ("Nom de circuit privé invalide ou déjà inscrit");
+            private_pages.insert (scope, new PrivatePage (scope, db, executor, (owned) load));
+        }
+
+        /** Respond after authorizing the HTTP request. The server mounts must match the loader. */
+        public void respond_private_page (Soup.ServerMessage message, string title, Mount root, string scope)
+                                          throws Error {
+            PublicAccountHttp.private_response (message);
+            var token = PublicAccountHttp.session_token (message);
+            var route = private_pages.lookup (scope);
+            if (!valid_token (token) || route == null)
+                throw new IOError.INVALID_ARGUMENT ("Circuit privé ou session absent");
+            var page = PrivateReply.render (root);
+            string? ticket = message.get_method () == "GET" ? route.ticket (token, make_ticket ()) : null;
+            respond (message, 200, "text/html; charset=utf-8", document (title, RenderMode.STATIC, page, ticket, false));
+        }
+
+        private PrivatePage? private_route (string? ticket) {
+            if (ticket == null || !Regex.match_simple ("^p\\.v1\\.[a-zA-Z0-9_-]{1,80}\\.[0-9a-f]{64}\\.[0-9a-f]{64}\\z", ticket))
+                return null;
+            return private_pages.lookup (ticket.split (".")[2]);
+        }
+
         private static string make_ticket () throws Error {
             var file = File.new_for_path ("/dev/urandom").read ();
             uint8[] random = new uint8[32];
@@ -417,7 +445,7 @@ namespace ValaReborn {
             }
             prune_pending ();
             var ticket = message.get_uri ().get_query ();
-            if (is_resumable_ticket (ticket) && circuit_store != null) {
+            if ((is_resumable_ticket (ticket) && circuit_store != null) || private_route (ticket) != null) {
                 if (active_circuits.length + pending.size () >= MAX_CIRCUITS)
                     message.set_status (503, null);
                 return;
@@ -444,6 +472,24 @@ namespace ValaReborn {
         private void open_circuit (Soup.Server _, Soup.ServerMessage message, string path,
                                    Soup.WebsocketConnection connection) {
             var ticket = message.get_uri ().get_query () ?? "";
+            var route = private_route (ticket);
+            if (route != null) {
+                var token = PublicAccountHttp.session_token (message);
+                if (!valid_token (token) || !secure_equal (ticket, route.ticket (token, ticket.split (".")[3]))) {
+                    connection.close (1008, "Session invalide");
+                    return;
+                }
+                if (active_circuits.length + pending.size () >= MAX_CIRCUITS) {
+                    connection.close (1011, "Serveur occupé");
+                    return;
+                }
+                prepare_socket (connection);
+                connection.set_max_incoming_payload_size (MAX_EVENT_PAYLOAD + 129);
+                var circuit = new PrivateCircuit (route, token);
+                connection.set_data<PrivateCircuit> ("vr-private-circuit", circuit);
+                circuit.attach (connection);
+                return;
+            }
             if (circuit_store != null && is_resumable_ticket (ticket)) {
                 if (active_circuits.length + pending.size () >= MAX_CIRCUITS) {
                     connection.close (Soup.WebsocketCloseCode.SERVER_ERROR, "Serveur occupé");

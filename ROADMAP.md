@@ -56,16 +56,16 @@ les caractères HTML sur les deux hôtes.
   `request_render()` ajoute la vue du parent aux réponses si l’événement
   est accepté. Les demandes répétées sont regroupées. Hors de ce traitement
   synchrone, l’appel est sans effet. La commande de démonstration est en mémoire.
-- L’[espace privé](examples/accounts/README.md) teste séparément la sauvegarde
-  HTTP et la reprise après redémarrage avec SQLite et PostgreSQL. Chaque
-  compte vérifié peut modifier sa commande. Deux écritures concurrentes sur
-  la même version produisent une réussite et un conflit HTTP 409.
+- L’[espace privé](examples/accounts/README.md) réutilise ces composants,
+  recharge la commande dans une transaction et confirme la vue après commit.
+  La reprise privée expérimentale dépend de SQL. La session est contrôlée à
+  chaque action et reconnexion. Un conflit exige un nouveau clic ou, pour
+  le formulaire de secours, une nouvelle soumission après HTTP 409.
 
-Prochaine étape : relier les deux parcours et définir comment révoquer un
-circuit privé lorsque la session expire. Une modification de stock doit
-être confirmée par le serveur avant de compter comme acquise.
-Les tâches de fond et le stockage de médias restent à évaluer si le pilote
-nécessite l’envoi différé d’une confirmation ou une photo du colis.
+Voir l’[audit Django et Blazor](AUDIT.md) pour les écarts et critères
+proposés jusqu’à la 1.0. Prochaine étape : mesurer le coût de reconstruction
+des arbres et tester l’évolution des lignes avant de généraliser la liaison
+bidirectionnelle ou de stabiliser le protocole privé.
 
 ## Limites connues
 
