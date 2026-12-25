@@ -72,6 +72,9 @@ et [les parcours depuis les sources](#installer-depuis-larchive-source).
 L’[application de référence](examples/accounts/README.md) montre comment
 utiliser les comptes publics dans cette révision : inscription, connexion,
 vérification d’adresse, page privée et réinitialisation du mot de passe.
+Dans `/member/`, deux lignes de préparation réutilisent les composants de
+`/preparation/`. Chaque clic attend la confirmation SQL. La reconnexion
+relit les quantités avec la session courante, sans répéter le clic.
 
 ## Construire le paquet Debian
 
@@ -1048,13 +1051,15 @@ détaille le test d’affinité, d’Auto, de diffusion Redis et de panne.
 
 ## Périmètre de cette version
 
-Le moteur serveur garde les circuits en mémoire ; Redis diffuse les messages
-des groupes, pas l’état de rendu des circuits. Sur SQLite et PostgreSQL,
+Les circuits ordinaires vivent en mémoire. Redis diffuse les messages des
+groupes et conserve les instantanés des pages publiques inscrites pour la
+reprise. Les circuits privés du pilote se reconstruisent depuis SQL.
+Sur SQLite et PostgreSQL,
 `Model.list_related` permet de suivre plusieurs clés étrangères,
 `ManyToMany` gère les relations plusieurs-à-plusieurs et `Filter` combine
-égalités, comparaisons et motifs par `AND`. Les créations et suppressions
-courantes sont déclaratives ; les changements de type, de nullabilité ou de
-contrainte passent par SQL.
+égalités, comparaisons et motifs, avec groupes `OR` et listes `IN`.
+`Migration.change_column` couvre les changements explicites de colonnes
+pris en charge et `Migration.data` les reprises de données.
 Les accès SQL et la vérification des mots de passe sont synchrones ; utilisez
 `Application.run_database` pour exécuter un travail de base de données hors
 de la boucle serveur.

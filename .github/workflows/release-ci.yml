@@ -91,7 +91,8 @@ jobs:
       - name: Installer et tester sans accès aux sources
         run: |
           test_dir="$RUNNER_TEMP/valareborn-deb-test"
-          mkdir -p "$test_dir/tools" "$test_dir/tests"
+          mkdir -p "$test_dir/tools" "$test_dir/tests" "$test_dir/examples"
+          cp examples/preparation.vr "$test_dir/examples/"
           cp tools/validate-release.py "$test_dir/tools/"
            cp tests/standalone_app.py tests/installed-starter.cjs "$test_dir/tests/"
            cp tests/migration_proposals.{py,vala} "$test_dir/tests/"

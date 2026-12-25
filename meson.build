@@ -19,7 +19,7 @@ framework = static_library('valareborn',
   'src/render.vala', 'src/application.vala', 'src/http_router.vala', 'src/database.vala', 'src/auth.vala',
   'src/admin_auth.vala', 'src/admin.vala', 'src/channels.vala', 'src/database_executor.vala', 'src/forms.vala',
   'src/development.vala', 'src/model_snapshot.vala', 'src/public_accounts.vala', 'src/account_mail.vala',
-  'src/circuits.vala', 'src/admin_policy.vala', 'src/column_change.vala',
+  'src/circuits.vala', 'src/private_circuits.vala', 'src/admin_policy.vala', 'src/column_change.vala',
   runtime_resources,
   dependencies: core_dependencies,
   include_directories: include_directories('.'),
@@ -37,6 +37,17 @@ valareborn_dep = declare_dependency(
 
 valareborn_page_compiler = files('tools/pages.py')
 build_demo = get_option('demo').disable_auto_if(meson.is_subproject()).allowed()
+build_tests = get_option('tests').disable_auto_if(meson.is_subproject()).allowed()
+if build_demo or build_tests
+  packing_components = []
+  foreach component : ['packing_line', 'packing_order']
+    packing_components += custom_target(component,
+      input: 'examples/' + component + '.vr',
+      output: component + '.vala',
+      command: [find_program('python3'), valareborn_page_compiler, '@INPUT@', '@OUTPUT@'],
+    )
+  endforeach
+endif
 if build_demo
   valac = find_program('valac')
   clang = find_program('clang')
@@ -81,7 +92,7 @@ if build_demo
   )
   demo = executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala',
     'examples/local_list_logic.vala', 'examples/form_demo.vala', declarative_list,
-    resources,
+    packing_components, resources,
     dependencies: valareborn_dep,
     vala_args: ['--pkg=posix'],
     install: true,
@@ -118,7 +129,7 @@ if get_option('site')
   subdir('site')
 endif
 
-if get_option('tests').disable_auto_if(meson.is_subproject()).allowed()
+if build_tests
   core_test = executable('core-test', 'tests/core.vala', 'examples/local_list_logic.vala',
     dependencies: valareborn_dep, vala_args: ['--pkg=posix'])
   test('core', core_test)
@@ -132,7 +143,7 @@ if get_option('tests').disable_auto_if(meson.is_subproject()).allowed()
       command: [python, valareborn_page_compiler, '@INPUT@', '@OUTPUT@'],
     )
   endforeach
-  accounts_demo = executable('valareborn-accounts', 'examples/accounts/main.vala', account_pages,
+  accounts_demo = executable('valareborn-accounts', 'examples/accounts/main.vala', account_pages, packing_components,
     dependencies: valareborn_dep)
   test('public-accounts', python, args: [files('tests/public_accounts.py'), accounts_demo],
     env: test_env, timeout: 60)

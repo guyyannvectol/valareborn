@@ -64,11 +64,21 @@ namespace ValaReborn {
         }
 
         public PublicAccountSession? find_session (string? token) throws DatabaseError {
+            return lookup_session (token, false);
+        }
+
+        /** Inside a transaction, serialize the operation with logout and password reset. */
+        public PublicAccountSession? lock_session (string? token) throws DatabaseError {
+            return lookup_session (token, true);
+        }
+
+        private PublicAccountSession? lookup_session (string? token, bool locking) throws DatabaseError {
             if (!valid_token (token))
                 return null;
             var rows = database.query ("SELECT a.email, a.email_verified FROM vr_public_sessions s "
                 + "JOIN vr_public_accounts a ON a.email = s.email AND a.credential_version = s.credential_version "
-                + "WHERE s.token_hash = $1 AND s.expires_at > $2",
+                + "WHERE s.token_hash = $1 AND s.expires_at > $2"
+                + (locking && database.is_postgres ? " FOR UPDATE OF a, s" : ""),
                 { token_hash (token), now_seconds ().to_string () });
             return rows.length == 0 ? null : new PublicAccountSession (rows[0].get (0), rows[0].get_boolean (1) == true);
         }
@@ -203,6 +213,8 @@ namespace ValaReborn {
             return_if_fail (token == null || valid_token (token));
             set_cookie (app, message, SESSION_COOKIE, token ?? "", "/", token == null ? 0
                 : PublicAccountStore.SESSION_SECONDS);
+            // Forms left open in another tab must not follow a change of identity.
+            set_cookie (app, message, CSRF_COOKIE, "", "/", 0);
         }
     }
 }

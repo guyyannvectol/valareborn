@@ -1,0 +1,35 @@
+@component PackingLine
+
+<section>
+    <h2>{{ article }}</h2>
+    <output>{{ packed.to_string () }} / {{ quantity.to_string () }}</output>
+    <button type="button" @onclick="pack">Emballer</button>
+    <button type="button" @onclick="unpack">Retirer</button>
+</section>
+
+@code {
+    private string article;
+    private int quantity;
+    public int packed { get; private set; }
+    public signal void quantity_changed (int delta);
+
+    public PackingLine (string article, int quantity, int initial = 0) {
+        this.article = article;
+        this.quantity = quantity;
+        this.packed = initial;
+    }
+
+    private void pack () {
+        if (packed < quantity) {
+            packed++;
+            quantity_changed (1);
+        }
+    }
+
+    private void unpack () {
+        if (packed > 0) {
+            packed--;
+            quantity_changed (-1);
+        }
+    }
+}

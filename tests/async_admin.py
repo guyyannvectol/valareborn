@@ -127,11 +127,11 @@ def expect_waiting(sock):
 
 
 @contextmanager
-def websocket(admin, port, path):
+def websocket(admin, port, path, cookie=""):
     key = base64.b64encode(os.urandom(16)).decode()
     with connect(port) as sock, sock.makefile("rb") as stream:
         sock.sendall((f"GET {path} HTTP/1.1\r\nHost: localhost:{port}\r\n"
-                      f"Origin: {admin.origin}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                      f"Origin: {admin.origin}\r\nCookie: {cookie}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
                       f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n").encode())
         assert stream.readline().startswith(b"HTTP/1.1 101 ")
         for line in stream:
@@ -160,8 +160,36 @@ def send_text(sock, payload):
 
 def receive_text(stream):
     opcode, length = stream.read(2)
-    assert opcode == 0x81 and length < 126
+    assert opcode == 0x81 and length <= 126
+    if length == 126:
+        length = int.from_bytes(stream.read(2), "big")
     return stream.read(length)
+
+
+def check_packing(admin, port):
+    html = admin.request("/preparation/")
+    ticket = re.search(r'data-vr-ticket="([^"]+)"', html)[1]
+    parent, notebooks, pens = re.findall(r'data-vr-component="(\d+)" data-vr-mode="server"', html)
+    assert "0 / 5 — En cours" in html
+    with websocket(admin, port, f"/_vr/socket?{ticket}") as (sock, stream):
+        def click(line, event, count, total):
+            send_text(sock, f"{line}:{event}".encode())
+            view = receive_text(stream).decode()
+            assert view.startswith(line + "\n") and f"<output>{count}</output>" in view
+            if total is not None:
+                summary = receive_text(stream).decode()
+                status = "Prête" if total == 5 else "En cours"
+                assert summary.startswith(parent + "\n") and f"{total} / 5 — {status}" in summary
+
+        click(notebooks, 2, "0 / 3", None)
+        click(notebooks, 1, "1 / 3", 1)
+        click(pens, 1, "1 / 2", 2)
+        click(pens, 1, "2 / 2", 3)
+        click(pens, 1, "2 / 2", None)
+        click(notebooks, 1, "2 / 3", 4)
+        click(notebooks, 1, "3 / 3", 5)
+        click(pens, 2, "1 / 2", 4)
+        assert "0 / 5 — En cours" in admin.request("/preparation/")
 
 
 def increment(circuit):
@@ -264,6 +292,7 @@ def run(binary, env, port):
                    stdout=subprocess.DEVNULL)
     admin, visitor = Admin(port), Admin(port)
     with serve(binary, env, admin):
+        check_packing(visitor, port)
         token = csrf(visitor.request(LOGIN))
         credentials = {"username": "admin", "password": PASSWORD, "csrf": token}
         visitor.request(LOGIN, 403, {**credentials, "csrf": "incorrect"})
