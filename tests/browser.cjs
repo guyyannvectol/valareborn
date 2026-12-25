@@ -501,6 +501,43 @@ async function preparationParity(browser) {
     }
 }
 
+async function asyncBindingForm(browser) {
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    try {
+        const page = await context.newPage();
+        assert((await page.goto(at(demo, "/formulaire-interactif/"))).ok());
+        // Wait for on_mount_async to finish and sync initial select value ("express").
+        const titleInput = page.locator('input[name="title"]');
+        await titleInput.waitFor();
+        assert.equal(await page.locator('select[name="priority"]').inputValue(), "express");
+
+        // Live validation on input with focus preserved.
+        await titleInput.fill("   ");
+        await page.locator('[data-vr-error="title"]').waitFor();
+        await titleInput.fill("Commande Sud");
+        await page.locator('[data-vr-error="title"]').waitFor({ state: "detached" });
+
+        // Quantity validation on change.
+        const quantityInput = page.locator('input[name="quantity"]');
+        await quantityInput.fill("0");
+        await quantityInput.dispatchEvent("change");
+        await page.locator('[data-vr-error="quantity"]').waitFor();
+        await quantityInput.fill("5");
+        await quantityInput.dispatchEvent("change");
+        await page.locator('[data-vr-error="quantity"]').waitFor({ state: "detached" });
+
+        // Select, checkbox, textarea and submit.
+        await page.locator('select[name="priority"]').selectOption("standard");
+        await page.locator('input[name="urgent"]').check();
+        await page.locator('textarea[name="note"]').fill("Livrer matin");
+        await page.getByRole("button", { name: "Enregistrer" }).click();
+        await page.locator('[data-vr-summary="1"]').getByText("Enregistré : Commande Sud (5, standard, suivi)").waitFor();
+        await page.locator("li").getByText("Commande Sud (5, standard, suivi)").waitFor();
+    } finally {
+        await context.close();
+    }
+}
+
 (async () => {
     const browser = await chromium.launch();
     try {
@@ -508,8 +545,9 @@ async function preparationParity(browser) {
         await declarativeList(browser);
         await keyedLines(browser);
         await preparationParity(browser);
+        await asyncBindingForm(browser);
         await offline(browser);
-        console.log("Chromium : SSR dynamique, liste déclarative, lignes à clés stables, parité Server/WASM, isolation, export et hors ligne validés.");
+        console.log("Chromium : SSR dynamique, liste déclarative, lignes à clés stables, parité Server/WASM, formulaire @bind asynchrone, isolation, export et hors ligne validés.");
         if (dev) await reloadDeclarativeList(browser);
     } finally {
         await browser.close();

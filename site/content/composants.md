@@ -90,6 +90,25 @@ Lors d’un événement accepté qui actualise le parent, la réconciliation :
 - démonte les clés retirées et appelle `on_unmount()`.
 
 `on_mount()` est appelé lors du montage initial ou dynamique d’un composant
-serveur ; `on_unmount()` est appelé à la suppression d’un enfant comme à la
-fermeture, à l’expiration ou à l’éviction du circuit.
+serveur ; `on_mount_async(cancellable)` démarre lorsque le circuit WebSocket
+s’attache (ou lors d’une insertion dynamique sur un circuit actif) et reçoit
+un `GLib.Cancellable` annulé automatiquement au démontage ou à la fermeture.
+`on_unmount()` est appelé à la suppression d’un enfant comme à la fermeture,
+à l’expiration ou à l’éviction du circuit.
+
+## Blocs conditionnels, boucles et liaison bidirectionnelle `.vr`
+
+Dans une page `.vr`, les directives de bloc s’écrivent sur leurs propres lignes :
+
+- `@if condition`, `@else` (facultatif) et `@endif` (en WebAssembly automatique,
+  `@if champ` et `@if !champ` portent sur un champ `bool`) ;
+- `@foreach element in expression` et `@endforeach` (pour les collections
+  serveur et statiques, ou la collection déclarée par `@state`).
+
+Sur un composant serveur, `@bind="champ"` (sur `change`) et
+`@bind:input="champ"` (sur `input`) assurent la liaison bidirectionnelle sur
+`<input>` (texte ou `type="checkbox"`), `<textarea>` et `<select>`. Le rappel
+facultatif `@bind:after="methode"` exécute une validation immédiate (par exemple
+avec `FormSchema.validate_field()`). Le runtime conserve le focus et la position
+du curseur pendant les mises à jour.
 

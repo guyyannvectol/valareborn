@@ -96,9 +96,14 @@ if build_demo
     command: [find_program('env'), 'WASI_SYSROOT=' + get_option('wasi_sysroot'),
               find_program('python3'), valareborn_page_compiler, '@INPUT@', '@OUTPUT@'],
   )
+  interactive_form = custom_target('Interactive form',
+    input: 'examples/interactive_form.vr',
+    output: 'interactive_form.vala',
+    command: [find_program('python3'), valareborn_page_compiler, '@INPUT@', '@OUTPUT@'],
+  )
   demo = executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala',
     'examples/local_list_logic.vala', 'examples/form_demo.vala', declarative_list,
-    preparation_parity, packing_components, resources,
+    preparation_parity, interactive_form, packing_components, resources,
     dependencies: valareborn_dep,
     vala_args: ['--pkg=posix'],
     install: true,
@@ -168,6 +173,7 @@ if build_tests
       test('keyed-lines', python, args: [files('tests/keyed_lines.py'), demo, node.full_path()],
         env: test_env, timeout: 60)
     endif
+    test('async-binding', python, args: [files('tests/async_binding.py'), demo], env: test_env, timeout: 60)
   endif
   standalone_args = [files('tests/standalone_app.py'), meson.current_source_dir(), find_program('meson').full_path()]
   standalone_env = test_env

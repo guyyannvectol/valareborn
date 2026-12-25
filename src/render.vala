@@ -30,6 +30,8 @@ namespace ValaReborn {
         public virtual bool restore_circuit_state (string state) { return false; }
         /** Called when a server component is mounted into a live page tree. */
         public virtual void on_mount () {}
+        /** Called asynchronously when a server component attaches to a live circuit. */
+        public virtual async void on_mount_async (Cancellable cancellable) {}
         /** Called when a server component is removed during reconciliation or circuit close. */
         public virtual void on_unmount () {}
         /** Optional dynamic child list for keyed reconciliation on server components. */
@@ -38,7 +40,7 @@ namespace ValaReborn {
         public abstract string render ();
         internal signal void render_requested ();
 
-        /** Include this view in the current accepted server event's response. */
+        /** Request a view update during an event or asynchronously on a live server circuit. */
         public void request_render () {
             render_requested ();
         }
@@ -116,6 +118,7 @@ namespace ValaReborn {
         public bool prerender;
         public bool server;
         public bool dynamic_children;
+        public Cancellable cancellable = new Cancellable ();
         public GenericArray<MountedNode> children = new GenericArray<MountedNode> ();
 
         public MountedNode (int id, string? key, Component component, RenderMode mode,
@@ -191,6 +194,8 @@ namespace ValaReborn {
         public ChildPatch[] patches = {};
     }
 
+    internal delegate void LiveFlush (int[] views, ChildPatch[] patches);
+
     internal class RenderedPage : Object {
         public string html;
         public HashTable<int, Component> server_components =
@@ -208,6 +213,9 @@ namespace ValaReborn {
         private bool dispatching;
         private bool disposed;
         private GenericSet<Component> requested = new GenericSet<Component> (direct_hash, direct_equal);
+        private GenericSet<Component> async_dirty = new GenericSet<Component> (direct_hash, direct_equal);
+        private LiveFlush? live_flush;
+        private Source? async_flush_source;
 
         public void register_server (int id, Component component, MountedNode node) {
             server_components.insert (id, component);
@@ -216,15 +224,89 @@ namespace ValaReborn {
             component.on_mount ();
         }
 
+        public void activate_live (owned LiveFlush flush) {
+            if (disposed)
+                return;
+            live_flush = (owned) flush;
+            if (root_node != null)
+                start_async_mount_subtree (root_node);
+        }
+
+        private void start_async_mount_subtree (MountedNode node) {
+            if (node.server && server_components.contains (node.id))
+                node.component.on_mount_async.begin (node.cancellable);
+            for (uint i = 0; i < node.children.length; i++)
+                start_async_mount_subtree (node.children[i]);
+        }
+
         private void queue_render (Component component) {
-            if (dispatching)
+            if (disposed)
+                return;
+            if (dispatching) {
                 requested.add (component);
+            } else if (live_flush != null) {
+                async_dirty.add (component);
+                schedule_async_flush ();
+            }
+        }
+
+        private void schedule_async_flush () {
+            if (async_flush_source != null || disposed)
+                return;
+            var source = new IdleSource ();
+            source.set_priority (Priority.DEFAULT);
+            source.set_callback (() => {
+                flush_async ();
+                return Source.REMOVE;
+            });
+            source.attach (MainContext.get_thread_default ());
+            async_flush_source = source;
+        }
+
+        private void flush_async () {
+            async_flush_source = null;
+            if (disposed || live_flush == null || async_dirty.length == 0) {
+                async_dirty.remove_all ();
+                return;
+            }
+            var dirty = new GenericSet<Component> (direct_hash, direct_equal);
+            foreach (var component in async_dirty.get_values ())
+                dirty.add (component);
+            async_dirty.remove_all ();
+
+            dispatching = true;
+            var newly_added = new GenericSet<int> (direct_hash, direct_equal);
+            var patch_list = new GenericArray<ChildPatch> ();
+            if (root_node != null)
+                reconcile_tree (root_node, dirty, newly_added, patch_list);
+            foreach (var req in requested.get_values ())
+                dirty.add (req);
+            requested.remove_all ();
+            dispatching = false;
+
+            var view_list = new GenericArray<int> ();
+            if (root_node != null)
+                collect_dirty_views (root_node, 0, dirty, newly_added, view_list);
+            int[] views = new int[view_list.length];
+            for (uint i = 0; i < view_list.length; i++)
+                views[i] = view_list[i];
+            ChildPatch[] patches = new ChildPatch[patch_list.length];
+            for (uint i = 0; i < patch_list.length; i++)
+                patches[i] = patch_list[i];
+            if ((views.length > 0 || patches.length > 0) && live_flush != null && !disposed)
+                live_flush (views, patches);
         }
 
         public void dispose_page () {
             if (disposed)
                 return;
             disposed = true;
+            if (async_flush_source != null) {
+                async_flush_source.destroy ();
+                async_flush_source = null;
+            }
+            live_flush = null;
+            async_dirty.remove_all ();
             if (root_node != null)
                 unmount_subtree (root_node);
             server_components.remove_all ();
@@ -237,6 +319,8 @@ namespace ValaReborn {
             for (uint i = 0; i < node.children.length; i++)
                 unmount_subtree (node.children[i]);
             node.children.length = 0;
+            node.cancellable.cancel ();
+            async_dirty.remove (node.component);
             if (node.server && server_components.contains (node.id)) {
                 node.component.render_requested.disconnect (queue_render);
                 server_components.remove (node.id);
@@ -338,6 +422,13 @@ namespace ValaReborn {
                 }
             }
             parent.children = (owned) next_children;
+            if (live_flush != null) {
+                for (uint i = 0; i < parent.children.length; i++) {
+                    var child = parent.children[i];
+                    if (!kept.contains (child.id))
+                        start_async_mount_subtree (child);
+                }
+            }
             if (added.length > 0 || removed.length > 0 || order_changed)
                 patches.add (new ChildPatch (parent.id, order, removed, added));
         }

@@ -272,6 +272,7 @@ private ValaReborn.Application demo (bool development) throws Error {
     app.add_asset ("/_demo/element.txt", "text/plain; charset=utf-8", new Bytes ("Exemple chargé".data));
     DeclarativeList.register (app);
     PreparationParity.register (app);
+    InteractiveForm.register (app);
     app.add_page ("/preparation/", "Préparation de commande — ValaReborn", PackingOrder.create_order);
     app.add_page ("/lignes/", "Lignes dynamiques — ValaReborn", () =>
         new ValaReborn.Mount (new DynamicPackingOrder (), RenderMode.INTERACTIVE_SERVER));

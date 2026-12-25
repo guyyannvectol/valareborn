@@ -1,4 +1,4 @@
-# Audit technique — version 0.16.0, décembre 2026
+# Audit technique — version 0.17.0, décembre 2026
 
 Comparaison des usages de [Django](https://docs.djangoproject.com/en/stable/)
 et de [Blazor](https://learn.microsoft.com/aspnet/core/blazor/). Le statut
@@ -24,9 +24,9 @@ globale. Cet audit ne vaut pas revue de sécurité indépendante.
 | Django : internationalisation | absent | Manquent catalogues, pluriels, négociation et formats locaux. |
 | Blazor : modes et navigation | testé | Static, Server, WebAssembly, Auto, héritage, prérendu, navigation, export et PWA (`tests/core.vala`, `tests/browser.cjs`). |
 | Blazor : paramètres et événements | partiel | Constructeurs typés, signaux Vala, `request_render` et `Mount.keyed` avec mise à jour ciblée sans remontage (`tests/core.vala`, `tests/keyed_lines.py`). |
-| Blazor : liaison bidirectionnelle | partiel | Valeurs initiales et remontée des modifications par signal ; aucune directive générale de liaison avec validation. |
-| Blazor : composition et cycle de vie | partiel | Slots statiques, cycle de vie serveur (`on_mount`, `on_unmount`), enfants dynamiques via `get_children()`. Pas encore d’initialisation asynchrone. |
-| Blazor : conditions et listes | testé | Texte conditionnel booléen, liste déclarative et réconciliation de sous-arbres par clés stables (`Mount.key` / `Mount.keyed`, `tests/core.vala`, `tests/keyed_lines.py`, `tests/browser.cjs`). |
+| Blazor : liaison bidirectionnelle | testé | `@bind`, `@bind:input` et `@bind:after` sur `<input>`, `<textarea>` et `<select>` avec validation `FormSchema` (`validate_field`, `FormData.memory`), préservation du focus/curseur (`tests/core.vala`, `tests/async_binding.py`, `tests/browser.cjs`). |
+| Blazor : composition et cycle de vie | testé | Slots statiques, cycle de vie serveur synchrone (`on_mount`, `on_unmount`) et asynchrone (`on_mount_async` avec `Cancellable`), enfants dynamiques via `get_children()` et `request_render()` asynchrone (`tests/core.vala`, `tests/async_binding.py`). |
+| Blazor : conditions et listes | testé | Blocs `@if`/`@else`/`@endif` (Server et WebAssembly booléen), `@foreach` général et `@state`, réconciliation de sous-arbres par clés stables (`Mount.key` / `Mount.keyed`, `tests/core.vala`, `tests/keyed_lines.py`, `tests/async_binding.py`, `tests/browser.cjs`). |
 | Blazor : parité WebAssembly | partiel | Sous-ensemble Vala portable, ABI texte et entier, parité HTML vérifiée octet pour octet sur `/preparation-parite/` (`tests/keyed_lines.py`, `tests/standalone_app.py`). |
 | Blazor : reprise publique | testé | Instantanés Redis, expiration et perte d’instance (`tests/multi-instance.cjs`), gestionnaires sans effet externe. |
 | Blazor : reprise authentifiée | expérimental | Session vérifiée, transaction et révision SQL, reconnexion entre processus (`tests/public_accounts.py`, `tests/accounts.cjs`). Métriques de verrou, rendu et saturation vérifiées (`tests/pilot_metrics.py`). |
@@ -41,7 +41,7 @@ globale. Cet audit ne vaut pas revue de sécurité indépendante.
    erreur SQL, changement de processus et formulaire de secours sur les deux bases.
 2. **0.16 – 0.17** :
    - **0.16.0** : métriques Prometheus des circuits privés (`format_private_circuit_metrics`) et mesure reproductible du pilote sur SQLite et PostgreSQL (`tests/pilot_metrics.py` : latence p50/p95, durée de transaction SQL, coût de rendu sous verrou ~8–12 % et rejet `1011` en saturation) ; clés stables (`Mount.key`, `Mount.keyed`), réconciliation de sous-arbres dynamiques (`Component.get_children`, `children\n` dans `runtime.js`), cycle de vie serveur (`on_mount`, `on_unmount`) et parité HTML Server/WebAssembly vérifiée (`/lignes/`, `/preparation-parite/`).
-   - **0.17** : initialisation asynchrone, liaison bidirectionnelle avec validation et extension maîtrisée de la syntaxe `.vr` une fois les contrats 0.16 validés sur des écrans complets.
+   - **0.17.0** : initialisation asynchrone (`on_mount_async` avec `Cancellable`, `request_render()` asynchrone), liaison bidirectionnelle `@bind` / `@bind:input` / `@bind:after` avec validation `FormSchema` (`validate_field`, `FormData.memory`), blocs `@if`/`@else`/`@endif` (y compris booléens en WebAssembly) et `@foreach` général (`/formulaire-interactif/`, `tests/core.vala`, `tests/async_binding.py`, `tests/browser.cjs`).
 3. **0.18–0.19** : expressions ORM et plans de migration contrôlables. Répéter une
    mise à niveau sur base peuplée avec restauration. Partager les règles d’accès
    entre admin, HTTP et événements ; tester les actions groupées et leurs journaux.

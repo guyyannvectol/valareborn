@@ -22,9 +22,9 @@ Tous ces types appartiennent à l’espace de noms `ValaReborn`. Le build Meson 
 
 | Type | Membres |
 | --- | --- |
-| `Component` | `render() → string`, `dispatch(event_id) → bool`, `dispatch_payload(event_id, payload) → bool`, `get_render_mode() → RenderMode?`, `get_children() → Mount[]?`. Cycle de vie serveur : `on_mount()`, `on_unmount()`. Propriétés virtuelles : `prerender`, `wasm_module`, `browser_state` et `browser_state_text`. |
+| `Component` | `render() → string`, `dispatch(event_id) → bool`, `dispatch_payload(event_id, payload) → bool`, `get_render_mode() → RenderMode?`, `get_children() → Mount[]?`. Cycle de vie serveur : `on_mount()`, `on_mount_async(cancellable)`, `on_unmount()`. Propriétés virtuelles : `prerender`, `wasm_module`, `browser_state` et `browser_state_text`. |
 | `Component` (reprise) | `save_circuit_state() → string?`, `restore_circuit_state(state) → bool`. |
-| `Component.request_render()` | Demande la mise à jour de la vue pendant le traitement synchrone d’un événement serveur accepté. Les demandes répétées sont regroupées. |
+| `Component.request_render()` | Demande la mise à jour de la vue pendant un événement serveur accepté ou de façon asynchrone sur un circuit actif. Les demandes répétées sont regroupées. |
 | `Layout`, `Mount` | `Layout` est un wrapper statique à slots. `Mount(component, mode = null, prerender = null, children = null)` et `Mount.keyed(key, create, update = null, mode = null, prerender = null)` exposent `component`, `children`, `key`, `slot_name` et `dev_state_key`. |
 | `RenderMode` | `STATIC`, `INTERACTIVE_SERVER`, `INTERACTIVE_WEBASSEMBLY`, `INTERACTIVE_AUTO`. |
 | `RenderError` | `INCOMPATIBLE_MODE`, `MISSING_MODULE`, `SERVER_REQUIRED`, `INVALID_SLOT`, `INVALID_KEY`. |
@@ -71,7 +71,8 @@ Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/do
 
 | Type | Membres |
 | --- | --- |
-| `FormData` | `read(message, out status)`, `read_with_encodings(message, allowed, out status)`, `lookup(name)`, `lookup_file(name)`, `get_names()`, `get_file_names()`. |
+| `FormData` | `FormData.memory()`, `set_value(name, value)`, `read(message, out status)`, `read_with_encodings(message, allowed, out status)`, `lookup(name)`, `lookup_file(name)`, `get_names()`, `get_file_names()`. |
+| `FormSchema` | `add_text(...)`, `add_integer(...)`, `add_boolean(...)`, `add_model_field(name, field)`, `validate_field(name, raw, out normalized)`, `bind(data)`. |
 | `FormEncoding` | `URL_ENCODED`, `MULTIPART`, `JSON` (options combinables). |
 | `FormFile` | `filename`, `content_type`, `bytes`. |
 

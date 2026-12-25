@@ -86,9 +86,26 @@ proposés jusqu’à la 1.0.
   vérifie une sortie HTML identique à chaque transition (`tests/keyed_lines.py`,
   `tests/browser.cjs`).
 
-Prochaine étape (0.17.0) : formaliser l’initialisation asynchrone des
-composants, la liaison bidirectionnelle avec validation et une extension
-maîtrisée de la syntaxe `.vr`.
+## Ajouts de la 0.17.0 : initialisation asynchrone, `@bind` validé et syntaxe `.vr`
+
+- **Initialisation asynchrone** : `Component.on_mount_async(Cancellable)` et
+  `Component.request_render()` asynchrone permettent de charger des données
+  après attachement du circuit WebSocket et d’annuler proprement les tâches
+  en cours à la fermeture ou au démontage (`tests/core.vala`,
+  `tests/async_binding.py`).
+- **Liaison bidirectionnelle avec validation** : `@bind`, `@bind:input` et
+  `@bind:after` sur `<input>`, `<textarea>` et `<select>`, adossés à
+  `FormData.memory()` et `FormSchema.validate_field()` avec préservation du
+  focus et du curseur (`/formulaire-interactif/`, `tests/async_binding.py`,
+  `tests/browser.cjs`).
+- **Extension maîtrisée de `.vr`** : blocs `@if`/`@else`/`@endif` (Server et
+  WebAssembly booléen sur `/preparation-parite/`) et `@foreach` général hors
+  `@state`, avec diagnostics stricts et reprise en complétion dans l’éditeur
+  (`editors/vscodium/test/test_pages.py`).
+
+Prochaine étape (0.18.0–0.19.0) : expressions ORM composables, plans de
+migration contrôlables et politique d’autorisation transversale partagée entre
+admin, HTTP et événements.
 
 ## Limites connues
 

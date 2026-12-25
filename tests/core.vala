@@ -1473,10 +1473,180 @@ private void keyed_reconciliation () {
     loop.run ();
 }
 
+private class AsyncChild : Component {
+    public string label;
+    public bool loaded;
+    public bool cancelled;
+
+    public AsyncChild (string label) {
+        this.label = label;
+    }
+
+    public override async void on_mount_async (Cancellable cancellable) {
+        Timeout.add (40, () => {
+            on_mount_async.callback ();
+            return Source.REMOVE;
+        });
+        yield;
+        if (cancellable.is_cancelled ()) {
+            cancelled = true;
+            return;
+        }
+        loaded = true;
+        request_render ();
+    }
+
+    public override string render () {
+        return "<p>%s:%s</p>".printf (label, loaded ? "ready" : "loading");
+    }
+}
+
+private class AsyncParent : Component {
+    public bool loaded;
+    public bool include_child;
+    public AsyncChild? child;
+    public bool cancelled;
+    private uint delay_ms;
+
+    public AsyncParent (uint delay_ms = 20) {
+        this.delay_ms = delay_ms;
+    }
+
+    public override async void on_mount_async (Cancellable cancellable) {
+        Timeout.add (delay_ms, () => {
+            on_mount_async.callback ();
+            return Source.REMOVE;
+        });
+        yield;
+        if (cancellable.is_cancelled ()) {
+            cancelled = true;
+            return;
+        }
+        loaded = true;
+        include_child = true;
+        request_render ();
+    }
+
+    public override ValaReborn.Mount[]? get_children () {
+        if (!include_child)
+            return new ValaReborn.Mount[0];
+        return {
+            new ValaReborn.Mount.keyed ("c1", () => {
+                child = new AsyncChild ("Enfant");
+                return child;
+            })
+        };
+    }
+
+    public override string render () {
+        return "<h1>%s</h1>".printf (loaded ? "Chargé" : "Attente");
+    }
+}
+
+private async void async_mount_round_trip () throws Error {
+    AsyncParent? live = null;
+    AsyncParent? aborted = null;
+    var app = new ValaReborn.Application ();
+    app.add_page ("/async/", "Async", () => {
+        live = new AsyncParent (15);
+        return new ValaReborn.Mount (live, RenderMode.INTERACTIVE_SERVER);
+    });
+    app.add_page ("/async-cancel/", "Cancel", () => {
+        aborted = new AsyncParent (60);
+        return new ValaReborn.Mount (aborted, RenderMode.INTERACTIVE_SERVER);
+    });
+    var listener = new SocketListener ();
+    uint16 port = listener.add_any_inet_port (null);
+    listener.close ();
+    app.listen (port);
+
+    var session = new Soup.Session ();
+    var get_msg = new Soup.Message ("GET", "http://127.0.0.1:%u/async/".printf (port));
+    var body = yield session.send_and_read_async (get_msg, Priority.DEFAULT, null);
+    string html = (string) body.get_data ();
+    assert ("<h1>Attente</h1>" in html);
+    MatchInfo match;
+    assert (new Regex ("data-vr-ticket=\"([^\"]+)\"").match (html, 0, out match));
+    string ticket = match.fetch (1);
+
+    var ws_msg = new Soup.Message ("GET", "http://127.0.0.1:%u/_vr/socket?%s".printf (port, ticket));
+    var ws = yield session.websocket_connect_async (ws_msg, "http://127.0.0.1:%u".printf (port), null, Priority.DEFAULT, null);
+    var frames = new Queue<string> ();
+    ws.message.connect ((type, data) => {
+        frames.push_tail (((string) data.get_data ()).substring (0, (long) data.get_size ()));
+    });
+
+    // Expect: parent updated view, dynamic child patch, then child's own async loaded view!
+    int64 deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (frames.length < 3 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (frames.length, CompareOperator.EQ, 3);
+    assert (frames.pop_head () == "1\n<h1>Chargé</h1>");
+    string patch = frames.pop_head ();
+    assert (patch.has_prefix ("children\n") && "Enfant:loading" in patch);
+    assert (frames.pop_head () == "2\n<p>Enfant:ready</p>");
+    assert (live.loaded && live.child != null && live.child.loaded && !live.cancelled);
+    ws.close (Soup.WebsocketCloseCode.NORMAL, null);
+
+    // Verify cancellation on early circuit close before on_mount_async completes.
+    var cancel_get = new Soup.Message ("GET", "http://127.0.0.1:%u/async-cancel/".printf (port));
+    var cancel_body = yield session.send_and_read_async (cancel_get, Priority.DEFAULT, null);
+    assert (new Regex ("data-vr-ticket=\"([^\"]+)\"").match ((string) cancel_body.get_data (), 0, out match));
+    var cancel_ws_msg = new Soup.Message ("GET", "http://127.0.0.1:%u/_vr/socket?%s".printf (port, match.fetch (1)));
+    var cancel_ws = yield session.websocket_connect_async (cancel_ws_msg, "http://127.0.0.1:%u".printf (port), null,
+        Priority.DEFAULT, null);
+    cancel_ws.close (Soup.WebsocketCloseCode.NORMAL, null);
+    deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (!aborted.cancelled && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert (aborted.cancelled && !aborted.loaded);
+}
+
+private void async_mount () {
+    var loop = new MainLoop ();
+    async_mount_round_trip.begin ((source, result) => {
+        try { async_mount_round_trip.end (result); }
+        catch (Error error) { Test.fail_printf ("%s", error.message); }
+        loop.quit ();
+    });
+    loop.run ();
+}
+
+private void forms_memory_and_field_validation () {
+    var schema = new FormSchema ();
+    schema.add_text ("title", "Titre", 10);
+    schema.add_integer ("qty", "Quantité");
+    schema.add_boolean ("urgent", "Suivi");
+    schema.add_text ("note", "Note", 20, true);
+
+    string? normalized;
+    assert (schema.validate_field ("title", "   ", out normalized) != null);
+    assert (normalized == null);
+    assert (schema.validate_field ("title", "  Carnet  ", out normalized) == null);
+    assert (normalized == "Carnet");
+    assert (schema.validate_field ("qty", "abc", out normalized) != null);
+    assert (schema.validate_field ("qty", " 42 ", out normalized) == null && normalized == "42");
+    assert (schema.validate_field ("note", "", out normalized) == null && normalized == null);
+
+    var data = new FormData.memory ();
+    data.set_value ("title", "Carnet");
+    data.set_value ("qty", "3");
+    data.set_value ("urgent", "1");
+    data.set_value ("note", "");
+    var result = schema.bind (data);
+    assert (result.valid);
+    assert (result.value ("title") == "Carnet");
+    assert (result.integer ("qty") == 3);
+    assert (result.boolean ("urgent") == true);
+    assert (result.value ("note") == null);
+}
+
 public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/render/modes", render_modes);
     Test.add_func ("/render/keyed-reconciliation", keyed_reconciliation);
+    Test.add_func ("/render/async-mount", async_mount);
+    Test.add_func ("/forms/memory-and-field-validation", forms_memory_and_field_validation);
     Test.add_func ("/render/local-list", local_list);
     Test.add_func ("/http/router", http_router);
     Test.add_func ("/database/crud-and-migrations", database);

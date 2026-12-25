@@ -27,6 +27,15 @@ namespace ValaReborn {
 
         private FormData () {}
 
+        /** Create an in-memory form data container for interactive component validation. */
+        public FormData.memory () {}
+
+        /** Store a UTF-8 field value in an in-memory FormData. */
+        public void set_value (string name, string value) {
+            return_if_fail (name != "" && name.validate () && value.validate ());
+            entries.insert (name, value);
+        }
+
         public unowned string? lookup (string name) {
             return entries.lookup (name);
         }
@@ -324,21 +333,33 @@ namespace ValaReborn {
             rules.insert (name, new Rule (label, optional, (owned) normalize));
         }
 
+        /** Validate a single declared field, returning the error message or null when valid. */
+        public string? validate_field (string name, string? raw, out string? normalized) {
+            normalized = null;
+            var rule = rules.lookup (name);
+            if (rule == null)
+                return null;
+            if (raw == null || (rule.optional && raw == "")) {
+                if (!rule.optional)
+                    return "Champ obligatoire : " + rule.label;
+                return null;
+            }
+            var value = rule.normalize (raw);
+            if (value == null)
+                return (raw == "" ? "Champ obligatoire : " : "Valeur invalide pour ") + rule.label;
+            normalized = value;
+            return null;
+        }
+
         public FormResult bind (FormData data) {
             var result = new FormResult (data);
             rules.foreach ((name, rule) => {
-                var raw = data.lookup (name);
-                if (raw == null || (rule.optional && raw == "")) {
-                    if (!rule.optional)
-                        result.set_field_error (name, "Champ obligatoire : " + rule.label);
-                    return;
-                }
-                var value = rule.normalize (raw);
-                if (value == null)
-                    result.set_field_error (name, (raw == "" ? "Champ obligatoire : " : "Valeur invalide pour ")
-                        + rule.label);
-                else
-                    result.set_value (name, value);
+                string? normalized;
+                var error = validate_field (name, data.lookup (name), out normalized);
+                if (error != null)
+                    result.set_field_error (name, error);
+                else if (normalized != null)
+                    result.set_value (name, normalized);
             });
             return result;
         }

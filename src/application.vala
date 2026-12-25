@@ -531,6 +531,17 @@ namespace ValaReborn {
             prepare_socket (connection);
             connection.closed.connect (() => { page.dispose_page (); });
             connection.message.connect ((socket, type, data) => handle_event (socket, page, type, data));
+            page.activate_live ((views, patches) => {
+                if (connection.get_state () != Soup.WebsocketState.OPEN)
+                    return;
+                foreach (int view_id in views) {
+                    var component = page.server_components.lookup (view_id);
+                    if (component != null)
+                        send_view (connection, view_id, component);
+                }
+                foreach (var patch in patches)
+                    connection.send_text (patch.to_frame ());
+            });
         }
 
         private void prepare_socket (Soup.WebsocketConnection connection) {
