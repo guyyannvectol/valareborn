@@ -53,6 +53,9 @@ build de cette page n’utilise aucun outil WebAssembly.
 
 - Sans `@state`, le chemin du compteur accepte plusieurs champs `int` ou `bool`,
   des interpolations `{{ champ.to_string () }}` et des clics sans donnée.
+  Pour un champ `bool`, utilisez aussi `{{ ready ? "Prête" : "En cours" }}`
+  avec deux textes littéraux sans séquences d’échappement. Le moteur échappe
+  les caractères HTML sur le serveur et dans le navigateur.
   Avec plusieurs champs, renommer ou réordonner les déclarations rend
   l’ancien état incompatible avec le nouveau module.
 - `@state items v1` déclare un unique tableau mutable `VrListItem[] items`,

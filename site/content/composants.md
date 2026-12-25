@@ -6,6 +6,31 @@ Créez un nouvel arbre par appel de la fabrique de route. Stockez dans un compos
 
 Le HTML retourné est inséré comme du balisage. Échappez le texte dynamique avec `Markup.escape_text` et contrôlez les URL avant de les placer dans des attributs. N’utilisez pas du HTML fourni par un utilisateur comme rendu.
 
+## Synchroniser une ligne avec son parent
+
+Dans la démo, ouvrez `/preparation/`. Les deux instances de `PackingLine`
+reçoivent leur article, leur quantité et leur valeur initiale par constructeur.
+Le parent `PackingOrder` connecte le signal Vala de chaque enfant :
+
+```vala
+var item = new PackingLine (article, quantity, initial);
+item.quantity_changed.connect (update_total);
+```
+
+Le parent met son total à jour et demande le rendu de sa propre vue :
+
+```vala
+private void update_total (int delta) {
+    packed += delta;
+    request_render ();
+}
+```
+
+Pendant un événement serveur accepté, les demandes répétées sont regroupées.
+Hors du traitement synchrone, `request_render()` reste sans effet. La démo
+conserve la commande en mémoire. L’exemple des comptes utilise les mêmes
+composants avec [reprise SQL](/docs/deploiement/#reprendre-un-circuit-prive-depuis-sql).
+
 ## Clics et formulaires dans les pages `.vr`
 
 Sans `@state`, `@onclick` appelle une méthode Vala sans argument. Sur un

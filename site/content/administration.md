@@ -3,10 +3,16 @@
 Pour donner un compte aux visiteurs de votre application, utilisez
 `PublicAccountStore` et `PublicAccountHttp`. Les comptes publics ont leurs
 propres sessions et ne donnent aucun droit d’administration.
-L’[application de référence](https://github.com/guyyannvectol/valareborn/tree/v0.13.0/examples/accounts)
+L’[application de référence](https://github.com/guyyannvectol/valareborn/tree/v0.15.0/examples/accounts)
 montre l’inscription, la vérification d’adresse, l’accès à une page privée
 et la réinitialisation du mot de passe. Elle affiche les codes dans le
 terminal ; en production, l’application choisit comment les remettre.
+
+Dans `/member/`, emballez un carnet et un stylo. Le total passe à 2 sur 5
+après confirmation SQL. Ouvrez deux onglets puis modifiez la même commande :
+le second signale le conflit et recharge les quantités. Vérifiez-les avant
+de réessayer. Sans JavaScript, le formulaire HTTP renvoie `409` en cas de
+conflit. Le changement de session invalide les anciens formulaires CSRF.
 
 Les étapes ci-dessous concernent les comptes d’administration.
 

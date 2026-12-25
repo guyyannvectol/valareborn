@@ -214,6 +214,28 @@ atteindre la même instance. Un redémarrage coupe les circuits actifs de cette
 instance. Le rechargement ouvre un nouveau circuit avec son état initial ;
 Redis sert à la diffusion de groupes et au cache.
 
+### Reprendre un circuit privé depuis SQL
+
+L’exemple des comptes inscrit un circuit `packing-v1` avec
+`add_private_circuit`. Toutes les instances doivent connaître le même arbre
+de composants et accéder aux mêmes sessions et commandes. Utilisez une base
+PostgreSQL commune en environnement distribué. Déployez le runtime et la
+règle Nginx pour les tickets `p.v1` sur chaque instance. Ne journalisez
+jamais les paramètres de l’URL WebSocket.
+
+Après contrôle de l’origine et du ticket lié au cookie, le serveur vérifie
+le compte en base à la connexion et à chaque opération. Le chargeur Vala
+applique les permissions métier et construit les vues dans `DatabaseExecutor`.
+Si la révision SQL a changé, le navigateur affiche l’état courant et invite
+à réessayer. Une modification réussie apparaît après validation de la transaction.
+
+En cas de coupure, le navigateur relit la commande sans renvoyer le clic.
+Vérifiez les valeurs avant toute nouvelle action. Une panne Redis est sans
+effet sur ce parcours. En cas d’indisponibilité SQL ou de saturation du pool,
+le serveur ferme la connexion avec `1011` et le navigateur retente la lecture.
+Une session invalide entraîne `1008` à la prochaine opération et arrête les
+tentatives. Un onglet inactif conserve son dernier affichage.
+
 ### Activer la reprise d’une page publique
 
 Appelez `app.enable_circuit_recovery (redis, "mon-app-v1")` et enregistrez
