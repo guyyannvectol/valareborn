@@ -40,12 +40,32 @@ namespace ValaReborn {
         private HashTable<string, PrivatePage> private_pages = new HashTable<string, PrivatePage> (str_hash, str_equal);
         private uint circuit_creations;
         private GenericSet<string> resumable_pages = new GenericSet<string> (str_hash, str_equal);
+        private HttpMetrics http_metrics = new HttpMetrics ();
 
         public RenderMode render_mode { get; set; default = RenderMode.STATIC; }
         public bool enhanced_navigation { get; set; default = true; }
         public bool pwa { get; set; }
         public string? development_revision { get; set; }
         public bool document_main_landmark { get; set; default = true; }
+        public string default_language { get; set; default = "fr"; }
+        public StructuredLogger? logger { get; set; }
+        public bool accept_incoming_request_id { get; set; default = true; }
+
+        private class RequestTiming : Object {
+            public int64 started_at;
+            public RequestTiming (int64 started_at) { this.started_at = started_at; }
+        }
+
+        private class EventCounter : Object {
+            public uint64 sequence;
+        }
+
+        /** Enable structured logging and correlation id handling for this application. */
+        public void enable_observability (StructuredLogger? logger = null,
+                                          bool accept_incoming_request_id = true) {
+            this.logger = logger;
+            this.accept_incoming_request_id = accept_incoming_request_id;
+        }
 
         /** Provide trusted additional head markup, for both served and exported pages. */
         public void set_document_head (owned DocumentHead? head) {
@@ -54,6 +74,9 @@ namespace ValaReborn {
 
         public Application () {
             server = new Soup.Server ("server-header", "ValaReborn", null);
+            server.request_read.connect (on_request_read);
+            server.request_finished.connect (msg => on_request_done (msg, false));
+            server.request_aborted.connect (msg => on_request_done (msg, true));
             server.add_handler (null, handle_request);
             server.add_early_handler (SOCKET, check_upgrade);
             server.add_websocket_handler (SOCKET, null, null, open_circuit);
@@ -204,7 +227,7 @@ namespace ValaReborn {
                 if (!Regex.match_simple ("^/(?:[a-zA-Z0-9_-]+/)*\\z", path))
                     throw new IOError.INVALID_ARGUMENT ("Les routes exportées doivent finir par / : " + path);
                 var page = render_page (route.factory (), route.mode, true);
-                string html = document (route.title, route.mode, page, null, true);
+                string html = document (route.title, route.mode, page, null, true, default_language);
                 files.insert (path + "index.html", new Bytes (html.data));
             }
             foreach (unowned string path in assets.get_keys ()) {
@@ -226,14 +249,21 @@ namespace ValaReborn {
             message.set_status (status, null);
         }
 
+        public static void respond_bytes (Soup.ServerMessage message, uint status, string type, Bytes body) {
+            message.set_response (type, Soup.MemoryUse.COPY, body.get_data ());
+            message.set_status (status, null);
+        }
+
         private RenderedPage render_page (Mount root, RenderMode? mode, bool exporting) throws RenderError {
             return new Renderer (assets, exporting, !exporting && development_revision != null)
                 .render (root, mode ?? render_mode);
         }
 
-        private string document (string title, RenderMode? mode, RenderedPage page, string? ticket, bool exporting) {
+        private string document (string title, RenderMode? mode, RenderedPage page, string? ticket,
+                                 bool exporting, string? language = null) {
             bool navigate = enhanced_navigation && !exporting && mode != RenderMode.STATIC;
-            var html = new StringBuilder ("<!doctype html><html lang=\"fr\"><head>");
+            string lang = I18n.normalize_locale (language) ?? I18n.normalize_locale (default_language) ?? "fr";
+            var html = new StringBuilder ("<!doctype html><html lang=\"" + lang + "\"><head>");
             html.append ("<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
             html.append_printf ("<title>%s</title>", Markup.escape_text (title));
             string? revision = exporting || development_revision == null
@@ -262,6 +292,30 @@ namespace ValaReborn {
             return html.str;
         }
 
+        private void on_request_read (Soup.ServerMessage message) {
+            message.set_data<RequestTiming> ("vr-request-timing", new RequestTiming (get_monotonic_time ()));
+            Observability.resolve_correlation_id (message, accept_incoming_request_id);
+        }
+
+        private void on_request_done (Soup.ServerMessage message, bool aborted) {
+            unowned RequestTiming? timing = message.get_data<RequestTiming> ("vr-request-timing");
+            int64 elapsed = timing == null ? 0 : (get_monotonic_time () - timing.started_at);
+            uint status = message.get_status ();
+            string method = message.get_method () ?? "UNKNOWN";
+            http_metrics.record (method, status, elapsed);
+            if (logger != null) {
+                string path = message.get_uri ()?.get_path () ?? "";
+                string? cid = Observability.correlation_id_for (message);
+                logger.log (aborted ? LogLevel.WARN : LogLevel.INFO, "http",
+                    aborted ? "request_aborted" : "request_completed", {
+                        "method", method,
+                        "path", path,
+                        "status", status.to_string (),
+                        "duration_us", elapsed.to_string ()
+                    }, cid);
+            }
+        }
+
         private static void not_found (Soup.ServerMessage message) {
             respond (message, 404, "text/plain; charset=utf-8", "Page introuvable");
         }
@@ -270,23 +324,30 @@ namespace ValaReborn {
                                      HashTable<string, string>? query) {
             if (path == SOCKET)
                 return; // Leave the upgrade to libsoup.
-            var asset = assets.lookup (path);
-            var page = pages.lookup (path);
-            if (asset == null && page == null) {
-                if (!router.dispatch (message, path))
-                    not_found (message);
-                return;
+            string cid = Observability.resolve_correlation_id (message, accept_incoming_request_id);
+            string? prev_cid = Observability.current_correlation_id ();
+            Observability.set_current_correlation_id (cid);
+            try {
+                var asset = assets.lookup (path);
+                var page = pages.lookup (path);
+                if (asset == null && page == null) {
+                    if (!router.dispatch (message, path))
+                        not_found (message);
+                    return;
+                }
+                if (message.get_method () != "GET" && message.get_method () != "HEAD") {
+                    method_not_allowed (message, "GET, HEAD");
+                    return;
+                }
+                if (asset != null)
+                    serve_asset (message, asset, query);
+                else if (circuit_store != null && message.get_method () == "GET" && resumable_pages.contains (path))
+                    respond_resumable.begin (message, path, page, circuit_store);
+                else
+                    respond_page (message, page.title, page.factory (), page.mode);
+            } finally {
+                Observability.set_current_correlation_id (prev_cid);
             }
-            if (message.get_method () != "GET" && message.get_method () != "HEAD") {
-                method_not_allowed (message, "GET, HEAD");
-                return;
-            }
-            if (asset != null)
-                serve_asset (message, asset, query);
-            else if (circuit_store != null && message.get_method () == "GET" && resumable_pages.contains (path))
-                respond_resumable.begin (message, path, page, circuit_store);
-            else
-                respond_page (message, page.title, page.factory (), page.mode);
         }
 
         private void serve_asset (Soup.ServerMessage message, Asset asset, HashTable<string, string>? query) {
@@ -307,7 +368,7 @@ namespace ValaReborn {
 
         /** Render an HTML response from an HTTP handler, including non-200 form responses. */
         public void respond_page (Soup.ServerMessage message, string title, Mount root,
-                                  RenderMode? mode = null, uint status = 200) {
+                                  RenderMode? mode = null, uint status = 200, string? language = null) {
             message.get_response_headers ().replace ("Cache-Control", "no-store");
             try {
                 var page = render_page (root, mode, false);
@@ -326,7 +387,8 @@ namespace ValaReborn {
                     page.expires_at = get_monotonic_time () + 30 * TimeSpan.SECOND;
                     pending.insert (ticket, page);
                 }
-                respond (message, status, "text/html; charset=utf-8", document (title, mode, page, ticket, false));
+                respond (message, status, "text/html; charset=utf-8",
+                    document (title, mode, page, ticket, false, language));
             } catch (Error error) {
                 warning ("%s : %s", message.get_uri ().get_path (), error.message);
                 respond (message, 500, "text/plain; charset=utf-8", "Impossible de rendre la page");
@@ -341,6 +403,46 @@ namespace ValaReborn {
             private_pages.insert (scope, new PrivatePage (scope, db, executor, (owned) load));
         }
 
+        /** Register a private circuit guarded on both connect and event dispatch by a shared AccessPolicy. */
+        public void add_authorized_private_circuit (string scope, Database db, DatabaseExecutor executor,
+                                                    AccessPolicy policy, string resource,
+                                                    string view_action, string event_action,
+                                                    owned PrivateLoader load) throws IOError {
+            if (!Regex.match_simple ("^[a-zA-Z0-9_-]{1,80}\\z", scope) || private_pages.contains (scope)
+                || resource == "" || view_action == "" || event_action == "")
+                throw new IOError.INVALID_ARGUMENT ("Configuration de circuit privé autorisé invalide");
+            private_pages.insert (scope, new PrivatePage (scope, db, executor, (owned) load,
+                policy, resource, view_action, event_action));
+        }
+
+        /** Aggregate Prometheus text-format metrics for HTTP requests and active/pending circuits. */
+        public string format_http_metrics () {
+            var output = new StringBuilder ();
+            http_metrics.append_metrics (output, active_circuits.length, pending.size ());
+            return output.str;
+        }
+
+        /** Aggregate Prometheus text-format metrics for registered private circuits. */
+        public string format_private_circuit_metrics () {
+            var output = new StringBuilder ();
+            var scopes = private_pages.get_keys ();
+            scopes.sort (strcmp);
+            var pages = new GenericArray<PrivatePage> ();
+            foreach (unowned string scope in scopes)
+                pages.add (private_pages.lookup (scope));
+            PrivatePage.append_all_metrics (output, pages);
+            return output.str;
+        }
+
+        /** Unified Prometheus text-format export combining HTTP, circuits, executor and JobQueue. */
+        public string format_metrics (DatabaseExecutor? executor = null, JobQueue? queue = null,
+                                      Database? db = null) throws DatabaseError {
+            var registry = new MetricsRegistry (this);
+            registry.set_executor (executor);
+            registry.set_job_queue (queue, db);
+            return registry.format_prometheus ();
+        }
+
         /** Respond after authorizing the HTTP request. The server mounts must match the loader. */
         public void respond_private_page (Soup.ServerMessage message, string title, Mount root, string scope)
                                           throws Error {
@@ -350,8 +452,10 @@ namespace ValaReborn {
             if (!valid_token (token) || route == null)
                 throw new IOError.INVALID_ARGUMENT ("Circuit privé ou session absent");
             var page = PrivateReply.render (root);
-            string? ticket = message.get_method () == "GET" ? route.ticket (token, make_ticket ()) : null;
-            respond (message, 200, "text/html; charset=utf-8", document (title, RenderMode.STATIC, page, ticket, false));
+            string html = document (title, RenderMode.STATIC, page,
+                message.get_method () == "GET" ? route.ticket (token, make_ticket ()) : null, false);
+            page.dispose_page ();
+            respond (message, 200, "text/html; charset=utf-8", html);
         }
 
         private PrivatePage? private_route (string? ticket) {
@@ -418,7 +522,12 @@ namespace ValaReborn {
 
         private void prune_pending () {
             int64 now = get_monotonic_time ();
-            pending.foreach_remove ((key, page) => page.expires_at <= now);
+            pending.foreach_remove ((key, page) => {
+                if (page.expires_at > now)
+                    return false;
+                page.dispose_page ();
+                return true;
+            });
         }
 
         private void evict_oldest_ticket () {
@@ -433,12 +542,17 @@ namespace ValaReborn {
                     oldest = key;
                 }
             }
-            if (oldest != null)
+            if (oldest != null) {
+                var evicted = pending.lookup (oldest);
                 pending.remove (oldest);
+                if (evicted != null)
+                    evicted.dispose_page ();
+            }
         }
 
         private void check_upgrade (Soup.Server _, Soup.ServerMessage message, string path,
                                     HashTable<string, string>? query) {
+            Observability.resolve_correlation_id (message, accept_incoming_request_id);
             if (!same_origin (message)) {
                 message.set_status (403, null);
                 return;
@@ -471,6 +585,7 @@ namespace ValaReborn {
 
         private void open_circuit (Soup.Server _, Soup.ServerMessage message, string path,
                                    Soup.WebsocketConnection connection) {
+            string socket_cid = Observability.resolve_correlation_id (message, accept_incoming_request_id);
             var ticket = message.get_uri ().get_query () ?? "";
             var route = private_route (ticket);
             if (route != null) {
@@ -485,7 +600,7 @@ namespace ValaReborn {
                 }
                 prepare_socket (connection);
                 connection.set_max_incoming_payload_size (MAX_EVENT_PAYLOAD + 129);
-                var circuit = new PrivateCircuit (route, token);
+                var circuit = new PrivateCircuit (route, token, socket_cid, logger);
                 connection.set_data<PrivateCircuit> ("vr-private-circuit", circuit);
                 circuit.attach (connection);
                 return;
@@ -496,7 +611,7 @@ namespace ValaReborn {
                     return;
                 }
                 prepare_socket (connection);
-                open_resumable.begin (connection, circuit_store, ticket);
+                open_resumable.begin (connection, circuit_store, ticket, socket_cid);
                 return;
             }
             var page = pending.lookup (ticket);
@@ -506,7 +621,29 @@ namespace ValaReborn {
             }
             pending.remove (ticket);
             prepare_socket (connection);
-            connection.message.connect ((socket, type, data) => handle_event (socket, page, type, data));
+            var counter = new EventCounter ();
+            connection.closed.connect (() => { page.dispose_page (); });
+            connection.message.connect ((socket, type, data) => {
+                string event_cid = Observability.derive_event_id (socket_cid, ++counter.sequence);
+                string? prev_cid = Observability.current_correlation_id ();
+                Observability.set_current_correlation_id (event_cid);
+                try {
+                    handle_event (socket, page, type, data, logger, event_cid);
+                } finally {
+                    Observability.set_current_correlation_id (prev_cid);
+                }
+            });
+            page.activate_live ((views, patches) => {
+                if (connection.get_state () != Soup.WebsocketState.OPEN)
+                    return;
+                foreach (int view_id in views) {
+                    var component = page.server_components.lookup (view_id);
+                    if (component != null)
+                        send_view (connection, view_id, component);
+                }
+                foreach (var patch in patches)
+                    connection.send_text (patch.to_frame ());
+            });
         }
 
         private void prepare_socket (Soup.WebsocketConnection connection) {
@@ -516,7 +653,8 @@ namespace ValaReborn {
             connection.closed.connect (socket => { active_circuits.remove (socket); });
         }
 
-        private async void open_resumable (Soup.WebsocketConnection socket, CircuitStore store, string ticket) {
+        private async void open_resumable (Soup.WebsocketConnection socket, CircuitStore store, string ticket,
+                                           string? socket_cid = null) {
             try {
                 string? previous = yield store.read (ticket);
                 if (socket.state != Soup.WebsocketState.OPEN)
@@ -533,7 +671,8 @@ namespace ValaReborn {
                             if (socket.state != Soup.WebsocketState.OPEN)
                                 return;
                             if (claimed) {
-                                var circuit = new ResumedCircuit (store, ticket, path, revision, page);
+                                var circuit = new ResumedCircuit (store, ticket, path, revision, page,
+                                    socket_cid, logger);
                                 socket.set_data<ResumedCircuit> ("vr-resumed-circuit", circuit);
                                 circuit.attach (socket);
                             } else
@@ -550,7 +689,8 @@ namespace ValaReborn {
         }
 
         private static void handle_event (Soup.WebsocketConnection socket, RenderedPage page,
-                                          Soup.WebsocketDataType type, Bytes data) {
+                                          Soup.WebsocketDataType type, Bytes data,
+                                          StructuredLogger? logger = null, string? event_cid = null) {
             int id, event_id;
             string payload;
             if (type != Soup.WebsocketDataType.TEXT)
@@ -563,8 +703,19 @@ namespace ValaReborn {
                     send_view (socket, id, component);
                 return;
             }
-            foreach (int update in page.dispatch_event (id, event_id, payload))
-                send_view (socket, update, page.server_components.lookup (update));
+            var update = page.dispatch_update (id, event_id, payload);
+            foreach (int view_id in update.views)
+                send_view (socket, view_id, page.server_components.lookup (view_id));
+            foreach (var patch in update.patches)
+                socket.send_text (patch.to_frame ());
+            if (logger != null) {
+                logger.debug ("circuit", "event", {
+                    "component_id", id.to_string (),
+                    "event_id", event_id.to_string (),
+                    "views", update.views.length.to_string (),
+                    "patches", update.patches.length.to_string ()
+                }, event_cid);
+            }
         }
 
         internal static bool parse_event (Bytes data, out int id, out int event_id, out string payload) {

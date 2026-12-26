@@ -40,14 +40,14 @@ Si la version de Meson du système est trop ancienne (par exemple Debian 12), in
 
 ```sh
 sudo dnf install git gcc vala meson ninja-build pkgconf-pkg-config python3 \
-  glib2-devel libsoup3-devel sqlite-devel libpq-devel openssl-devel
+  glib2-devel libsoup3-devel sqlite-devel libpq-devel openssl-devel json-glib-devel
 ```
 
 ### Arch Linux
 
 ```sh
 sudo pacman -Syu --needed git base-devel vala meson ninja pkgconf python \
-  glib2 libsoup3 sqlite postgresql-libs openssl
+  glib2 libsoup3 sqlite postgresql-libs openssl json-glib
 ```
 
 Sur Fedora, Arch et les autres distributions, commencez par le [parcours serveur](#compiler-le-serveur-seul). Pour la démo, vérifiez aussi le [sysroot WASI](#configurer-wasi) ou utilisez le conteneur. Les noms de paquets varient : cherchez les fichiers `.pc` indiqués dans [la liste de vérification](#verifier-les-outils).
@@ -220,6 +220,10 @@ Ouvrez [http://localhost:8080/mix/](http://localhost:8080/mix/). `Ctrl+C` arrêt
 | `/` | Le compteur hérite du mode serveur interactif de l’application. |
 | `/mix/` | Du SSR statique, du serveur interactif, du WebAssembly et Auto sous une racine statique. |
 | `/listes/` | Trois montages d’une même liste, avec ajout de texte et suppression, en Serveur, WebAssembly et Auto. |
+| `/lignes/` | Lignes serveur dynamiques réconciliées par clés stables (`Mount.keyed`, `get_children()`, `on_mount()` / `on_unmount()`). |
+| `/formulaire-interactif/` | Initialisation asynchrone (`on_mount_async`), liaison `@bind` / `@bind:input` validée par `FormSchema` et blocs `@if` / `@foreach`. |
+| `/preparation-parite/` | Même page `.vr` montée en Serveur, WebAssembly et Auto avec parité HTML vérifiée. |
+| `/i18n/` | Page `.vr` localisée avec négociation `Accept-Language`, `?lang=`, pluriels FR/EN et formatage. |
 | `/auto/` | Le premier montage utilise typiquement le serveur. Revenez après le chargement du module pour essayer l’hôte navigateur. |
 | `/sans-prerendu/` | La vue apparaît à l’ouverture du WebSocket de rendu. |
 | `/a-propos/` | Une page SSR statique, exportable. |

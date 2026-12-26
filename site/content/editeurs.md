@@ -25,10 +25,10 @@ Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --v
 
 ### Pages ValaReborn (`.vr`)
 
-ValaReborn 0.8.0 utilise la même extension que les versions 0.2.0 à 0.7.0. Téléchargez
-[ValaReborn Pages 0.1.8 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.8.0/valareborn-pages-0.1.8.vsix).
-Pour une ancienne préversion, utilisez le VSIX indiqué dans les
-[fichiers de cette préversion](https://github.com/guyyannvectol/valareborn/releases).
+Téléchargez le `.vsix` de l’extension **ValaReborn Pages** depuis la
+[page des versions GitHub](https://github.com/guyyannvectol/valareborn/releases)
+(version publiée actuelle :
+[ValaReborn Pages 0.1.9 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.15.0/valareborn-pages-0.1.9.vsix)).
 Dans VSCodium, ouvrez la vue **Extensions** → **…** → **Installer à partir
 de VSIX…**, puis sélectionnez le fichier téléchargé. Vous pouvez aussi
 l’installer depuis un terminal :
@@ -40,8 +40,10 @@ codium mon-app
 ```
 
 Ouvrez `pages/counter.vr`. L’extension **ValaReborn Pages** colore les
-directives, le HTML et le Vala. Elle propose les directives dans l’en-tête
-et le HTML dans le balisage. Par exemple, utilisez
+directives, les blocs (`@if`, `@else`, `@endif`, `@foreach`, `@endforeach`),
+le HTML et le Vala. Elle propose les directives dans l’en-tête, les blocs et
+attributs déclaratifs (`@onclick`, `@onsubmit`, `@bind`, `@bind:input`,
+`@bind:after`) et le HTML dans le balisage. Par exemple, utilisez
 `Ctrl+Espace` après `@rendermode `, `<sec` ou `<button @on`.
 Dans le HTML, tapez `div` et acceptez la suggestion Emmet pour insérer
 `<div></div>`. Les diagnostics du
@@ -84,7 +86,7 @@ Pour fabriquer le `.vsix` depuis les sources, avec Node.js 22+ et Python 3 :
 cd editors/vscodium
 npm ci
 mkdir -p ../../dist
-npm run package -- --out ../../dist/valareborn-pages-0.1.6.vsix
+npm run package -- --out ../../dist/valareborn-pages-1.0.0.vsix
 ```
 
 ### Fichiers Vala (`.vala`)

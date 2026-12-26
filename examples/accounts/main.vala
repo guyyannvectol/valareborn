@@ -154,8 +154,28 @@ private class AccountsDemo : Object {
     public AccountsDemo (Database db, PublicAccountMailer? mailer) throws Error {
         this.db = db;
         this.mailer = mailer;
-        executor = new DatabaseExecutor (2, 8);
+        int workers = 0, queue_capacity = 0;
+        if (!int.try_parse (Environment.get_variable ("VR_DB_WORKERS") ?? "2", out workers)
+            || !int.try_parse (Environment.get_variable ("VR_DB_QUEUE") ?? "8", out queue_capacity))
+            throw new IOError.INVALID_ARGUMENT ("VR_DB_WORKERS ou VR_DB_QUEUE invalide");
+        executor = new DatabaseExecutor (workers, queue_capacity);
+        string? log_file = Environment.get_variable ("VR_LOG_FILE");
+        if (log_file != null && log_file != "") {
+            var logger = new StructuredLogger.to_file (log_file, LogLevel.DEBUG);
+            app.enable_observability (logger, true);
+            executor.logger = logger;
+        }
         app.add_private_circuit ("packing-v1", db, executor, load_private_order);
+        if (Environment.get_variable ("VR_ACCOUNTS_METRICS") == "1") {
+            app.add_route ("/_demo/metrics", { "GET" }, request => {
+                try {
+                    request.respond (200, "text/plain; version=0.0.4; charset=utf-8",
+                        app.format_metrics (executor));
+                } catch (DatabaseError error) {
+                    request.respond (500, "text/plain; charset=utf-8", "Erreur SQL");
+                }
+            });
+        }
         app.enhanced_navigation = false;
         app.add_route ("/", { "GET", "HEAD" }, request => show_portal (request.message, ""));
         app.add_route ("/member/", { "GET", "HEAD" }, request => show_member (request.message));

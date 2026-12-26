@@ -1,9 +1,17 @@
 # ValaReborn
 
-Premier socle d’un framework web en Vala : composants avec modes de rendu,
-navigation côté navigateur, routeur HTTP, formulaires serveur, export statique, PWA, modèles SQL, administration
-et groupes WebSocket. La démonstration n’a pas de JavaScript applicatif ; le
-framework embarque le pont JavaScript pour le DOM, WebAssembly et les WebSockets.
+Framework web en Vala réunissant des composants déclaratifs `.vr` avec quatre
+modes de rendu (`Static`, `InteractiveServer`, `InteractiveWebAssembly`,
+`InteractiveAuto`), un routeur HTTP, des formulaires validés, l’export statique
+et PWA, un ORM relationnel SQLite/PostgreSQL avec migrations planifiables, une
+administration et des comptes avec autorisation transversale `AccessPolicy`,
+une file de tâches durables (`JobQueue`), le stockage de médias (`MediaStore`),
+l’internationalisation (`I18n`), des groupes WebSocket (Channels) et une
+observabilité corrélée (`X-Request-ID`, journaux JSON structurés et Prometheus).
+La démonstration n’a pas de JavaScript applicatif ; le framework embarque le
+pont JavaScript pour le DOM, WebAssembly et les WebSockets.
+Voir [COMPATIBILITY.md](COMPATIBILITY.md) pour la matrice Debian 13 et la
+politique de stabilité **SemVer 2.0.0** de la version **1.0.0**.
 
 ## Premier projet sur Debian 13
 
@@ -283,13 +291,18 @@ avec `meson setup build -Dwasi_sysroot=/chemin/vers/le/sysroot`.
 | `/mix/` | Quatre modes sur une même page. Le lien depuis l’accueil utilise la navigation côté client. |
 | `/auto/` | Sur un profil neuf, le compteur tourne côté serveur. Après la mise en cache du module, recharger pour le voir fonctionner sans WebSocket. |
 | `/listes/` | La même liste locale montée en Serveur, WebAssembly et Auto. Saisir du texte puis appuyer sur Entrée ou cliquer sur « Ajouter ». |
+| `/lignes/` | Lignes serveur dynamiques réconciliées par clés stables (`Mount.keyed`, `get_children()`, `on_mount()` / `on_unmount()`). |
+| `/formulaire-interactif/` | Initialisation asynchrone (`on_mount_async`), liaison bidirectionnelle `@bind` / `@bind:input` avec validation `FormSchema` et blocs `@if` / `@foreach`. |
+| `/preparation-parite/` | Même page `.vr` montée en Serveur, WebAssembly et Auto avec parité HTML vérifiée. |
 | `/sans-prerendu/` | Composant serveur interactif dont le HTML est rendu à l’ouverture du WebSocket. |
 | `/reprise/` | Compteur serveur qui retrouve son état après bascule si Redis est configuré. |
 | `/demo/projets/atlas/` | Page SSR avec paramètre de chemin, accessible aussi par navigation améliorée. |
 | `/api/demo/projets/atlas/` | Les mêmes données publiques de démonstration en JSON. |
 | `/demo/formulaire/` | Formulaire HTML sans JavaScript : erreurs à la saisie ou aperçu sans enregistrement. |
+| `/i18n/` | Page `.vr` localisée (négociation `Accept-Language`, `?lang=`, pluriels FR/EN, formatage nombres et dates). |
 | `/a-propos/` | SSR statique, avec navigation HTTP complète. |
 | `/offline/` | Compteur et deux listes WebAssembly indépendantes, utilisables hors connexion après activation du service worker sur localhost ou HTTPS. |
+| `/_demo/metrics` | Export Prometheus unifié (HTTP, circuits, pool SQL et `JobQueue`), activé avec `VR_DB_METRICS=1`. |
 
 ```sh
 ./build/valareborn-demo export dist
@@ -881,10 +894,12 @@ var matching = tasks.list_where (db, {
 `FilterOperator` fournit `EQUAL`, `NOT_EQUAL`, `LESS`, `LESS_OR_EQUAL`,
 `GREATER`, `GREATER_OR_EQUAL`, `LIKE` et `NOT_LIKE`. `list_related_where`
 accepte les mêmes filtres avec une projection et `list_with_memberships_where`
-les combine aux appartenances. Les filtres restent combinés par `AND` ; pour
-un `OR` ou une agrégation, utiliser `db.query` avec des paramètres liés. Les
-migrations déjà publiées doivent conserver leur SQL, même lorsque les modèles
-évoluent.
+les combine aux appartenances. Utilisez `Filter.any` (`OR`), `Filter.all`,
+`Filter.not`, `Filter.in_values`, `Filter.between`, `Filter.ilike`,
+`Filter.compare_columns`, `Filter.in_subquery`, `Filter.exists_subquery` et le
+constructeur composable `Model.query ()` (tri multi-colonnes `SortOrder`,
+pagination `page`, agrégats avec `HavingFilter`). Les migrations déjà publiées
+doivent conserver leur SQL, même lorsque les modèles évoluent.
 
 Pour charger le nom du projet dans la même requête que les tâches, utiliser
 `list_related`. Le chemin `project_id.name` désigne le champ `name` du modèle
@@ -1049,17 +1064,28 @@ circuit sur l’instance disponible ; l’état interactif en mémoire est perdu
 Le [guide de déploiement](site/content/deploiement.md#vérifier-les-deux-instances)
 détaille le test d’affinité, d’Auto, de diffusion Redis et de panne.
 
-## Périmètre de cette version
+## Périmètre de ValaReborn 1.0.0
 
-Les circuits ordinaires vivent en mémoire. Redis diffuse les messages des
-groupes et conserve les instantanés des pages publiques inscrites pour la
-reprise. Les circuits privés du pilote se reconstruisent depuis SQL.
-Sur SQLite et PostgreSQL,
-`Model.list_related` permet de suivre plusieurs clés étrangères,
-`ManyToMany` gère les relations plusieurs-à-plusieurs et `Filter` combine
-égalités, comparaisons et motifs, avec groupes `OR` et listes `IN`.
-`Migration.change_column` couvre les changements explicites de colonnes
-pris en charge et `Migration.data` les reprises de données.
-Les accès SQL et la vérification des mots de passe sont synchrones ; utilisez
-`Application.run_database` pour exécuter un travail de base de données hors
-de la boucle serveur.
+- **Rendu et composants `.vr`** : quatre modes (`Static`, `InteractiveServer`,
+  `InteractiveWebAssembly`, `InteractiveAuto`), layouts à slots, enfants
+  dynamiques par clés stables (`Mount.keyed`, `get_children()`), cycle de vie
+  synchrone et asynchrone (`on_mount`, `on_mount_async`, `on_unmount`), blocs
+  `@if`/`@else`/`@endif` et `@foreach`, liaison `@bind`/`@bind:input`/`@bind:after`
+  validée par `FormSchema` et parité HTML Server/WebAssembly.
+- **Reprise et temps réel** : les circuits ordinaires vivent en mémoire ; Redis
+  diffuse les groupes `ChannelGroup` et conserve les instantanés des pages
+  publiques résumables (`enable_circuit_recovery`) ; les circuits privés SQL
+  (expérimentaux) se reconstruisent depuis SQL avec révision optimiste.
+- **ORM, migrations et autorisation** : SQLite et PostgreSQL, relations
+  multi-niveaux (`list_related`), `ManyToMany`, constructeur composable `Query`
+  (`SortOrder`, `HavingFilter`, sous-requêtes), plans de migration lecture seule
+  (`plan_migrations`, `plan_rollback`), retour arrière (`rollback_to`),
+  sauvegardes (`DatabaseBackup`, `backup_sqlite`), autorisation transversale
+  `AccessPolicy` et actions groupées atomiques `AdminBulkAction` / `AdminAudit`.
+- **Services applicatifs et observabilité** : file durable `JobQueue`
+  (`FOR UPDATE SKIP LOCKED` / `BEGIN IMMEDIATE`), médias privés `MediaStore` /
+  `LocalMediaBackend`, internationalisation `I18n` / `MessageCatalog`,
+  corrélation `X-Request-ID`, journaux JSON `StructuredLogger`, export
+  Prometheus unifié `MetricsRegistry` et pool `DatabaseExecutor`.
+- **Stabilité** : surface publique `valareborn.vapi` gelée sous **SemVer 2.0.0**
+  (voir [COMPATIBILITY.md](COMPATIBILITY.md) et [AUDIT.md](AUDIT.md)).

@@ -38,12 +38,15 @@ s’applique à tout le corps, y compris les fichiers et leurs en-têtes.
   les booléens en `"1"` ou `"0"` pour `FormSchema`. Les clés en double,
   valeurs nulles, tableaux et objets imbriqués sont rejetés.
 - Les fichiers multipart sont accessibles par `data.lookup_file (nom)`.
-  Le contenu `bytes` reste en mémoire. Le nom et le type MIME sont fournis
-  par le client ; choisissez vous-même le chemin de stockage et vérifiez
-  le contenu avant de l’utiliser.
+  Pour accepter des fichiers plus volumineux sur une route dédiée, utilisez
+  `FormData.read_with_limit (message, FormEncoding.MULTIPART, max_bytes, out status)`.
+  Le nom et le type MIME sont fournis par le client : utilisez `MediaStore`
+  et `LocalMediaBackend` pour vérifier le contenu (taille et signature MIME),
+  stocker sous clé opaque et servir les téléchargements privés avec
+  `AccessPolicy`.
 
 ## Renvoyer les erreurs
 
 `FormResult.raw` expose la saisie originale ; `value`, `integer` et `boolean` exposent les valeurs validées. Consultez `field_error` pour restituer les erreurs à proximité des champs. Pour vos propres règles métier, utilisez `set_field_error` ou `form_error`, puis vérifiez à nouveau `valid`. Échappez les valeurs si vous les réinjectez dans du HTML.
 
-L’API valide les données. Sur une action privée, utilisez aussi les contrôles d’autorisation et la protection CSRF appropriés. La démonstration inclut un exemple dans `examples/form_demo.vala`.
+L’API valide les données. Sur une action privée, utilisez aussi les contrôles d’autorisation et la protection CSRF appropriés. La démonstration inclut un exemple HTTP dans `examples/form_demo.vala` et un exemple interactif avec `@bind`, `FormData.memory()` et `FormSchema.validate_field()` dans `examples/interactive_form.vr`.

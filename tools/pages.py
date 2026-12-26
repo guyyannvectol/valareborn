@@ -26,8 +26,11 @@ DIRECTIVE = re.compile(r"@(?:(?P<name>" + "|".join(VALUE_DIRECTIVES)
                        + r")[ \t]+(?P<value>.+)|(?P<flag>factory)[ \t]*)")
 CODE_MARKER = r"^@code[ \t]*\{[ \t]*(?=\n|$)"
 IDENTIFIER = r"[a-zA-Z_][a-zA-Z_0-9]*"
-LOOP_LINE = r"^[ \t]*@(?:foreach|endforeach)\b[^\n]*"
-LOOP_START = re.compile(rf"[ \t]*@foreach[ \t]+({IDENTIFIER})[ \t]+in[ \t]+({IDENTIFIER})[ \t]*")
+LOOP_LINE = r"^[ \t]*@(?:if|else|endif|foreach|endforeach)\b[^\n]*"
+IF_START = re.compile(r"[ \t]*@if[ \t]+(.+?)[ \t]*")
+ELSE_LINE = re.compile(r"[ \t]*@else[ \t]*")
+ENDIF_LINE = re.compile(r"[ \t]*@endif[ \t]*")
+LOOP_START = re.compile(rf"[ \t]*@foreach[ \t]+({IDENTIFIER})[ \t]+in[ \t]+(.+?)[ \t]*")
 LOOP_END = re.compile(r"[ \t]*@endforeach[ \t]*")
 PARTIAL_LOOP = re.compile(rf"[ \t]*@foreach[ \t]+({IDENTIFIER})(?:[ \t]+[^\n]*)?")
 # Shared with the editor's HTML projection. Stop recovery at the next
@@ -38,6 +41,8 @@ INTERPOLATION = (
     r'''(?!\{\{|\}\}|</[a-zA-Z]|["']|/[/*])[\s\S])*?(\}\})|(?:(?!\{\{|</[a-zA-Z])[^\n])*)'''
 )
 EVENT_TAGS = {"@onclick": "button", "@onsubmit": "form"}
+BIND_ATTRS = {"@bind": "change", "@bind:input": "input"}
+BIND_TAGS = {"input", "textarea", "select"}
 ATTRIBUTE_NAME = r"""[^\s"'<>/=]+"""
 ATTRIBUTE_VALUE = r'''"([^"]*)"|'([^']*)'|[^\s"'=<>`]+'''
 ATTRIBUTE = re.compile(rf"({ATTRIBUTE_NAME})(?:\s*=\s*(?:{ATTRIBUTE_VALUE}))?")
@@ -61,12 +66,16 @@ class Binding(NamedTuple):
     handler: str
     handler_start: int
     has_payload: bool
+    kind: str = "event"
+    after: Optional[str] = None
+    after_start: Optional[int] = None
 
 
 class TemplatePart(NamedTuple):
     kind: str
     text: str
     offset: Optional[int] = None
+    extra: Optional[str] = None
 
 
 def split_page(source, *, for_completion=False):
@@ -140,23 +149,30 @@ def html_tokens(html):
         yield token, tag, offset
 
 
+def attr_quoted_value(markup, attr):
+    quoted = 2 if attr[2] is not None else 3
+    start, end = attr.span(quoted)
+    return markup[start:end], start, end
+
+
 def event_bindings(markup, markup_start, html, tokens, state_field, *, for_completion):
     bindings = []
+    replacements = []
     manual = None
-    for token, tag, _ in tokens:
+    for token, tag, raw_end in tokens:
         if tag is None:
             continue
         attrs = list(ATTRIBUTE.finditer(html, *token.span("attrs")))
         events = [attr for attr in attrs if attr[1].lower() in EVENT_TAGS]
+        binds = [attr for attr in attrs if attr[1].lower() in BIND_ATTRS]
+        afters = [attr for attr in attrs if attr[1].lower() == "@bind:after"]
         payload = next((attr for attr in attrs if attr[1].lower() == "data-vr-payload"), None)
         fetch = next((attr for attr in attrs if attr[1].lower() == "data-vr-fetch"), None)
-        if tag in EVENT_TAGS.values() and manual is None:
-            manual = next((attr for attr in attrs if attr[1].lower() == "data-vr-event"), None)
+        if tag in (*EVENT_TAGS.values(), *BIND_TAGS) and manual is None:
+            manual = next((attr for attr in attrs if attr[1].lower() in ("data-vr-event", "data-vr-bind")), None)
         for attr in events:
             event = attr[1].lower()
-            quoted = 2 if attr[2] is not None else 3
-            start, end = attr.span(quoted)
-            handler = markup[start:end]
+            handler, start, _ = attr_quoted_value(markup, attr)
             message = None
             if tag != EVENT_TAGS[event]:
                 message = f"{event} s’utilise sur <{EVENT_TAGS[event]}>"
@@ -172,15 +188,120 @@ def event_bindings(markup, markup_start, html, tokens, state_field, *, for_compl
                 if for_completion:
                     continue
                 raise PageError(message, markup_start + attr.start(), markup_start + attr.end())
+            event_id = len(bindings) + 1
             bindings.append(Binding(attr.start(), attr.end(), handler, markup_start + start,
                                     event == "@onsubmit" or payload is not None or fetch is not None))
+            replacements.append((attr.start(), attr.end(), [TemplatePart("literal", f'data-vr-event="{event_id}"')]))
+
+        if afters and not binds:
+            if not for_completion:
+                raise PageError("@bind:after exige @bind ou @bind:input",
+                                markup_start + afters[0].start(), markup_start + afters[0].end())
+            continue
+
+        for bind_attr in binds:
+            trigger = BIND_ATTRS[bind_attr[1].lower()]
+            field, field_start, _ = attr_quoted_value(markup, bind_attr)
+            message = None
+            err_span = (bind_attr.start(), bind_attr.end())
+            if tag not in BIND_TAGS:
+                message = f"{bind_attr[1]} s’utilise sur <input>, <textarea> ou <select>"
+            elif state_field:
+                message = "@bind ne s’utilise pas avec @state"
+            elif len(binds) > 1:
+                message = "@bind est dupliqué sur cet élément"
+            elif len(afters) > 1:
+                message = "@bind:after est dupliqué sur cet élément"
+                err_span = (afters[1].start(), afters[1].end())
+            elif not re.fullmatch(IDENTIFIER, field):
+                message = f"{bind_attr[1]} attend un nom de champ entre guillemets"
+            after_name = None
+            after_offset = None
+            if message is None and afters:
+                after_name, a_start, _ = attr_quoted_value(markup, afters[0])
+                if not re.fullmatch(IDENTIFIER, after_name):
+                    message = "@bind:after attend un nom de méthode entre guillemets"
+                    err_span = (afters[0].start(), afters[0].end())
+                else:
+                    after_offset = markup_start + a_start
+
+            attr_names = {attr[1].lower(): attr for attr in attrs}
+            is_checkbox = False
+            if tag == "input" and "type" in attr_names:
+                type_attr = attr_names["type"]
+                raw_type = (type_attr[2] if type_attr[2] is not None
+                            else type_attr[3] if type_attr[3] is not None
+                            else type_attr[0].split("=", 1)[1] if "=" in type_attr[0] else "")
+                is_checkbox = raw_type.strip().lower() == "checkbox"
+
+            if message is None:
+                if tag == "input" and is_checkbox and "checked" in attr_names:
+                    conflict = attr_names["checked"]
+                    message = "@bind gère déjà l’attribut checked"
+                    err_span = (conflict.start(), conflict.end())
+                elif tag == "input" and not is_checkbox and "value" in attr_names:
+                    conflict = attr_names["value"]
+                    message = "@bind gère déjà l’attribut value"
+                    err_span = (conflict.start(), conflict.end())
+                elif tag == "select" and "data-vr-value" in attr_names:
+                    conflict = attr_names["data-vr-value"]
+                    message = "@bind gère déjà la valeur sélectionnée"
+                    err_span = (conflict.start(), conflict.end())
+                elif tag == "textarea":
+                    inner = markup[token.end():raw_end]
+                    closing = re.search(r"</textarea(?=[\s/>])[^>]*>\Z", inner, re.I)
+                    body = inner[:closing.start()] if closing else inner
+                    if body.strip():
+                        message = "un <textarea> avec @bind doit être vide"
+                        err_span = (bind_attr.start(), bind_attr.end())
+
+            if message:
+                if for_completion:
+                    continue
+                raise PageError(message, markup_start + err_span[0], markup_start + err_span[1])
+
+            event_id = len(bindings) + 1
+            kind = "bind_checkbox" if is_checkbox else "bind_text"
+            field_offset = markup_start + field_start
+            bindings.append(Binding(bind_attr.start(), bind_attr.end(), field, field_offset, True,
+                                    kind=kind, after=after_name, after_start=after_offset))
+            focus_attr = "" if "data-vr-focus" in attr_names else f' data-vr-focus="vr-bind-{field}"'
+            wire_attrs = f'data-vr-event="{event_id}" data-vr-bind="{trigger}"{focus_attr}'
+            if tag == "input" and is_checkbox:
+                replacements.append((bind_attr.start(), bind_attr.end(), [
+                    TemplatePart("literal", wire_attrs),
+                    TemplatePart("bind_checked", field, field_offset),
+                ]))
+            elif tag == "input":
+                replacements.append((bind_attr.start(), bind_attr.end(), [
+                    TemplatePart("literal", 'value="'),
+                    TemplatePart("bind_value", field, field_offset),
+                    TemplatePart("literal", f'" {wire_attrs}'),
+                ]))
+            elif tag == "select":
+                replacements.append((bind_attr.start(), bind_attr.end(), [
+                    TemplatePart("literal", 'data-vr-value="'),
+                    TemplatePart("bind_value", field, field_offset),
+                    TemplatePart("literal", f'" {wire_attrs}'),
+                ]))
+            else:  # textarea
+                replacements.append((bind_attr.start(), bind_attr.end(), [
+                    TemplatePart("literal", wire_attrs),
+                ]))
+                replacements.append((token.end(), token.end(), [
+                    TemplatePart("bind_value", field, field_offset),
+                ]))
+            if afters:
+                replacements.append((afters[0].start(), afters[0].end(), []))
+            break
+
     if bindings and manual is not None and not for_completion:
         raise PageError("utilisez les liaisons déclaratives ou data-vr-event dans cette page",
                         markup_start + manual.start(), markup_start + manual.end())
-    return bindings
+    return bindings, replacements
 
 
-def loop_parts(markup, markup_start, html, tokens, state_field, *, for_completion):
+def control_parts(markup, markup_start, html, tokens, state_field, *, for_completion):
     stack = []
     token_index = 0
     for line in re.finditer(LOOP_LINE, html, re.M):
@@ -190,32 +311,67 @@ def loop_parts(markup, markup_start, html, tokens, state_field, *, for_completio
         if token_index < len(tokens) and tokens[token_index][0].start() <= start:
             continue
         offset = markup_start + start
+        raw_line = markup[start:end]
         message = None
-        match = LOOP_START.fullmatch(line[0])
-        if not match and for_completion:
-            match = PARTIAL_LOOP.fullmatch(line[0])
-        if match:
-            item = match[1]
-            collection = match[2] if match.lastindex == 2 else state_field
-            if not for_completion and collection != state_field:
-                message = "@foreach attend la collection déclarée avec @state"
-            elif state_field:
-                stack.append((offset, markup_start + end))
-                yield start, end, TemplatePart("loop", f"foreach (var {item} in this.{state_field}) {{")
-        elif LOOP_END.fullmatch(line[0]):
-            if stack:
+        if match := IF_START.fullmatch(raw_line):
+            condition = match[1].strip()
+            cond_offset = markup_start + start + match.start(1)
+            stack.append(["if", offset, markup_start + end, False])
+            yield start, end, [TemplatePart("if", condition, cond_offset)]
+            continue
+        if ELSE_LINE.fullmatch(raw_line):
+            if stack and stack[-1][0] == "if" and not stack[-1][3]:
+                stack[-1][3] = True
+                yield start, end, [TemplatePart("else", "} else {")]
+                continue
+            message = "@else sans @if correspondant"
+        elif ENDIF_LINE.fullmatch(raw_line):
+            if stack and stack[-1][0] == "if":
                 stack.pop()
-                yield start, end, TemplatePart("loop", "}")
+                yield start, end, [TemplatePart("endblock", "}")]
+                continue
+            message = "@endif sans @if"
+        elif match := LOOP_START.fullmatch(raw_line):
+            item = match[1]
+            collection = match[2].strip()
+            coll_offset = markup_start + start + match.start(2)
+            if state_field:
+                if not for_completion and collection != state_field:
+                    message = "@foreach attend la collection déclarée avec @state"
+                else:
+                    stack.append(["foreach", offset, markup_start + end, False])
+                    yield start, end, [TemplatePart("loop", f"foreach (var {item} in this.{state_field}) {{")]
+                    continue
             else:
-                message = "@endforeach sans @foreach"
+                stack.append(["foreach", offset, markup_start + end, False])
+                yield start, end, [TemplatePart("loop_expr", collection, coll_offset, item)]
+                continue
+        elif for_completion and (partial := PARTIAL_LOOP.fullmatch(raw_line)):
+            item = partial[1]
+            if state_field:
+                stack.append(["foreach", offset, markup_start + end, False])
+                yield start, end, [TemplatePart("loop", f"foreach (var {item} in this.{state_field}) {{")]
+            continue
+        elif LOOP_END.fullmatch(raw_line):
+            if stack and stack[-1][0] == "foreach":
+                stack.pop()
+                yield start, end, [TemplatePart("endblock", "}")]
+                continue
+            message = "@endforeach sans @foreach"
         else:
-            message = "utilisez @foreach élément in collection et @endforeach sur leurs propres lignes"
+            if raw_line.lstrip().startswith("@if"):
+                message = "utilisez @if condition sur sa propre ligne"
+            else:
+                message = "utilisez @foreach élément in collection et @endforeach sur leurs propres lignes"
         if message and not for_completion:
             raise PageError(message, offset, markup_start + end)
     if stack and not for_completion:
-        raise PageError("@foreach non fermé : ajoutez @endforeach", *stack[-1])
+        kind, err_start, err_end, _ = stack[-1]
+        if kind == "if":
+            raise PageError("@if non fermé : ajoutez @endif", err_start, err_end)
+        raise PageError("@foreach non fermé : ajoutez @endforeach", err_start, err_end)
     for _ in stack:
-        yield len(markup), len(markup), TemplatePart("loop", "}")
+        yield len(markup), len(markup), [TemplatePart("endblock", "}")]
 
 
 def template_parts(markup, markup_start, state_field, *, for_completion):
@@ -234,23 +390,33 @@ def template_parts(markup, markup_start, state_field, *, for_completion):
             if not for_completion:
                 expression_start += len(text) - len(text.lstrip())
                 text = text.strip()
-            replacements.append((*match.span(), TemplatePart("expression", text, expression_start)))
+            replacements.append((*match.span(), [TemplatePart("expression", text, expression_start)]))
     html = mask_interpolations(markup, interpolations)
     tokens = list(html_tokens(html))
-    bindings = event_bindings(markup, markup_start, html, tokens, state_field, for_completion=for_completion)
-    replacements.extend((binding.start, binding.end, TemplatePart("literal", f'data-vr-event="{event_id}"'))
-                        for event_id, binding in enumerate(bindings, 1))
-    replacements.extend(loop_parts(markup, markup_start, html, tokens, state_field, for_completion=for_completion))
+    bindings, binding_replacements = event_bindings(
+        markup, markup_start, html, tokens, state_field, for_completion=for_completion
+    )
+    replacements.extend(binding_replacements)
+    replacements.extend(control_parts(markup, markup_start, html, tokens, state_field, for_completion=for_completion))
     parts = []
     offset = 0
-    for start, end, part in sorted(replacements, key=lambda replacement: replacement[:2]):
+    for start, end, part_list in sorted(replacements, key=lambda replacement: replacement[:2]):
         if start > offset:
             parts.append(TemplatePart("literal", markup[offset:start]))
-        parts.append(part)
+        parts.extend(part_list)
         offset = end
     if offset < len(markup):
         parts.append(TemplatePart("literal", markup[offset:]))
     return parts, bindings
+
+
+def scalar_condition(text, fields, offset):
+    match = re.fullmatch(rf"(?:(!)\s*)?(?:this\s*\.\s*)?({IDENTIFIER})", text)
+    if match and fields.get(match[2]) == "bool":
+        negated = "!" if match[1] else ""
+        return f"if ({negated}this.{match[2]}) {{"
+    raise PageError("en WebAssembly automatique, @if attend un champ booléen : @if champ ou @if !champ",
+                    offset, offset + len(text))
 
 
 def scalar_expression(text, fields, offset):
@@ -274,35 +440,79 @@ def scalar_expression(text, fields, offset):
 
 
 def render_statements(parts, escape, scalar_fields=None):
-    has_loop = any(part.kind == "loop" for part in parts)
-    if has_loop:
+    block_kinds = ("loop", "loop_expr", "if", "else", "endblock")
+    has_block = any(part.kind in block_kinds for part in parts)
+    if has_block:
         yield '        string vr_html = "";\n', None, "", ""
     else:
         yield '        return ""', None, "", ""
     indent = "        "
-    for kind, text, offset in parts:
-        if kind == "loop":
-            if text == "}":
-                indent = indent[:-4]
-            yield indent + text + "\n", None, "", ""
-            if text != "}":
-                indent += "    "
+    for kind, text, offset, extra in parts:
+        if kind == "endblock":
+            indent = indent[:-4]
+            yield indent + "}\n", None, "", ""
             continue
-        prefix = indent + "vr_html += " if has_loop else " +\n            "
-        suffix = ";\n" if has_loop else ""
+        if kind == "else":
+            indent = indent[:-4]
+            yield indent + "} else {\n", None, "", ""
+            indent += "    "
+            continue
+        if kind == "loop":
+            yield indent + text + "\n", None, "", ""
+            indent += "    "
+            continue
+        if kind == "loop_expr":
+            if scalar_fields is not None:
+                raise PageError("@foreach en WebAssembly automatique exige @state",
+                                offset, offset + len(text))
+            yield indent + f"foreach (var {extra} in ", offset, text, ") {\n"
+            indent += "    "
+            continue
+        if kind == "if":
+            if scalar_fields is not None:
+                yield indent + scalar_condition(text, scalar_fields, offset) + "\n", offset, "", ""
+            else:
+                yield indent + "if ((", offset, text, ")) {\n"
+            indent += "    "
+            continue
+        prefix = indent + "vr_html += " if has_block else " +\n            "
+        suffix = ";\n" if has_block else ""
         if kind == "literal":
             yield prefix + vala_string(text) + suffix, None, "", ""
+        elif kind == "bind_value":
+            yield prefix + f"{escape} (this.", offset, text, ")" + suffix
+        elif kind == "bind_checked":
+            yield prefix + "(this.", offset, text, ' ? " checked" : "")' + suffix
         elif scalar_fields is not None:
             expression = scalar_expression(text, scalar_fields, offset)
             yield prefix + expression + suffix, offset, "", ""
         else:
             yield prefix + f"{escape} ((", offset, text, "))" + suffix
-    yield "        return vr_html;\n" if has_loop else ";\n", None, "", ""
+    yield "        return vr_html;\n" if has_block else ";\n", None, "", ""
 
 
 def dispatch_cases(bindings, *, list_state):
     for event_id, binding in enumerate(bindings, 1):
         prefix = f"        case {event_id}:\n"
+        if binding.kind == "bind_checkbox":
+            prefix += '            if (payload != "0" && payload != "1")\n                return false;\n'
+            prefix += "            this."
+            suffix = ' = payload == "1";\n'
+            if binding.after:
+                yield prefix, binding.handler_start, binding.handler, suffix
+                yield "            this.", binding.after_start, binding.after, " ();\n            return true;\n"
+            else:
+                yield prefix, binding.handler_start, binding.handler, suffix + "            return true;\n"
+            continue
+        if binding.kind == "bind_text":
+            prefix += "            this."
+            suffix = " = payload;\n"
+            if binding.after:
+                yield prefix, binding.handler_start, binding.handler, suffix
+                yield "            this.", binding.after_start, binding.after, " ();\n            return true;\n"
+            else:
+                yield prefix, binding.handler_start, binding.handler, suffix + "            return true;\n"
+            continue
         if not binding.has_payload:
             prefix += '            if (payload != "")\n                return false;\n'
         return_result = list_state and binding.has_payload
@@ -771,6 +981,9 @@ public string? vr_serialize () {{
         emit(method, offset)
     emit("public bool vr_handle (int vr_event, string payload) {\nswitch (vr_event) {")
     for binding in bindings:
+        if binding.kind != "event":
+            raise PageError("@bind est réservé aux composants serveur dans cette version",
+                            binding.handler_start, binding.handler_start + len(binding.handler))
         if binding.has_payload and not state_field:
             raise PageError("seul @onclick est pris en charge en WebAssembly automatique",
                             binding.handler_start, binding.handler_start + len(binding.handler))
@@ -782,7 +995,7 @@ public string? vr_serialize () {{
     for before, offset, text, after in render_statements(parts, "vr_escape", None if state_field else fields):
         # The concatenation operator may precede the interpolated expression on its own line.
         statement = (before + text + after).rstrip("\n")
-        if offset is not None and "\n" in before:
+        if offset is not None and "\n" in statement:
             prefix, statement = statement.split("\n", 1)
             emit(prefix)
         emit(statement, offset)
