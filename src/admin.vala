@@ -16,6 +16,13 @@ namespace ValaReborn {
         mount_model_admin (app, path, database, relation.source, auth, relation, label);
     }
 
+    /** Mounts the source model with both a many-to-many relation and a row-level/bulk policy. */
+    public static void mount_admin_with_relation_and_policy (Application app, string path, Database database,
+                                                             ManyToMany relation, string label, AdminAuth auth,
+                                                             AdminModelPolicy policy) {
+        mount_model_admin (app, path, database, relation.source, auth, relation, label, policy);
+    }
+
     private static void mount_model_admin (Application app, string path, Database database, Model model,
                                            AdminAuth auth, ManyToMany? relation, string relation_label,
                                            AdminModelPolicy? policy = null) {
@@ -185,7 +192,7 @@ namespace ValaReborn {
 
     private static string? admin_retry_page (string path, FormData? form, int retry_after) {
         var action = form?.lookup ("action");
-        if (action != "create" && action != "update" && action != "delete")
+        if (action != "create" && action != "update" && action != "delete" && action != "bulk")
             return null;
 
         // This response has no database state. Send the original controls back through the normal POST handler.
@@ -225,6 +232,8 @@ namespace ValaReborn {
         if (!secure_equal (form.lookup ("csrf"), session.csrf_token))
             return new AdminModelResult (403);
         var action = form.lookup ("action");
+        if (action == "bulk")
+            return submit_admin_bulk (path, database, model, session, form, policy);
         if (action != "create" && action != "update" && action != "delete")
             throw new DatabaseError.INVALID_VALUE ("Action inconnue");
         if (!session.allows (model.table_name + "." + action))
@@ -260,7 +269,7 @@ namespace ValaReborn {
                     if (action != "create" && (!db.lock_record (model, id)
                         || !admin_scope_matches (db, model, id, allowed)))
                         return;
-                    changed = admin_change (db, model, action, form, null, ref id);
+                    changed = admin_change (db, model, action, form, change_relation ? relation : null, ref id);
                     if (!changed)
                         return;
                     if (action != "delete" && !admin_scope_matches (db, model, id, allowed)) {
@@ -282,10 +291,81 @@ namespace ValaReborn {
         return new AdminModelResult (404);
     }
 
+    private static AdminModelResult submit_admin_bulk (string path, Database database, Model model,
+                                                       AccountSession session, FormData form,
+                                                       AdminModelPolicy? policy) throws DatabaseError {
+        if (policy == null)
+            throw new DatabaseError.INVALID_VALUE ("Action groupée indisponible");
+        var bulk = policy.find_bulk_action (form.lookup ("bulk_action"));
+        if (bulk == null)
+            throw new DatabaseError.INVALID_VALUE ("Action groupée inconnue");
+        if (!session.allows (model.table_name + "." + bulk.permission_action))
+            return new AdminModelResult (403, session);
+        Filter[]? allowed = policy.filters (session, bulk.permission_action);
+        if (allowed == null)
+            return new AdminModelResult (403, session);
+
+        var selected_set = new GenericSet<int64?> (int64_hash, int64_equal);
+        var selected_list = new GenericArray<int64?> ();
+        foreach (unowned string key in form.get_names ()) {
+            if (!key.has_prefix ("selected_"))
+                continue;
+            int64 record_id;
+            if (!parse_decimal (key.substring ("selected_".length), out record_id)
+                || record_id <= 0 || form.lookup (key) != "1")
+                throw new DatabaseError.INVALID_VALUE ("Identifiant de sélection invalide");
+            if (!selected_set.contains (record_id)) {
+                selected_set.add (record_id);
+                selected_list.add (record_id);
+            }
+        }
+        if (selected_list.length == 0 || selected_list.length > 200)
+            throw new DatabaseError.INVALID_VALUE ("Sélectionnez entre 1 et 200 enregistrements");
+        selected_list.sort ((a, b) => a < b ? -1 : (a > b ? 1 : 0));
+
+        bool outside_scope = false;
+        bool missing = false;
+        try {
+            database.transaction (db => {
+                for (uint i = 0; i < selected_list.length; i++) {
+                    int64 record_id = selected_list[i];
+                    if (!db.lock_record (model, record_id)) {
+                        missing = true;
+                        throw new DatabaseError.INVALID_VALUE ("Enregistrement introuvable");
+                    }
+                    if (!admin_scope_matches (db, model, record_id, allowed)) {
+                        outside_scope = true;
+                        throw new DatabaseError.INVALID_VALUE ("Enregistrement hors périmètre autorisé");
+                    }
+                    bool mutated = bulk.handler (db, model, record_id, session);
+                    if (!mutated)
+                        continue;
+                    bool still_exists = db.query ("SELECT id FROM " + model.table + " WHERE id = $1",
+                        { record_id.to_string () }).length != 0;
+                    if (still_exists && !admin_scope_matches (db, model, record_id, allowed)) {
+                        outside_scope = true;
+                        throw new DatabaseError.INVALID_VALUE ("L’enregistrement sort du périmètre autorisé");
+                    }
+                    if (policy.audit)
+                        AdminAudit.append (db, session, model, "bulk:" + bulk.name, record_id);
+                }
+            });
+        } catch (DatabaseError error) {
+            if (outside_scope)
+                return new AdminModelResult (403, session);
+            if (missing)
+                return new AdminModelResult (404);
+            throw error;
+        }
+        return new AdminModelResult (303, null, null, path);
+    }
+
     private static bool admin_scope_matches (Database db, Model model, int64 id, Filter[] allowed)
                                              throws DatabaseError {
-        return allowed.length == 0 || model.list_where (db,
-            { new Filter ("id", id.to_string ()), new Filter.all (allowed) }, 1).length == 1;
+        return allowed.length == 0 || model.query ()
+            .filter (new Filter ("id", id.to_string ()))
+            .where (allowed)
+            .exists (db);
     }
 
     private static bool admin_change (Database database, Model model, string action,
@@ -419,11 +499,39 @@ namespace ValaReborn {
         }
         admin_filter (html, path, columns, labels, column, value, order, direction,
             relation == null ? null : relation_label, choices, relation_label_index, related_id);
+        var available_bulk = new GenericArray<AdminBulkAction> ();
+        if (policy != null) {
+            for (uint b = 0; b < policy.bulk_actions.length; b++) {
+                var ba = policy.bulk_actions[b];
+                if (session.allows (permission + ba.permission_action)
+                    && policy.filters (session, ba.permission_action) != null)
+                    available_bulk.add (ba);
+            }
+        }
+        if (available_bulk.length > 0 && page_size > 0) {
+            html.append_printf ("<form id=\"vr-bulk-form\" method=\"post\" action=\"%s\">", path);
+            append_csrf (html, session.csrf_token);
+            html.append ("<input type=\"hidden\" name=\"action\" value=\"bulk\">"
+                + "<label>Action groupée <select name=\"bulk_action\">");
+            for (uint b = 0; b < available_bulk.length; b++)
+                html.append_printf ("<option value=\"%s\">%s</option>",
+                    Markup.escape_text (available_bulk[b].name),
+                    Markup.escape_text (available_bulk[b].label));
+            html.append ("</select></label><button type=\"submit\">Appliquer à la sélection</button></form>");
+        }
         for (uint i = 0; i < page_size; i++) {
             var row = rows[i];
             int64 row_id = row.get_integer (0) ?? 0;
             bool update = can_update && updatable != null && admin_scope_matches (database, model, row_id, updatable);
             bool remove = can_delete && deletable != null && admin_scope_matches (database, model, row_id, deletable);
+            bool selectable = false;
+            for (uint b = 0; b < available_bulk.length; b++) {
+                var ba_filters = policy.filters (session, available_bulk[b].permission_action);
+                if (ba_filters != null && admin_scope_matches (database, model, row_id, ba_filters)) {
+                    selectable = true;
+                    break;
+                }
+            }
             var id = Markup.escape_text (row.get (0));
             if (update || remove) {
                 html.append_printf ("<form method=\"post\" action=\"%s\">", path);
@@ -431,6 +539,9 @@ namespace ValaReborn {
                 html.append_printf ("<input type=\"hidden\" name=\"id\" value=\"%s\">", id);
             }
             html.append_printf ("<fieldset><legend>#%s</legend>", id);
+            if (selectable)
+                html.append_printf ("<label><input type=\"checkbox\" form=\"vr-bulk-form\" "
+                    + "name=\"selected_%s\" value=\"1\"> Sélectionner #%s</label>", id, id);
             admin_fields (html, fields, row, update);
             for (int j = base_count; j < columns.length; j++)
                 html.append_printf ("<p>%s : %s</p>", Markup.escape_text (labels[j]),

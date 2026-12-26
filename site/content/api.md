@@ -6,7 +6,7 @@ Tous ces types appartiennent à l’espace de noms `ValaReborn`. Le build Meson 
 | --- | --- |
 | `Application()` | Initialise le serveur, le runtime et la feuille de style par défaut. |
 | `add_page(path, title, factory, mode = null, exportable = false)` | Enregistre une route exacte ; `PageFactory` est un délégué qui retourne un `Mount`. |
-| `add_private_circuit(scope, db, executor, load)`, `respond_private_page(message, title, root, scope)`, `format_private_circuit_metrics()` | Expérimental : reprise SQL pour compte vérifié. Autoriser la requête HTTP avant le rendu. Le chargeur vérifie les droits métier et retourne un `PrivateView(root, revision, save)` dans la transaction. `format_private_circuit_metrics()` expose les compteurs et histogrammes Prometheus (transactions, rendu sous verrou, durée totale, conflits et rejets). |
+| `add_private_circuit(scope, db, executor, load)`, `add_authorized_private_circuit(scope, db, executor, policy, resource, view_action, event_action, load)`, `respond_private_page(message, title, root, scope)`, `format_private_circuit_metrics()` | Expérimental : reprise SQL pour compte vérifié. Autoriser la requête HTTP avant le rendu. `add_authorized_private_circuit` partage une `AccessPolicy` à la connexion et sur chaque événement. `format_private_circuit_metrics()` expose les compteurs et histogrammes Prometheus (transactions, rendu sous verrou, durée totale, conflits et rejets). |
 | `enable_circuit_recovery(redis, deployment, ttl_seconds = 1800)`, `add_resumable_page(path, title, factory, mode = null)` | Active la [reprise Redis](/docs/deploiement/#activer-la-reprise-d-une-page-publique) par page publique. La fabrique doit reconstruire le même arbre, ses composants serveur sérialisent leur état en UTF-8 et leurs gestionnaires ne produisent aucun effet externe. |
 | `add_asset(path, content_type, bytes)` | Enregistre des `GLib.Bytes` comme ressource servie et exportable. |
 | `add_handler(path, handler)` | Enregistre une réponse HTTP, via `Soup.ServerCallback`. |
@@ -35,17 +35,19 @@ Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/do
 
 | Type | Membres |
 | --- | --- |
-| `Database` | `Database.sqlite(path)`, `Database.postgres(connection_string)`, `query(sql, values = {}) → GenericArray<Row>`, `transaction(work)`, `migrate(changes)`. |
-| `Migration` | `Migration(version, sqlite, postgres = null)`, `Migration.schema(version, operations)`, `Migration.data(version, backfill)`, `Migration.change_column(version, table, previous, replacement)` ; `version` et tableaux SQL `sqlite`, `postgres`. |
+| `Database` | `Database.sqlite(path)`, `Database.postgres(connection_string)`, `query(sql, values = {}) → GenericArray<Row>`, `transaction(work)`, `migrate(changes)`, `plan_migrations(changes)`, `plan_rollback(changes, target_version)`, `rollback_to(changes, target_version)`, `backup_sqlite(destination_path)`. |
+| `Migration` | `Migration(version, sqlite, postgres = null)`, `Migration.schema(version, operations)`, `Migration.data(version, backfill)`, `Migration.change_column(version, table, previous, replacement)`, `with_name(label)`, `depends_on(versions)`, `with_rollback(...)`, `with_rollback_schema(operations)`, `with_rollback_data(rollback)`, `order_by_dependencies(changes)`. |
+| `MigrationPlan`, `MigrationPlanStep`, `DatabaseBackup` | Prévisualisation SQL (`format_sql()`, `format_summary()`, `pending_steps()`) et sauvegarde/restauration logique portable (`DatabaseBackup.capture`, `DatabaseBackup.restore`) sur SQLite et PostgreSQL. |
 | `SchemaOperation` | `create_table`, `create_many_to_many_table`, `add_nullable_*`, `add_required_*`, `rename_column`, `create_index`, `create_unique_index`, `drop_index`, `drop_column`, `drop_table`. |
-| `Model` | `Model(table, label, TextField[] fields)` ou `Model.with_fields(table, label, Field[] fields)` ; `label`, `create_table(version)`, `get_fields()`, `get_columns()`. |
+| `Model` | `Model(table, label, TextField[] fields)` ou `Model.with_fields(table, label, Field[] fields)` ; `label`, `create_table(version)`, `get_fields()`, `get_columns()`, `query() → Query`. |
+| `Query`, `SortOrder`, `HavingFilter` | Constructeur immuable (`filter`, `where`, `with_membership`, `select`, `order`, `order_by`, `limit`, `offset`, `page`, `distinct`, `list`, `first`, `count`, `exists`, `aggregate`) avec tri multi-colonnes et clauses `HAVING`. |
 | `Model` (CRUD) | `list(db, limit = 100, offset = 0, filters = {})`, `list_where(db, filters = {}, limit = 100, offset = 0)`, `insert(db, values) → int64`, `update(db, id, values) → bool`, `remove(db, id) → bool`. |
 | `Model` (relations) | `list_related(db, projection = {}, limit = 100, offset = 0, filters = {}, order_by = "id", descending = true)`, `list_related_where(db, projection = {}, limit = 100, offset = 0, filters = {}, order_by = "id", descending = true)`, `list_with_memberships_where(db, memberships, …) → GenericArray<Row>`. |
 | `Field` | Base abstraite : `name`, `label`, `nullable`. Les sous-classes définissent `sql_type()` et `normalize_value(value)` et peuvent surcharger `constraints(sqlite)`. |
 | `TextField` | `TextField(name, label, max_length = 200)` ; `max_length`. |
 | `IntegerField`, `BooleanField` | Constructeurs `(name, label)`. |
 | `ForeignKey` | `ForeignKey(name, label, target, nullable = false)` ; `target`. |
-| `Filter` | `Filter(column, value)`, `Filter.compare(column, operator, value)`, `Filter.like(column, pattern)`, `Filter.not_like(column, pattern)`, `Filter.any(filters)`, `Filter.all(filters)`, `Filter.in_values(column, values)`. |
+| `Filter` | `Filter(column, value)`, `Filter.compare(column, operator, value)`, `Filter.like(column, pattern)`, `Filter.not_like(column, pattern)`, `Filter.ilike(column, pattern)`, `Filter.between(column, lower, upper)`, `Filter.compare_columns(left, operator, right)`, `Filter.not(inner)`, `Filter.in_subquery(column, subquery, subquery_column = "id")`, `Filter.exists_subquery(subquery, outer_column, inner_column)`, `Filter.any(filters)`, `Filter.all(filters)`, `Filter.in_values(column, values)`. |
 | `Aggregate` | `Aggregate(function, column = null)` ; utilisable dans `Model.aggregate_where(db, metrics, filters = {}, group_by = {})`. |
 | `FilterOperator` | `EQUAL`, `NOT_EQUAL`, `LESS`, `LESS_OR_EQUAL`, `GREATER`, `GREATER_OR_EQUAL`, `LIKE`, `NOT_LIKE`. |
 | `EqualFilter` | `EqualFilter(column, value)` ; raccourci d’égalité, sous-classe de `Filter`. |
@@ -58,9 +60,10 @@ Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/do
 
 | Type ou fonction | Membres |
 | --- | --- |
-| `AdminAuth` | `AdminAuth(app, store, path)`. |
-| `mount_admin` | `mount_admin(app, path, database, model, auth)` au niveau du namespace. |
-| `mount_admin_with_policy`, `AdminModelPolicy`, `AdminAudit` | Monter une administration avec des filtres par action et éventuellement le journal installé par `AdminAudit.migration(version)`. |
+| `AdminAuth` | `AdminAuth(app, store, path)`, `AdminAuth.with_executor(...)`, `AdminAuth.session_token(message)`. |
+| `mount_admin` | `mount_admin(app, path, database, model, auth)`, `mount_admin_with_relation(...)`, `mount_admin_with_relation_and_policy(...)` au niveau du namespace. |
+| `mount_admin_with_policy`, `AdminModelPolicy`, `AdminBulkAction`, `AdminAudit` | Monter une administration avec des filtres par action, des actions groupées atomiques vérifiées par enregistrement (`add_bulk_action`, `AdminBulkAction.delete`) et le journal `AdminAudit` (`migration(version)`, `list(...)`). |
+| `AccessPolicy`, `AccessPrincipal`, `PrincipalKind` | Politique d’autorisation transversale partagée entre routes HTTP (`guard_route`, `can_access_record`), circuits privés (`add_authorized_private_circuit`) et administration (`for_admin`). |
 | `PublicAccountMailer` | `PublicAccountMailer(executable, sender)`, `send_verification(email, code)`, `send_reset(email, code)` en asynchrone. |
 | `AuthStore` | `AuthStore(database)`, `migration(version)` (statique), `bootstrap_admin(username, password)`, `create_account(username, password)`, `set_permission(username, permission, granted)`. |
 | `AuthStore` (sessions) | `SESSION_SECONDS`, `sign_in(username, password) → string?` (jeton), `find_session(token) → AccountSession?`, `sign_out(token)`. |

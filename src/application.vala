@@ -341,6 +341,18 @@ namespace ValaReborn {
             private_pages.insert (scope, new PrivatePage (scope, db, executor, (owned) load));
         }
 
+        /** Register a private circuit guarded on both connect and event dispatch by a shared AccessPolicy. */
+        public void add_authorized_private_circuit (string scope, Database db, DatabaseExecutor executor,
+                                                    AccessPolicy policy, string resource,
+                                                    string view_action, string event_action,
+                                                    owned PrivateLoader load) throws IOError {
+            if (!Regex.match_simple ("^[a-zA-Z0-9_-]{1,80}\\z", scope) || private_pages.contains (scope)
+                || resource == "" || view_action == "" || event_action == "")
+                throw new IOError.INVALID_ARGUMENT ("Configuration de circuit privé autorisé invalide");
+            private_pages.insert (scope, new PrivatePage (scope, db, executor, (owned) load,
+                policy, resource, view_action, event_action));
+        }
+
         /** Aggregate Prometheus text-format metrics for registered private circuits. */
         public string format_private_circuit_metrics () {
             var output = new StringBuilder ();

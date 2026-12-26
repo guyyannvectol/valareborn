@@ -57,7 +57,7 @@ namespace ValaReborn {
             return store.find_session (session_token (message));
         }
 
-        internal static string? session_token (Soup.ServerMessage message) {
+        public static string? session_token (Soup.ServerMessage message) {
             return read_cookie (message, SESSION_COOKIE);
         }
 

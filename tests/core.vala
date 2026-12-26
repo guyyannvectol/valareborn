@@ -1641,6 +1641,634 @@ private void forms_memory_and_field_validation () {
     assert (result.value ("note") == null);
 }
 
+private void check_composable_orm (Database db, bool postgres) throws DatabaseError {
+    var projects = new Model.with_fields ("orm_projects", "Projets", {
+        new TextField ("name", "Nom"),
+        new IntegerField ("budget", "Budget"),
+        new IntegerField ("spent", "Dépensé"),
+        new IntegerField.optional ("tier", "Rang")
+    });
+    var tasks = new Model.with_fields ("orm_tasks", "Tâches", {
+        new TextField ("title", "Titre"),
+        new ForeignKey ("project_id", "Projet", projects, true),
+        new IntegerField ("priority", "Priorité"),
+        new BooleanField ("done", "Terminée")
+    });
+    var tags = new Model ("orm_tags", "Étiquettes", { new TextField ("name", "Nom") });
+    var links = new ManyToMany ("orm_task_tags", tasks, tags);
+    db.migrate ({
+        projects.create_table (1),
+        tasks.create_table (2),
+        tags.create_table (3),
+        links.create_table (4)
+    });
+
+    int64 alpha = projects.insert (db, { "Alpha", "100", "120", "2" });   // over budget
+    int64 beta = projects.insert (db, { "Beta", "200", "150", "1" });     // under budget
+    int64 gamma = projects.insert (db, { "Gamma", "50", "50", null });    // exact budget, null tier
+
+    int64 t1 = tasks.insert (db, { "Audit Sécurité", alpha.to_string (), "10", "0" });
+    int64 t2 = tasks.insert (db, { "Maquette UX", alpha.to_string (), "4", "1" });
+    int64 t3 = tasks.insert (db, { "API Paiement", beta.to_string (), "8", "0" });
+    int64 t4 = tasks.insert (db, { "Documentation", beta.to_string (), "2", "1" });
+    int64 t5 = tasks.insert (db, { "Veille libre", null, "6", "0" });
+    int64 urgent = tags.insert (db, { "Urgent" });
+    links.add (db, t1, urgent);
+    links.add (db, t3, urgent);
+
+    // 1. Immutable Query branching + count / exists / first / page.
+    var base_open = tasks.query ().filter (new Filter ("done", "0"));
+    var high_open = base_open.filter (new Filter.compare ("priority", FilterOperator.GREATER_OR_EQUAL, "8"));
+    assert (base_open.count (db) == 3);
+    assert (high_open.count (db) == 2);
+    assert (high_open.exists (db));
+    assert (!base_open.filter (new Filter.compare ("priority", FilterOperator.GREATER, "99")).exists (db));
+    var first_high = high_open.order ("priority", true).first (db);
+    assert (first_high != null && first_high.get_integer (0) == t1);
+
+    // 2. Column-to-column comparison (same table & cross-FK) + BETWEEN + ILIKE + NOT.
+    var over_budget = projects.query ()
+        .filter (new Filter.compare_columns ("spent", FilterOperator.GREATER, "budget"))
+        .list (db);
+    assert (over_budget.length == 1 && over_budget[0].get_integer (0) == alpha);
+
+    var under_or_equal = projects.query ()
+        .filter (new Filter.not (new Filter.compare_columns ("spent", FilterOperator.GREATER, "budget")))
+        .order ("id", false)
+        .list (db);
+    assert (under_or_equal.length == 2 && under_or_equal[0].get_integer (0) == beta
+        && under_or_equal[1].get_integer (0) == gamma);
+
+    var mid_priority = tasks.query ()
+        .filter (new Filter.between ("priority", "4", "8"))
+        .order ("priority", false)
+        .list (db);
+    assert (mid_priority.length == 3 && mid_priority[0].get_integer (0) == t2
+        && mid_priority[1].get_integer (0) == t5 && mid_priority[2].get_integer (0) == t3);
+
+    var ci_match = tasks.query ()
+        .filter (new Filter.ilike ("title", "%paiement%"))
+        .list (db);
+    assert (ci_match.length == 1 && ci_match[0].get_integer (0) == t3);
+
+    // Cross-FK column comparison: tasks whose priority > project_id.tier (10>2, 4>2, 8>1, 2>1).
+    var above_tier = tasks.query ()
+        .filter (new Filter.compare_columns ("priority", FilterOperator.GREATER, "project_id.tier"))
+        .order ("id", false)
+        .list (db);
+    assert (above_tier.length == 4);
+
+    // 3. Controlled subqueries: IN subquery & correlated EXISTS (plus NOT EXISTS).
+    var over_budget_query = projects.query ()
+        .filter (new Filter.compare_columns ("spent", FilterOperator.GREATER, "budget"));
+    var tasks_in_over_budget = tasks.query ()
+        .filter (new Filter.in_subquery ("project_id", over_budget_query, "id"))
+        .order ("id", false)
+        .list (db);
+    assert (tasks_in_over_budget.length == 2
+        && tasks_in_over_budget[0].get_integer (0) == t1
+        && tasks_in_over_budget[1].get_integer (0) == t2);
+
+    var urgent_open_tasks = tasks.query ()
+        .filter (new Filter ("done", "0"))
+        .with_membership (links, urgent);
+    var projects_with_urgent_open = projects.query ()
+        .filter (new Filter.exists_subquery (urgent_open_tasks, "id", "project_id"))
+        .order ("id", false)
+        .list (db);
+    assert (projects_with_urgent_open.length == 2
+        && projects_with_urgent_open[0].get_integer (0) == alpha
+        && projects_with_urgent_open[1].get_integer (0) == beta);
+
+    var projects_without_urgent_open = projects.query ()
+        .filter (new Filter.not (new Filter.exists_subquery (urgent_open_tasks, "id", "project_id")))
+        .list (db);
+    assert (projects_without_urgent_open.length == 1
+        && projects_without_urgent_open[0].get_integer (0) == gamma);
+
+    // 4. Compound multi-column sorting (with explicit NULLS FIRST vs NULLS LAST) & pagination.
+    var sorted_nulls_first = projects.query ()
+        .order_by ({ new SortOrder.asc ("tier", true), new SortOrder.asc ("name") })
+        .list (db);
+    assert (sorted_nulls_first.length == 3
+        && sorted_nulls_first[0].get_integer (0) == gamma
+        && sorted_nulls_first[1].get_integer (0) == beta
+        && sorted_nulls_first[2].get_integer (0) == alpha);
+
+    var page1 = tasks.query ().order_by ({ new SortOrder.asc ("done"), new SortOrder.desc ("priority") })
+        .page (1, 2).list (db);
+    var page2 = tasks.query ().order_by ({ new SortOrder.asc ("done"), new SortOrder.desc ("priority") })
+        .page (2, 2).list (db);
+    var page3 = tasks.query ().order_by ({ new SortOrder.asc ("done"), new SortOrder.desc ("priority") })
+        .page (3, 2).list (db);
+    assert (page1.length == 2 && page1[0].get_integer (0) == t1 && page1[1].get_integer (0) == t3);
+    assert (page2.length == 2 && page2[0].get_integer (0) == t5 && page2[1].get_integer (0) == t2);
+    assert (page3.length == 1 && page3[0].get_integer (0) == t4);
+
+    // 5. Aggregates with HAVING, ORDER BY, LIMIT.
+    var sum_priority = new Aggregate (AggregateFunction.SUM, "priority");
+    var count_all = new Aggregate (AggregateFunction.COUNT);
+    var agg = tasks.query ()
+        .filter (new Filter.compare ("project_id", FilterOperator.NOT_EQUAL, null))
+        .order ("project_id.name", false)
+        .aggregate (db, { count_all, sum_priority }, { "project_id.name" }, {
+            new HavingFilter (sum_priority, FilterOperator.GREATER, "12")
+        });
+    assert (agg.length == 1 && agg[0].get (0) == "Alpha"
+        && agg[0].get_integer (1) == 2 && agg[0].get_integer (2) == 14);
+
+    var avg_priority = new Aggregate (AggregateFunction.AVG, "priority");
+    var agg_avg = tasks.query ()
+        .filter (new Filter.compare ("project_id", FilterOperator.NOT_EQUAL, null))
+        .order ("project_id.name", false)
+        .aggregate (db, { count_all, avg_priority }, { "project_id.name" }, {
+            new HavingFilter (avg_priority, FilterOperator.GREATER_OR_EQUAL, "6.5")
+        });
+    assert (agg_avg.length == 1 && agg_avg[0].get (0) == "Alpha");
+
+    // 6. Negative validation tests.
+    try {
+        tasks.query ().filter (new Filter.compare_columns ("title", FilterOperator.EQUAL, "priority")).list (db);
+        Test.fail ();
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+    try {
+        tasks.query ().filter (new Filter.in_subquery ("title", projects.query (), "id")).list (db);
+        Test.fail ();
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+    try {
+        tasks.query ().page (0, 10);
+        Test.fail ();
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+    try {
+        tasks.query ().aggregate (db, { count_all }, { "done" }, {
+            new HavingFilter (count_all, FilterOperator.LIKE, "1%")
+        });
+        Test.fail ();
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+}
+
+private void check_migration_plans_and_backup (Database db, bool postgres) throws Error {
+    var projects = new Model ("mp_projects", "Projets", { new TextField ("name", "Nom") });
+    var tasks = new Model.with_fields ("mp_tasks", "Tâches", {
+        new TextField ("title", "Titre"),
+        new ForeignKey ("project_id", "Projet", projects)
+    });
+    var tags = new Model ("mp_tags", "Étiquettes", { new TextField ("name", "Nom") });
+    var links = new ManyToMany ("mp_task_tags", tasks, tags);
+
+    var m1 = projects.create_table (1).with_name ("create_projects")
+        .with_rollback_schema ({ new SchemaOperation.drop_table ("mp_projects") });
+    var m2 = tasks.create_table (2).with_name ("create_tasks").depends_on ({ 1 })
+        .with_rollback_schema ({ new SchemaOperation.drop_table ("mp_tasks") });
+    var m3 = new Migration.schema (3, {
+        new SchemaOperation.create_table ("mp_tags", { new SchemaColumn.text ("name", 200) }),
+        new SchemaOperation.create_many_to_many_table ("mp_task_tags", "mp_tasks", "mp_tags"),
+        new SchemaOperation.add_nullable_text_column ("mp_tasks", "notes", 120)
+    }).with_name ("add_tags_and_notes").depends_on ({ 2 }).with_rollback_schema ({
+        new SchemaOperation.drop_column ("mp_tasks", "notes"),
+        new SchemaOperation.drop_table ("mp_task_tags"),
+        new SchemaOperation.drop_table ("mp_tags")
+    });
+    var m4 = new Migration.data (4, conn => {
+        conn.query ("UPDATE mp_tasks SET notes = 'migré' WHERE notes IS NULL");
+    }).with_name ("backfill_notes").depends_on ({ 3 }).with_rollback_data (conn => {
+        conn.query ("UPDATE mp_tasks SET notes = NULL WHERE notes = 'migré'");
+    });
+
+    // Dependency topological sorting & cycle/missing rejection.
+    Migration[] ordered = Migration.order_by_dependencies ({ m4, m2, m1, m3 });
+    assert (ordered.length == 4 && ordered[0].version == 1 && ordered[1].version == 2
+        && ordered[2].version == 3 && ordered[3].version == 4);
+    try {
+        var cyc_a = new Migration (1, {}).depends_on ({ 2 });
+        var cyc_b = new Migration (2, {}).depends_on ({ 1 });
+        Migration.order_by_dependencies ({ cyc_a, cyc_b });
+        Test.fail ();
+    } catch (DatabaseError.MIGRATION expected) {}
+    try {
+        Migration.order_by_dependencies ({ m2 });
+        Test.fail ();
+    } catch (DatabaseError.MIGRATION expected) {}
+
+    Migration[] history = { m1, m2, m3, m4 };
+
+    // Read-only plan on fresh DB: does not create vr_migrations!
+    var fresh_plan = db.plan_migrations (history);
+    assert (fresh_plan.current_version == 0 && fresh_plan.target_version == 4);
+    assert (fresh_plan.pending_steps ().length == 4);
+    string sql_preview = fresh_plan.format_sql ();
+    assert ("-- Migration v1 (create_projects) [pending, réversible]" in sql_preview);
+    assert ("-- Dépendances : v2" in sql_preview);
+    assert ("-- [callback de reprise de données]" in sql_preview);
+    assert (fresh_plan.is_postgres == postgres);
+    assert (postgres ? ("GENERATED BY DEFAULT AS IDENTITY" in sql_preview)
+                     : ("INTEGER PRIMARY KEY" in sql_preview));
+    assert ("EN ATTENTE" in fresh_plan.format_summary ());
+
+    // Apply v1..v3 and populate data.
+    db.migrate ({ m1, m2, m3 });
+    int64 p1 = projects.insert (db, { "Refonte" });
+    int64 p2 = projects.insert (db, { "Mobile" });
+    int64 k1 = tasks.insert (db, { "Plan", p1.to_string () });
+    tasks.insert (db, { "Tests", p2.to_string () });
+    int64 tag1 = tags.insert (db, { "Critique" });
+    links.add (db, k1, tag1);
+
+    // Capture logical backup (and SQLite binary backup via VACUUM INTO when on SQLite).
+    var tasks_v3 = new Model.with_fields ("mp_tasks", "Tâches", {
+        new TextField ("title", "Titre"),
+        new ForeignKey ("project_id", "Projet", projects),
+        new TextField.optional ("notes", "Notes", 120)
+    });
+    var links_v3 = new ManyToMany ("mp_task_tags", tasks_v3, tags);
+    string backup_json = DatabaseBackup.capture (db, { tasks_v3, projects, tags }, { links_v3 });
+    assert ("\"format\" : 1" in backup_json || "\"format\":1" in backup_json);
+
+    if (!postgres) {
+        string tmp_dir = DirUtils.make_tmp ("vr-backup-XXXXXX");
+        string backup_path = Path.build_filename (tmp_dir, "snapshot.sqlite");
+        try {
+            db.backup_sqlite (backup_path);
+            var copy_db = new Database.sqlite (backup_path);
+            assert (copy_db.query ("SELECT name FROM mp_projects ORDER BY id").length == 2);
+            try {
+                db.backup_sqlite (backup_path);
+                Test.fail ();
+            } catch (DatabaseError.MIGRATION expected) {}
+        } finally {
+            FileUtils.unlink (backup_path);
+            DirUtils.remove (tmp_dir);
+        }
+    }
+
+    // Upgrade populated DB to v4.
+    var partial_plan = db.plan_migrations (history);
+    assert (partial_plan.current_version == 3 && partial_plan.pending_steps ().length == 1);
+    db.migrate (history);
+    assert (db.query ("SELECT notes FROM mp_tasks WHERE id = $1", { k1.to_string () })[0].get (0) == "migré");
+
+    // Plan and execute rollback from v4 -> v2 (data rollback + schema drops).
+    var rb_plan = db.plan_rollback (history, 2);
+    assert (rb_plan.current_version == 4 && rb_plan.target_version == 2);
+    assert (rb_plan.steps.length == 2 && rb_plan.steps[0].version == 4 && rb_plan.steps[1].version == 3);
+    assert ("-- [callback de retour arrière de données]" in rb_plan.format_sql ());
+    assert ("DROP TABLE" in rb_plan.format_sql ());
+
+    // Verify failing rollback leaves database untouched atomically.
+    var bad_m4 = new Migration.data (4, conn => {}).with_rollback_data (conn => {
+        conn.query ("UPDATE mp_tasks SET notes = 'temp'");
+        throw new DatabaseError.MIGRATION ("Échec simulé du retour arrière");
+    });
+    try {
+        db.rollback_to ({ m1, m2, m3, bad_m4 }, 2);
+        Test.fail ();
+    } catch (DatabaseError.MIGRATION expected) {}
+    assert (db.query ("SELECT notes FROM mp_tasks WHERE id = $1", { k1.to_string () })[0].get (0) == "migré");
+    assert (db.query ("SELECT version FROM vr_migrations ORDER BY version").length == 4);
+
+    // Execute clean rollback v4 -> v2.
+    db.rollback_to (history, 2);
+    assert (db.query ("SELECT version FROM vr_migrations ORDER BY version").length == 2);
+    assert (db.query ("SELECT title FROM mp_tasks ORDER BY id").length == 2);
+    try {
+        db.query ("SELECT notes FROM mp_tasks");
+        Test.fail ();
+    } catch (DatabaseError.QUERY expected) {}
+
+    // Re-apply v3 and verify irreversible migration blocks rollback.
+    var m4_irrev = new Migration.schema (4, {
+        new SchemaOperation.drop_column ("mp_tasks", "notes")
+    }).with_name ("drop_notes");
+    db.migrate ({ m1, m2, m3, m4_irrev });
+    try {
+        db.plan_rollback ({ m1, m2, m3, m4_irrev }, 3);
+        Test.fail ();
+    } catch (DatabaseError.MIGRATION expected) {}
+
+    // Re-create clean v3 schema (drop/recreate in this isolated schema/db) and restore from JSON backup!
+    var m5_restore_col = new Migration.schema (5, {
+        new SchemaOperation.add_nullable_text_column ("mp_tasks", "notes", 120)
+    });
+    db.migrate ({ m1, m2, m3, m4_irrev, m5_restore_col });
+    // Corrupt/wipe live data, then restore from captured backup!
+    db.query ("DELETE FROM mp_task_tags");
+    db.query ("DELETE FROM mp_tasks");
+    db.query ("DELETE FROM mp_projects");
+    db.query ("DELETE FROM mp_tags");
+    DatabaseBackup.restore (db, { tasks_v3, projects, tags }, { links_v3 }, backup_json);
+    assert (projects.query ().count (db) == 2);
+    assert (tasks_v3.query ().count (db) == 2);
+    assert (tags.query ().count (db) == 1);
+    assert (links.list (db, k1).length == 1 && links.list (db, k1)[0].get_integer (0) == tag1);
+    // Verify sequence sync on PostgreSQL & SQLite: new insert gets ID > max restored ID.
+    int64 p3 = projects.insert (db, { "Post-restauration" });
+    assert (p3 > p2);
+}
+
+private class AuthzOrderComponent : Component {
+    public int count;
+    public signal void bumped ();
+
+    public AuthzOrderComponent (int initial) {
+        count = initial;
+    }
+
+    public override string render () {
+        return "<output>%d</output>".printf (count);
+    }
+
+    public override bool dispatch (int event_id) {
+        if (event_id != 1)
+            return false;
+        count++;
+        bumped ();
+        return true;
+    }
+}
+
+private async void check_transversal_authz_async (Database db, bool postgres) throws Error {
+    db.migrate ({
+        AuthStore.migration (1),
+        PublicAccountStore.migration (2),
+        AdminAudit.migration (3),
+        new Migration (4,
+            { "CREATE TABLE az_docs (id INTEGER PRIMARY KEY, owner TEXT NOT NULL, title TEXT NOT NULL, revision BIGINT NOT NULL DEFAULT 1)" },
+            { "CREATE TABLE az_docs (id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, owner TEXT NOT NULL, title TEXT NOT NULL, revision BIGINT NOT NULL DEFAULT 1)" })
+    });
+    var docs = new Model.with_fields ("az_docs", "Documents", {
+        new TextField ("owner", "Propriétaire"),
+        new TextField ("title", "Titre"),
+        new IntegerField ("revision", "Révision")
+    });
+    int64 doc_alice = docs.insert (db, { "alice@example.test", "Dossier Alice", "1" });
+    int64 doc_bob = docs.insert (db, { "bob@example.test", "Dossier Bob", "1" });
+
+    // Shared AccessPolicy governing HTTP routes, authorized private circuits, and Admin!
+    var policy = new AccessPolicy ();
+    policy.allow ("az_docs", "view", (principal, res, act, id) => {
+        if (principal.kind == PrincipalKind.ADMIN)
+            return principal.allows_permission ("az_docs.view");
+        if (principal.kind == PrincipalKind.PUBLIC)
+            return principal.verified && principal.identifier != "blocked@example.test";
+        return false;
+    });
+    policy.allow ("az_docs", "edit", (principal, res, act, id) => {
+        if (principal.kind == PrincipalKind.ADMIN)
+            return principal.allows_permission ("az_docs.update");
+        if (principal.kind == PrincipalKind.PUBLIC)
+            return principal.verified && principal.identifier == "alice@example.test";
+        return false;
+    });
+    policy.allow_scope ("az_docs", (principal, res, act) => {
+        if (principal.kind == PrincipalKind.ANONYMOUS)
+            return null;
+        if (principal.kind == PrincipalKind.ADMIN && principal.allows_permission ("az_docs.all"))
+            return new Filter[0];
+        if (principal.kind == PrincipalKind.PUBLIC && !principal.verified)
+            return null;
+        return new Filter[] { new Filter ("owner", principal.identifier) };
+    });
+
+    // 1. Direct AccessPolicy checks & default-deny.
+    var anon = new AccessPrincipal.anonymous ();
+    assert (!policy.can (anon, "az_docs", "view"));
+    assert (!policy.can (anon, "unknown_resource", "view"));
+
+    var pub = new PublicAccountStore (db);
+    assert (pub.register ("alice@example.test", "MotDePasseValide123!"));
+    assert (pub.register ("bob@example.test", "MotDePasseValide123!"));
+    assert (pub.register ("blocked@example.test", "MotDePasseValide123!"));
+    string tok_alice = pub.sign_in ("alice@example.test", "MotDePasseValide123!");
+    string tok_bob = pub.sign_in ("bob@example.test", "MotDePasseValide123!");
+    string tok_blocked = pub.sign_in ("blocked@example.test", "MotDePasseValide123!");
+    foreach (string tok in new string[] { tok_alice, tok_bob, tok_blocked }) {
+        string code = pub.issue_verification (tok);
+        assert (pub.verify_email (tok, code));
+    }
+    var p_alice = new AccessPrincipal.from_public (pub.find_session (tok_alice));
+    var p_bob = new AccessPrincipal.from_public (pub.find_session (tok_bob));
+    var p_blocked = new AccessPrincipal.from_public (pub.find_session (tok_blocked));
+    assert (policy.can_access_record (db, p_alice, docs, "view", doc_alice));
+    assert (!policy.can_access_record (db, p_alice, docs, "view", doc_bob));
+    assert (policy.can (p_alice, "az_docs", "edit"));
+    assert (!policy.can (p_bob, "az_docs", "edit"));
+    assert (!policy.can (p_blocked, "az_docs", "view"));
+
+    // 2. AdminModelPolicy bridge + AdminBulkAction validation.
+    var admin_policy = policy.for_admin (docs, true);
+    admin_policy.add_bulk_action (new AdminBulkAction.delete ());
+    try {
+        admin_policy.add_bulk_action (new AdminBulkAction.delete ());
+        Test.fail ();
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+
+    // 3. HTTP route middleware + Authorized Private Circuit over live HTTP/WS!
+    // Use a file-backed SQLite DB for DatabaseExecutor when not on PostgreSQL.
+    string? tmp_dir = null;
+    Database exec_db = db;
+    if (!postgres) {
+        tmp_dir = DirUtils.make_tmp ("vr-authz-XXXXXX");
+        string sqlite_path = Path.build_filename (tmp_dir, "authz.sqlite");
+        db.backup_sqlite (sqlite_path);
+        exec_db = new Database.sqlite (sqlite_path);
+    }
+    try {
+        var executor = new DatabaseExecutor (1, 4);
+        var app = new ValaReborn.Application ();
+        app.add_route ("/docs/{id}/", { "GET" }, req => {
+            try {
+                int64 id;
+                if (!int64.try_parse (req.param ("id") ?? "", out id)
+                    || !policy.can_access_record (exec_db, req.principal, docs, "view", id)) {
+                    req.respond (403, "text/plain", "Refusé");
+                    return;
+                }
+                req.respond (200, "text/plain", "OK:" + req.principal.identifier);
+            } catch (DatabaseError e) {
+                req.respond (500, "text/plain", e.message);
+            }
+        }).use (policy.guard_route (req => {
+            try {
+                var token = PublicAccountHttp.session_token (req.message);
+                var sess = new PublicAccountStore (exec_db).find_session (token);
+                return sess == null ? null : new AccessPrincipal.from_public (sess);
+            } catch (DatabaseError e) {
+                return null;
+            }
+        }, "az_docs", "view", "id"));
+
+        app.add_authorized_private_circuit ("docs-v1", exec_db, executor, policy, "az_docs", "view", "edit",
+            (conn, account) => {
+                var rows = conn.query ("SELECT id, revision FROM az_docs WHERE owner = $1", { account.email });
+                int rev = rows.length == 0 ? 1 : (int) (rows[0].get_integer (1) ?? 1);
+                var comp = new AuthzOrderComponent (rev);
+                return new PrivateView (new ValaReborn.Mount (comp, RenderMode.INTERACTIVE_SERVER),
+                    rev.to_string (), () => {
+                        conn.query ("UPDATE az_docs SET revision = $1 WHERE owner = $2",
+                            { comp.count.to_string (), account.email });
+                    });
+            });
+        app.add_route ("/private-page/", { "GET" }, req => {
+            try {
+                app.respond_private_page (req.message, "Docs",
+                    new ValaReborn.Mount (new AuthzOrderComponent (1), RenderMode.INTERACTIVE_SERVER), "docs-v1");
+            } catch (Error e) {
+                req.respond (500, "text/plain", e.message);
+            }
+        });
+
+        var listener = new SocketListener ();
+        uint16 port = listener.add_any_inet_port (null);
+        listener.close ();
+        app.listen (port);
+        string origin = "http://127.0.0.1:%u".printf (port);
+        var client = new Soup.Session ();
+        client.timeout = 3;
+
+        // HTTP: anonymous -> 401, blocked -> 403, alice on bob's doc -> 403, alice on own doc -> 200.
+        var m_anon = new Soup.Message ("GET", "%s/docs/%s/".printf (origin, doc_alice.to_string ()));
+        yield client.send_and_read_async (m_anon, Priority.DEFAULT, null);
+        assert_cmpuint (m_anon.status_code, CompareOperator.EQ, 401);
+
+        var m_blocked = new Soup.Message ("GET", "%s/docs/%s/".printf (origin, doc_alice.to_string ()));
+        m_blocked.request_headers.append ("Cookie", "vr_public_session=" + tok_blocked);
+        yield client.send_and_read_async (m_blocked, Priority.DEFAULT, null);
+        assert_cmpuint (m_blocked.status_code, CompareOperator.EQ, 403);
+
+        var m_cross = new Soup.Message ("GET", "%s/docs/%s/".printf (origin, doc_bob.to_string ()));
+        m_cross.request_headers.append ("Cookie", "vr_public_session=" + tok_alice);
+        yield client.send_and_read_async (m_cross, Priority.DEFAULT, null);
+        assert_cmpuint (m_cross.status_code, CompareOperator.EQ, 403);
+
+        var m_ok = new Soup.Message ("GET", "%s/docs/%s/".printf (origin, doc_alice.to_string ()));
+        m_ok.request_headers.append ("Cookie", "vr_public_session=" + tok_alice);
+        var ok_body = yield client.send_and_read_async (m_ok, Priority.DEFAULT, null);
+        assert_cmpuint (m_ok.status_code, CompareOperator.EQ, 200);
+        assert (((string) ok_body.get_data ()).has_prefix ("OK:alice@example.test"));
+
+        // Private circuit: Alice (view + edit) succeeds and bumps revision 1 -> 2.
+        var page_alice = new Soup.Message ("GET", origin + "/private-page/");
+        page_alice.request_headers.append ("Cookie", "vr_public_session=" + tok_alice);
+        var pa_body = yield client.send_and_read_async (page_alice, Priority.DEFAULT, null);
+        MatchInfo match;
+        assert (new Regex ("data-vr-ticket=\"([^\"]+)\"").match ((string) pa_body.get_data (), 0, out match));
+        var ws_alice_msg = new Soup.Message ("GET", "ws://127.0.0.1:%u/_vr/socket?%s".printf (port, match.fetch (1)));
+        ws_alice_msg.request_headers.append ("Origin", origin);
+        ws_alice_msg.request_headers.append ("Cookie", "vr_public_session=" + tok_alice);
+        var ws_alice = yield client.websocket_connect_async (ws_alice_msg, null, null, Priority.DEFAULT, null);
+        var frames_a = new Queue<string> ();
+        ws_alice.message.connect ((t, d) => {
+            frames_a.push_tail (((string) d.get_data ()).substring (0, (long) d.get_size ()));
+        });
+        int64 deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+        while (frames_a.length < 2 && get_monotonic_time () < deadline)
+            yield pool_tick ();
+        assert_cmpuint (frames_a.length, CompareOperator.EQ, 2);
+        assert (frames_a.pop_head () == "1\n<output>1</output>");
+        string ready_a = frames_a.pop_head ();
+        assert (ready_a.has_prefix ("ready\n"));
+        string challenge_a = ready_a.split ("\n")[1];
+        ws_alice.send_text (challenge_a + ":1:1");
+        deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+        while (frames_a.length < 2 && get_monotonic_time () < deadline)
+            yield pool_tick ();
+        assert (frames_a.pop_head () == "1\n<output>2</output>");
+        ws_alice.close (Soup.WebsocketCloseCode.NORMAL, null);
+        assert (exec_db.query ("SELECT revision FROM az_docs WHERE owner = 'alice@example.test'")[0].get_integer (0) == 2);
+
+        // Private circuit: Bob (view allowed, edit denied) connects, then event closes with 1008 & zero DB mutation!
+        var page_bob = new Soup.Message ("GET", origin + "/private-page/");
+        page_bob.request_headers.append ("Cookie", "vr_public_session=" + tok_bob);
+        var pb_body = yield client.send_and_read_async (page_bob, Priority.DEFAULT, null);
+        assert (new Regex ("data-vr-ticket=\"([^\"]+)\"").match ((string) pb_body.get_data (), 0, out match));
+        var ws_bob_msg = new Soup.Message ("GET", "ws://127.0.0.1:%u/_vr/socket?%s".printf (port, match.fetch (1)));
+        ws_bob_msg.request_headers.append ("Origin", origin);
+        ws_bob_msg.request_headers.append ("Cookie", "vr_public_session=" + tok_bob);
+        var ws_bob = yield client.websocket_connect_async (ws_bob_msg, null, null, Priority.DEFAULT, null);
+        var frames_b = new Queue<string> ();
+        bool bob_closed = false;
+        ws_bob.message.connect ((t, d) => {
+            frames_b.push_tail (((string) d.get_data ()).substring (0, (long) d.get_size ()));
+        });
+        ws_bob.closed.connect (() => { bob_closed = true; });
+        deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+        while (frames_b.length < 2 && get_monotonic_time () < deadline)
+            yield pool_tick ();
+        frames_b.pop_head ();
+        string challenge_b = frames_b.pop_head ().split ("\n")[1];
+        ws_bob.send_text (challenge_b + ":1:1");
+        deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+        while (!bob_closed && get_monotonic_time () < deadline)
+            yield pool_tick ();
+        assert (bob_closed);
+        assert_cmpuint (ws_bob.get_close_code (), CompareOperator.EQ, 1008);
+        assert (exec_db.query ("SELECT revision FROM az_docs WHERE owner = 'bob@example.test'")[0].get_integer (0) == 1);
+
+        // Private circuit: Blocked (view denied) closes immediately with 1008!
+        var page_blk = new Soup.Message ("GET", origin + "/private-page/");
+        page_blk.request_headers.append ("Cookie", "vr_public_session=" + tok_blocked);
+        var pblk_body = yield client.send_and_read_async (page_blk, Priority.DEFAULT, null);
+        assert (new Regex ("data-vr-ticket=\"([^\"]+)\"").match ((string) pblk_body.get_data (), 0, out match));
+        var ws_blk_msg = new Soup.Message ("GET", "ws://127.0.0.1:%u/_vr/socket?%s".printf (port, match.fetch (1)));
+        ws_blk_msg.request_headers.append ("Origin", origin);
+        ws_blk_msg.request_headers.append ("Cookie", "vr_public_session=" + tok_blocked);
+        var ws_blk = yield client.websocket_connect_async (ws_blk_msg, null, null, Priority.DEFAULT, null);
+        bool blk_closed = false;
+        ws_blk.closed.connect (() => { blk_closed = true; });
+        deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+        while (!blk_closed && get_monotonic_time () < deadline)
+            yield pool_tick ();
+        assert (blk_closed);
+        assert_cmpuint (ws_blk.get_close_code (), CompareOperator.EQ, 1008);
+    } finally {
+        if (tmp_dir != null) {
+            FileUtils.unlink (Path.build_filename (tmp_dir, "authz.sqlite"));
+            DirUtils.remove (tmp_dir);
+        }
+    }
+}
+
+private void transversal_authz () {
+    try {
+        string? uri = Environment.get_variable ("VR_TEST_POSTGRES");
+        if (uri == null) {
+            var loop = new MainLoop ();
+            Error? failure = null;
+            check_transversal_authz_async.begin (new Database.sqlite (":memory:"), false, (source, res) => {
+                try { check_transversal_authz_async.end (res); }
+                catch (Error error) { failure = error; }
+                loop.quit ();
+            });
+            loop.run ();
+            if (failure != null)
+                throw failure;
+            return;
+        }
+        var admin_db = new Database.postgres (uri);
+        string schema = "core_authz_" + Uuid.string_random ().replace ("-", "");
+        admin_db.query ("CREATE SCHEMA " + schema);
+        try {
+            string sep = uri.contains ("?") ? "&" : "?";
+            var scoped_db = new Database.postgres (uri + sep + "options=-c%20search_path%3D" + schema);
+            var loop = new MainLoop ();
+            Error? failure = null;
+            check_transversal_authz_async.begin (scoped_db, true, (source, res) => {
+                try { check_transversal_authz_async.end (res); }
+                catch (Error error) { failure = error; }
+                loop.quit ();
+            });
+            loop.run ();
+            if (failure != null)
+                throw failure;
+        } finally {
+            try { admin_db.query ("DROP SCHEMA " + schema + " CASCADE"); }
+            catch (DatabaseError error) { Test.fail_printf ("%s", error.message); }
+        }
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+}
+
 public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/render/modes", render_modes);
@@ -1650,6 +2278,10 @@ public int main (string[] args) {
     Test.add_func ("/render/local-list", local_list);
     Test.add_func ("/http/router", http_router);
     Test.add_func ("/database/crud-and-migrations", database);
+    Test.add_func ("/database/composable-orm", () => check_database_in_isolation (check_composable_orm));
+    Test.add_func ("/database/migration-plans-and-backup",
+        () => check_database_in_isolation (check_migration_plans_and_backup));
+    Test.add_func ("/authorization/transversal-policy", transversal_authz);
     Test.add_func ("/database/nested-relations", () => check_database_in_isolation ((db) => check_nested_relations (db)));
     Test.add_func ("/database/schema-migrations/fresh", () => schema_migrations (false));
     Test.add_func ("/database/schema-migrations/upgrade", () => schema_migrations (true));

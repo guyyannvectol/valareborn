@@ -11,6 +11,7 @@ namespace ValaReborn {
 
     public class HttpRequest : Object {
         public Soup.ServerMessage message { get; private set; }
+        public AccessPrincipal? principal { get; internal set; }
         private HashTable<string, string> parameters;
 
         internal HttpRequest (Soup.ServerMessage message, owned HashTable<string, string> parameters) {

@@ -1,4 +1,4 @@
-# Audit technique — version 0.17.0, décembre 2026
+# Audit technique — version 0.18.0, décembre 2026
 
 Comparaison des usages de [Django](https://docs.djangoproject.com/en/stable/)
 et de [Blazor](https://learn.microsoft.com/aspnet/core/blazor/). Le statut
@@ -11,12 +11,12 @@ globale. Cet audit ne vaut pas revue de sécurité indépendante.
 | Référence et besoin | État | Périmètre vérifiable ou manque |
 |---|---|---|
 | Django : modèles, CRUD et relations | testé | SQLite/PostgreSQL, clés étrangères, projections et many-to-many (`tests/core.vala`). |
-| Django : requêtes composables | partiel | AND, OR, IN, agrégats et transactions ; pas d’équivalent général des expressions et sous-requêtes QuerySet. |
-| Django : historique et génération de migrations | partiel | Versions linéaires, snapshots et propositions contrôlées (`tests/migration_proposals.py`) ; graphe de dépendances et retour arrière automatique manquants. |
+| Django : requêtes composables | testé | `Query` composable, `Filter.not`, `compare_columns`, `between`, `ilike`, sous-requêtes contrôlées (`in_subquery`, `exists_subquery`), tri composé `SortOrder`, pagination et `HavingFilter` sur SQLite et PostgreSQL (`tests/core.vala`). |
+| Django : historique et génération de migrations | testé | Plans SQL en lecture seule (`plan_migrations`, `plan_rollback`, `valareborn makemigrations --plan`), dépendances vérifiées (`depends_on`, `order_by_dependencies`), retour arrière transactionnel (`rollback_to`, `--reversible`) et sauvegarde/restauration (`DatabaseBackup`, `backup_sqlite`) sur base peuplée SQLite/PostgreSQL (`tests/core.vala`, `tests/migration_proposals.py`). |
 | Django : administration CRUD | testé | Modèles, formulaires, sessions, journal et périmètre par enregistrement (`tests/admin.py`, `tests/async_admin.py`). |
-| Django : personnalisation de l’admin | partiel | Compléter édition de relations en ligne, filtres et actions groupées avec contrôle individuel. |
+| Django : personnalisation de l’admin | partiel | Actions groupées atomiques avec contrôle individuel par enregistrement et journal d’audit (`AdminBulkAction`, `AdminAudit.list`, `tests/authz_bulk.py`), filtres et relations many-to-many ; édition de sous-formulaires en ligne à compléter. |
 | Django : comptes et sessions | testé | Vérification, réinitialisation, révocation, isolation admin/public et CSRF (`tests/public_accounts.py`). |
-| Django : autorisations applicatives | partiel | Les règles de l’admin ne constituent pas une politique transversale pour HTTP et composants. L’exemple filtre par propriétaire. |
+| Django : autorisations applicatives | testé | Politique transversale `AccessPolicy` (`AccessPrincipal`, `guard_route`, `for_admin`, `add_authorized_private_circuit`, `can_access_record`) partagée entre HTTP, circuits privés et administration (`tests/core.vala`, `tests/authz_bulk.py`). |
 | Django : formulaires | partiel | HTML, JSON et multipart (`tests/forms.py`) ; construction de formulaires imbriqués à partir des modèles à compléter. |
 | Django : cache et diffusion | testé | Cache Redis et groupes Channels entre processus (`tools/validate-release.py`). |
 | Django : tâches différées | absent | Pas de file durable avec reprise, limitation et suivi des échecs. |
@@ -42,10 +42,8 @@ globale. Cet audit ne vaut pas revue de sécurité indépendante.
 2. **0.16 – 0.17** :
    - **0.16.0** : métriques Prometheus des circuits privés (`format_private_circuit_metrics`) et mesure reproductible du pilote sur SQLite et PostgreSQL (`tests/pilot_metrics.py` : latence p50/p95, durée de transaction SQL, coût de rendu sous verrou ~8–12 % et rejet `1011` en saturation) ; clés stables (`Mount.key`, `Mount.keyed`), réconciliation de sous-arbres dynamiques (`Component.get_children`, `children\n` dans `runtime.js`), cycle de vie serveur (`on_mount`, `on_unmount`) et parité HTML Server/WebAssembly vérifiée (`/lignes/`, `/preparation-parite/`).
    - **0.17.0** : initialisation asynchrone (`on_mount_async` avec `Cancellable`, `request_render()` asynchrone), liaison bidirectionnelle `@bind` / `@bind:input` / `@bind:after` avec validation `FormSchema` (`validate_field`, `FormData.memory`), blocs `@if`/`@else`/`@endif` (y compris booléens en WebAssembly) et `@foreach` général (`/formulaire-interactif/`, `tests/core.vala`, `tests/async_binding.py`, `tests/browser.cjs`).
-3. **0.18–0.19** : expressions ORM et plans de migration contrôlables. Répéter une
-   mise à niveau sur base peuplée avec restauration. Partager les règles d’accès
-   entre admin, HTTP et événements ; tester les actions groupées et leurs journaux.
-4. **0.20 et suivantes** : éprouver une tâche de confirmation idempotente après
+3. **0.18.0** : ORM composable (`Query`, `SortOrder`, `HavingFilter`, comparaisons entre colonnes, `NOT`, `BETWEEN`, `ILIKE`, sous-requêtes `IN`/`EXISTS`), plans de migration contrôlables (`plan_migrations`, `plan_rollback`, `rollback_to`, `depends_on`, `DatabaseBackup`, `backup_sqlite`, CLI `--plan` / `--reversible` / `--depends-on`) éprouvés sur base peuplée SQLite et PostgreSQL, et politique d’autorisation transversale `AccessPolicy` partagée entre routes HTTP, circuits privés et administration avec actions groupées atomiques et journal `AdminAudit` (`tests/core.vala`, `tests/migration_proposals.py`, `tests/authz_bulk.py`).
+4. **0.19 – 0.20 et suivantes** : éprouver une tâche de confirmation idempotente après
    commit, un justificatif privé avec suppression et deux langues avec pluriels.
    Documenter les dépendances facultatives, les sauvegardes et le diagnostic des pannes.
 5. **Avant 1.0** : publier la matrice de compatibilité, les mesures reproductibles

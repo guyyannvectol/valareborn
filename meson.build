@@ -20,6 +20,7 @@ framework = static_library('valareborn',
   'src/admin_auth.vala', 'src/admin.vala', 'src/channels.vala', 'src/database_executor.vala', 'src/forms.vala',
   'src/development.vala', 'src/model_snapshot.vala', 'src/public_accounts.vala', 'src/account_mail.vala',
   'src/circuits.vala', 'src/private_circuits.vala', 'src/admin_policy.vala', 'src/column_change.vala',
+  'src/migration_plan.vala', 'src/authorization.vala',
   runtime_resources,
   dependencies: core_dependencies,
   include_directories: include_directories('.'),
@@ -167,6 +168,7 @@ if build_tests
   )
   if build_demo
     test('async-admin', python, args: [files('tests/async_admin.py'), demo], env: test_env)
+    test('authz-bulk', python, args: [files('tests/authz_bulk.py'), demo], env: test_env, timeout: 60)
     test('forms-http', python, args: [files('tests/forms.py'), demo], env: test_env)
     node = find_program('node', required: false)
     if node.found()

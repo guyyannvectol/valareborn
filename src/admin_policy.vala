@@ -2,14 +2,69 @@ namespace ValaReborn {
     /** Return the allowed rows for an action; null denies and an empty array allows all rows. */
     public delegate Filter[]? AdminRecordScope (AccountSession session, string action);
 
+    /** Execute a bulk action on one locked and individually authorized record. Return true if mutated. */
+    public delegate bool AdminBulkRecordHandler (Database db, Model model, int64 id, AccountSession session)
+        throws DatabaseError;
+
+    /** A bulk action registered on an AdminModelPolicy, checked per record and logged in AdminAudit. */
+    public class AdminBulkAction : Object {
+        public string name { get; private set; }
+        public string label { get; private set; }
+        public string permission_action { get; private set; }
+        internal AdminBulkRecordHandler handler;
+
+        public AdminBulkAction (string name, string label, string permission_action,
+                                owned AdminBulkRecordHandler handler) throws DatabaseError {
+            if (!Model.is_identifier (name) || name == "create" || name == "update"
+                || name == "delete" || name == "bulk"
+                || !Model.is_identifier (permission_action) || label == "" || !label.validate ())
+                throw new DatabaseError.INVALID_VALUE ("Action groupée invalide : " + name);
+            this.name = name;
+            this.label = label;
+            this.permission_action = permission_action;
+            this.handler = (owned) handler;
+        }
+
+        /** Built-in bulk deletion reusing the model's delete permission and row-level scope. */
+        public AdminBulkAction.delete (string name = "bulk_delete",
+                                       string label = "Supprimer la sélection") throws DatabaseError {
+            this (name, label, "delete", bulk_delete_record);
+        }
+
+        private static bool bulk_delete_record (Database db, Model model, int64 id, AccountSession session)
+                                                throws DatabaseError {
+            return model.remove (db, id);
+        }
+    }
+
     public class AdminModelPolicy : Object {
         private AdminRecordScope? scope;
         internal bool audit;
+        internal GenericArray<AdminBulkAction> bulk_actions = new GenericArray<AdminBulkAction> ();
 
         /** The callback may run on a database worker. Supply an immutable, thread-safe policy. */
         public AdminModelPolicy (owned AdminRecordScope? scope = null, bool audit = false) {
             this.scope = (owned) scope;
             this.audit = audit;
+        }
+
+        /** Register a bulk action evaluated per record inside the same policy and transaction. */
+        public void add_bulk_action (AdminBulkAction action) throws DatabaseError {
+            for (uint i = 0; i < bulk_actions.length; i++) {
+                if (bulk_actions[i].name == action.name)
+                    throw new DatabaseError.INVALID_VALUE ("Action groupée en double : " + action.name);
+            }
+            bulk_actions.add (action);
+        }
+
+        internal AdminBulkAction? find_bulk_action (string? name) {
+            if (name == null)
+                return null;
+            for (uint i = 0; i < bulk_actions.length; i++) {
+                if (bulk_actions[i].name == name)
+                    return bulk_actions[i];
+            }
+            return null;
         }
 
         internal Filter[]? filters (AccountSession session, string action) {
@@ -33,6 +88,31 @@ namespace ValaReborn {
             db.query ("INSERT INTO vr_admin_audit (actor, model, action, record_id, occurred_at) "
                 + "VALUES ($1, $2, $3, $4, $5)",
                 { session.username, model.table_name, action, id.to_string (), new DateTime.now_utc ().to_unix ().to_string () });
+        }
+
+        /** Query audit entries ordered from newest to oldest. */
+        public static GenericArray<Row> list (Database db, string? model_table = null,
+                                              string? actor = null, int limit = 100, int offset = 0)
+                                              throws DatabaseError {
+            if (limit < 1 || limit > 1000 || offset < 0)
+                throw new DatabaseError.INVALID_VALUE ("Pagination invalide");
+            var where = new StringBuilder ();
+            string?[] params = {};
+            if (model_table != null) {
+                params += model_table;
+                where.append (" WHERE model = $%d".printf (params.length));
+            }
+            if (actor != null) {
+                params += actor;
+                where.append (where.len == 0 ? " WHERE " : " AND ");
+                where.append ("actor = $%d".printf (params.length));
+            }
+            params += limit.to_string ();
+            int lim_idx = params.length;
+            params += offset.to_string ();
+            int off_idx = params.length;
+            return db.query ("SELECT id, actor, model, action, record_id, occurred_at FROM vr_admin_audit"
+                + where.str + " ORDER BY id DESC LIMIT $%d OFFSET $%d".printf (lim_idx, off_idx), params);
         }
     }
 }

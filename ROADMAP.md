@@ -103,9 +103,33 @@ proposés jusqu’à la 1.0.
   `@state`, avec diagnostics stricts et reprise en complétion dans l’éditeur
   (`editors/vscodium/test/test_pages.py`).
 
-Prochaine étape (0.18.0–0.19.0) : expressions ORM composables, plans de
-migration contrôlables et politique d’autorisation transversale partagée entre
-admin, HTTP et événements.
+## Ajouts de la 0.18.0 : ORM composable, plans de migration et autorisation transversale
+
+- **ORM composable** : constructeur immuable `Query` (`Model.query()`), filtres
+  avancés (`Filter.not`, `Filter.compare_columns`, `Filter.between`,
+  `Filter.ilike`), sous-requêtes contrôlées (`Filter.in_subquery`,
+  `Filter.exists_subquery`), tri composé multi-colonnes (`SortOrder`),
+  pagination (`page`, `count`, `first`, `exists`, `distinct`) et agrégats avec
+  `HavingFilter` sur SQLite et PostgreSQL (`tests/core.vala`).
+- **Plans de migration contrôlables et sauvegarde/restauration** :
+  prévisualisation SQL en lecture seule (`Database.plan_migrations`,
+  `Database.plan_rollback`, `MigrationPlan.format_sql()` / `format_summary()`),
+  dépendances explicites vérifiées (`Migration.depends_on`,
+  `Migration.order_by_dependencies`), retour arrière atomique
+  (`Database.rollback_to`), sauvegarde/restauration (`DatabaseBackup.capture` /
+  `restore` avec synchronisation des séquences PostgreSQL, `Database.backup_sqlite`),
+  et options CLI `valareborn makemigrations --plan`, `--reversible` et
+  `--depends-on` (`tests/core.vala`, `tests/migration_proposals.py`).
+- **Autorisation transversale et actions groupées** : `AccessPolicy` et
+  `AccessPrincipal` partagent les règles d’accès entre routes HTTP
+  (`guard_route`), circuits privés (`Application.add_authorized_private_circuit`)
+  et administration (`for_admin`). `AdminBulkAction` ajoute des actions groupées
+  atomiques avec contrôle individuel par enregistrement et journalisation dans
+  `AdminAudit` (`tests/core.vala`, `tests/authz_bulk.py`).
+
+Prochaine étape (0.19.0–0.20.0) : tâches différées durables après commit,
+stockage de médias avec politiques d’accès et nettoyage, et internationalisation
+avec pluriels, avant le durcissement pré-1.0.
 
 ## Limites connues
 

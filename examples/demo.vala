@@ -455,6 +455,97 @@ private void admin (ValaReborn.Application app) throws Error {
         new AdminModelPolicy ((session, action) => {
             return new Filter[] { new Filter ("name", session.username) };
         }, true));
+
+    // Shared authorization policy across admin bulk actions and HTTP API routes.
+    var shared_policy = new AccessPolicy ();
+    shared_policy.allow_scope ("tasks", (principal, resource, action) => {
+        if (principal.kind != PrincipalKind.ADMIN || principal.admin_session == null)
+            return null;
+        if (!principal.allows_permission ("tasks." + action))
+            return null;
+        if (principal.allows_permission ("tasks.all"))
+            return new Filter[0];
+        return new Filter[] { new Filter ("project_id.title", principal.identifier) };
+    });
+    var tasks_policy = shared_policy.for_admin (tasks, true);
+    tasks_policy.add_bulk_action (new AdminBulkAction ("mark_done", "Marquer comme terminées", "update",
+        (db, model, id, session) => {
+            return db.query ("UPDATE tasks SET done = 1 WHERE id = $1 AND done = 0 RETURNING id",
+                { id.to_string () }).length == 1;
+        }));
+    tasks_policy.add_bulk_action (new AdminBulkAction.delete ());
+    mount_admin_with_policy (app, "/admin/taches-politique/", database, tasks, auth, tasks_policy);
+
+    app.add_route ("/api/politique/taches/", { "GET" }, request => {
+        try {
+            Filter[]? scope = shared_policy.scope_for (request.principal, "tasks", "view");
+            if (scope == null) {
+                request.respond (403, "application/json", "{\"error\":\"Accès refusé\"}");
+                return;
+            }
+            var rows = tasks.query ().where (scope).order ("id", false).list (database);
+            var json = new StringBuilder ("[");
+            for (uint i = 0; i < rows.length; i++) {
+                if (i != 0)
+                    json.append_c (',');
+                json.append_printf ("{\"id\":%s,\"done\":%s}", rows[i].get (0),
+                    rows[i].get_boolean (2) == true ? "true" : "false");
+            }
+            json.append_c (']');
+            request.respond (200, "application/json", json.str);
+        } catch (DatabaseError error) {
+            request.respond (500, "application/json", "{\"error\":\"Erreur SQL\"}");
+        }
+    }).use (shared_policy.guard_route (request => {
+        try {
+            string? token = AdminAuth.session_token (request.message);
+            if (token == null) {
+                string? auth_header = request.message.get_request_headers ().get_one ("Authorization");
+                if (auth_header != null && auth_header.has_prefix ("Bearer "))
+                    token = auth_header.substring ("Bearer ".length);
+            }
+            var session = new AuthStore (database).find_session (token);
+            return session == null ? null : new AccessPrincipal.from_admin (session);
+        } catch (DatabaseError error) {
+            return null;
+        }
+    }, "tasks", "view"));
+    app.add_route ("/api/politique/taches/{id}/", { "GET" }, request => {
+        try {
+            int64 task_id;
+            if (!int64.try_parse (request.param ("id") ?? "", out task_id) || task_id <= 0) {
+                request.respond (400, "application/json", "{\"error\":\"Identifiant invalide\"}");
+                return;
+            }
+            if (!shared_policy.can_access_record (database, request.principal, tasks, "view", task_id)) {
+                request.respond (403, "application/json", "{\"error\":\"Accès refusé\"}");
+                return;
+            }
+            var row = tasks.query ().filter (new Filter ("id", task_id.to_string ())).first (database);
+            if (row == null) {
+                request.respond (404, "application/json", "{\"error\":\"Introuvable\"}");
+                return;
+            }
+            request.respond (200, "application/json",
+                "{\"id\":%s,\"done\":%s}".printf (row.get (0), row.get_boolean (2) == true ? "true" : "false"));
+        } catch (DatabaseError error) {
+            request.respond (500, "application/json", "{\"error\":\"Erreur SQL\"}");
+        }
+    }).use (shared_policy.guard_route (request => {
+        try {
+            string? token = AdminAuth.session_token (request.message);
+            if (token == null) {
+                string? auth_header = request.message.get_request_headers ().get_one ("Authorization");
+                if (auth_header != null && auth_header.has_prefix ("Bearer "))
+                    token = auth_header.substring ("Bearer ".length);
+            }
+            var session = new AuthStore (database).find_session (token);
+            return session == null ? null : new AccessPrincipal.from_admin (session);
+        } catch (DatabaseError error) {
+            return null;
+        }
+    }, "tasks", "view", "id"));
+
     if (Environment.get_variable ("VR_DB_METRICS") == "1") {
         app.add_route ("/_demo/db-metrics", { "GET" }, request => {
             request.respond (200, "text/plain; version=0.0.4; charset=utf-8", executor.format_metrics ());

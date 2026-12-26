@@ -21,6 +21,10 @@ namespace ValaReborn {
         public DatabaseExecutor executor;
         public PrivateLoader load;
         public string scope;
+        public AccessPolicy? policy;
+        public string resource;
+        public string view_action;
+        public string event_action;
         public uint64 connects { get; private set; }
         public uint64 events { get; private set; }
         public uint64 conflicts { get; private set; }
@@ -29,11 +33,17 @@ namespace ValaReborn {
         public DatabaseTimings renders = new DatabaseTimings ();
         public DatabaseTimings durations = new DatabaseTimings ();
 
-        public PrivatePage (string scope, Database db, DatabaseExecutor executor, owned PrivateLoader load) {
+        public PrivatePage (string scope, Database db, DatabaseExecutor executor, owned PrivateLoader load,
+                            AccessPolicy? policy = null, string resource = "",
+                            string view_action = "", string event_action = "") {
             this.scope = scope;
             this.db = db;
             this.executor = executor;
             this.load = (owned) load;
+            this.policy = policy;
+            this.resource = resource;
+            this.view_action = view_action;
+            this.event_action = event_action;
         }
 
         public string ticket (string token, string nonce) {
@@ -155,6 +165,12 @@ namespace ValaReborn {
                 var account = new PublicAccountStore (connection).lock_session (token);
                 if (account == null || !account.email_verified)
                     return;
+                if (page.policy != null) {
+                    var principal = new AccessPrincipal.from_public (account);
+                    string action = id == 0 ? page.view_action : page.event_action;
+                    if (!page.policy.can (principal, page.resource, action))
+                        return;
+                }
                 var view = page.load (connection, account);
                 int64 render_start = get_monotonic_time ();
                 var tree = PrivateReply.render (view.root);

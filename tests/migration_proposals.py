@@ -636,10 +636,119 @@ def check_drop_operations(work, cli):
     assert not output.exists()
 
 
+def check_plan_and_reversible(work, cli, compiler):
+    directory = work / "plan-reversible"
+    directory.mkdir()
+    prev = directory / "prev.snapshot"
+    curr = directory / "curr.snapshot"
+    dropped = directory / "dropped.snapshot"
+    prev.write_bytes(BASELINE_V060)
+    curr.write_bytes(BASELINE_V070.replace(b"snapshot\t1\n", b"snapshot\t2\n")
+                     + b"index\ttasks\ttasks_notes_idx\tnotes\n")
+    dropped.write_bytes(BASELINE_V060.replace(b"column\ttasks\ttitle\ttext\trequired\t200\n", b""))
+
+    # --plan on identical snapshots prints clean message without writing files.
+    same = subprocess.run([*cli, "makemigrations", prev, prev, "--plan"],
+                          cwd=directory, capture_output=True, text=True)
+    assert same.returncode == 0 and "Aucune migration nécessaire." in same.stdout, same
+
+    # --plan on additive diff lists operations and automatic rollback operations.
+    plan = subprocess.run([*cli, "makemigrations", prev, curr, "--plan", "--depends-on", "4"],
+                          cwd=directory, capture_output=True, text=True)
+    assert plan.returncode == 0, plan
+    assert "Destructive : non" in plan.stdout and "Réversible automatiquement : oui" in plan.stdout, plan.stdout
+    assert "Dépendances : v4" in plan.stdout, plan.stdout
+    assert "Retour arrière automatique (3 opération(s))" in plan.stdout, plan.stdout
+    assert 'drop_index ("tasks_notes_idx")' in plan.stdout, plan.stdout
+
+    # --plan on destructive diff flags non-reversibility and --reversible refuses it.
+    dest_plan = subprocess.run([*cli, "makemigrations", prev, dropped, "--plan", "--drop-column", "tasks.title"],
+                               cwd=directory, capture_output=True, text=True)
+    assert dest_plan.returncode == 0, dest_plan
+    assert "Destructive : oui" in dest_plan.stdout and "Réversible automatiquement : non" in dest_plan.stdout, dest_plan.stdout
+    assert "sauvegarde/restauration" in dest_plan.stdout, dest_plan.stdout
+
+    rev_out = directory / "rev_fail.vala"
+    rev_fail = subprocess.run([*cli, "makemigrations", prev, dropped, "--drop-column", "tasks.title",
+                               "--reversible", "--version", "5", "--output", rev_out],
+                              cwd=directory, capture_output=True, text=True)
+    assert rev_fail.returncode != 0 and "--reversible est incompatible" in rev_fail.stderr and not rev_out.exists(), rev_fail
+
+    # Invalid --depends-on rejected.
+    bad_dep = subprocess.run([*cli, "makemigrations", prev, curr, "--depends-on", "5",
+                              "--version", "5", "--output", rev_out],
+                             cwd=directory, capture_output=True, text=True)
+    assert bad_dep.returncode != 0 and "antérieure à v5" in bad_dep.stderr and not rev_out.exists(), bad_dep
+
+    # Generate reversible migration with --depends-on, compile with valac, apply & rollback on populated DB!
+    rev_file = directory / "migration_5.vala"
+    gen = subprocess.run([*cli, "makemigrations", prev, curr, "--reversible", "--depends-on", "4",
+                          "--version", "5", "--output", rev_file],
+                         cwd=directory, capture_output=True, text=True)
+    assert gen.returncode == 0, gen
+    code = rev_file.read_text(encoding="utf-8")
+    assert ".with_rollback_schema ({" in code and ".depends_on ({ 4 })" in code, code
+
+    runner = directory / "rollback_runner.vala"
+    runner.write_text("""using ValaReborn;
+int main (string[] args) {
+    try {
+        string? dsn = Environment.get_variable ("VR_TEST_POSTGRES");
+        var db = dsn == null ? new Database.sqlite (args[1]) : new Database.postgres (dsn);
+        if (dsn != null) {
+            db.query ("CREATE SCHEMA " + args[1]);
+            db.query ("SET search_path TO " + args[1]);
+        }
+        try {
+            var projects = new Model ("projects", "Projets", { new TextField ("name", "Nom") });
+            var tasks = new Model.with_fields ("tasks", "Tâches", {
+                new TextField ("title", "Titre"),
+                new ForeignKey ("project_id", "Projet", projects)
+            });
+            var tags = new Model ("tags", "Étiquettes", { new TextField ("name", "Nom") });
+            var links = new ManyToMany ("task_tags", tasks, tags);
+            Migration[] base_m = { projects.create_table (1), tasks.create_table (2),
+                                   tags.create_table (3), links.create_table (4) };
+            db.migrate (base_m);
+            int64 pid = projects.insert (db, { "Alpha" });
+            tasks.insert (db, { "Initiale", pid.to_string () });
+            Migration[] full_m = { base_m[0], base_m[1], base_m[2], base_m[3], migration_5 () };
+            var plan = db.plan_migrations (full_m);
+            assert (plan.pending_steps ().length == 1 && plan.pending_steps ()[0].reversible);
+            db.migrate (full_m);
+            db.query ("UPDATE tasks SET notes = 'ok', estimate = 7");
+            var rb = db.plan_rollback (full_m, 4);
+            assert (rb.steps.length == 1 && rb.steps[0].version == 5);
+            db.rollback_to (full_m, 4);
+            assert (db.query ("SELECT title FROM tasks")[0].get (0) == "Initiale");
+            try {
+                db.query ("SELECT notes FROM tasks");
+                assert_not_reached ();
+            } catch (DatabaseError.QUERY expected) {}
+        } finally {
+            if (dsn != null) {
+                try { db.query ("DROP SCHEMA " + args[1] + " CASCADE"); }
+                catch (Error e) {}
+            }
+        }
+        return 0;
+    } catch (Error error) {
+        stderr.printf ("%s\\n", error.message);
+        return 1;
+    }
+}
+""", encoding="utf-8")
+    exe = directory / "rollback-runner"
+    build_fixture(compiler, runner, exe, rev_file)
+    target = ("plan_rb_" + uuid4().hex) if "VR_TEST_POSTGRES" in os.environ else str(directory / "rb.sqlite")
+    subprocess.run([exe, target], cwd=directory, check=True)
+
+
 def main(compiler, cli, fixture):
     with tempfile.TemporaryDirectory(prefix="valareborn-proposals-") as directory:
         work = Path(directory)
         check_read_only_mode(work, cli)
+        check_plan_and_reversible(work, cli, compiler)
         snapshot_fixture = work / "snapshot-fixture"
         build_fixture(compiler, fixture, snapshot_fixture)
         postgres = "VR_TEST_POSTGRES" in os.environ
