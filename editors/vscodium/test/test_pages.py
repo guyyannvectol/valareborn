@@ -219,6 +219,18 @@ class PageTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assert_diagnostic(prefix + body, needle, message)
 
+        # @if immediately following header directives must start markup, not the header.
+        immediate_if = (
+            "@component ImmediateIf\n"
+            "@if visible\n"
+            "<p>OK</p>\n"
+            "@endif\n"
+            "@code {\n    private bool visible;\n}\n"
+        )
+        immediate_result = analyze(immediate_if, vala_options())
+        self.assertEqual(immediate_result["diagnostics"], [])
+        self.assertIn("if ((visible)) {", immediate_result["generated"])
+
         # Completion recovery during incomplete typing of @if, @foreach and @bind.
         partial = (
             "@component Exemple\n\n"

@@ -25,7 +25,7 @@ python3 tests/load_benchmark.py build/valareborn-demo build/valareborn-accounts
 
 Pour cibler PostgreSQL, définissez `VR_BENCH_DEMO_POSTGRES` et `VR_BENCH_ACCOUNTS_POSTGRES` (ou `VR_HARDENING_DEMO_POSTGRES` / `VR_HARDENING_ACCOUNTS_POSTGRES`).
 
-Mesures de référence relevées sur Debian 13 (trixie `amd64`, ValaReborn 0.20.0, SQLite 3.46.1 vs PostgreSQL 17.12, boucle locale) :
+Mesures de référence relevées sur Debian 13 (trixie `amd64`, ValaReborn 1.0.0, SQLite 3.46.1 vs PostgreSQL 17.12, boucle locale) :
 
 | Scénario | SQLite 3.46.1 | PostgreSQL 17.12 |
 | --- | --- | --- |
@@ -54,8 +54,8 @@ Pour vérifier uniquement l’archive candidate et l’application qu’elle per
 
 ```sh
 bash tools/package-release.sh dist
-(cd dist && sha256sum -c valareborn-0.20.0.tar.gz.sha256)
-python3 tools/validate-release.py --archive dist/valareborn-0.20.0.tar.gz
+(cd dist && sha256sum -c valareborn-1.0.0.tar.gz.sha256)
+python3 tools/validate-release.py --archive dist/valareborn-1.0.0.tar.gz
 ```
 
 Cette vérification utilise les dépendances serveur et ne requiert ni WebAssembly ni services externes.

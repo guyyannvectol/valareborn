@@ -175,9 +175,28 @@ proposés jusqu’à la 1.0.
   les guides du site (`deploiement.md`, `depannage.md`, `validation.md`,
   `api.md`, `configuration.md`).
 
-Prochaine étape (**v1.0.0**) : fusion sur `main`, passage complet de la CI
-(Chromium, `.deb` Debian 13 vierge, Compose multi-instance) et gel officiel
-des API `valareborn.vapi`.
+## Gel de la 1.0.0 (version stable)
+
+- **Gel officiel de `valareborn.vapi`** sous **SemVer 2.0.0** (voir
+  [COMPATIBILITY.md](COMPATIBILITY.md)) et notes consolidées dans
+  [RELEASE-NOTES.md](RELEASE-NOTES.md).
+- **Continuité de mise à niveau** : la démo fige sa migration 8 publiée en
+  0.14/0.15 et applique `AdminAudit.correlation_migration (11)` afin qu’une
+  base migrée depuis 0.4 ou 0.15 obtienne exactement le même schéma qu’une base
+  neuve.
+- **Extension `ValaReborn Pages 1.0.0`** : coloration, complétion et
+  diagnostics alignés sur la syntaxe `.vr` 1.0.0 (`@if`/`@else`/`@endif`,
+  `@foreach`, `@bind`/`@bind:input`/`@bind:after`).
+
+## Pistes post-1.0 (série 1.x)
+
+- **Cours vidéo** : après fusion sur `main`, validation CI complète (Chromium,
+  `.deb` Debian 13 vierge, Compose multi-instance) et publication du tag
+  `v1.0.0`, dégel et mise à jour du cours vidéo (0.10.0 → 1.0.0).
+- **Stabilisation en production des circuits privés SQL** : passage du statut
+  expérimental au statut stable après retour d’exploitation.
+- **Évolutions rétrocompatibles 1.x** : enrichissements additifs sans rupture
+  d’API ni de schéma obligatoire.
 
 ## Limites connues
 

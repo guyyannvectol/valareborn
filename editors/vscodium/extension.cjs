@@ -25,6 +25,21 @@ const html = getLanguageService({
                 { name: '@onsubmit', description: 'Méthode Vala recevant la valeur du champ vr-payload.' },
                 { name: 'data-vr-event', description: 'Identifiant entier de l’événement ValaReborn.' },
             ] },
+            { name: 'input', attributes: [
+                { name: '@bind', description: 'Liaison bidirectionnelle sur l’événement change (champ string ou bool pour checkbox).' },
+                { name: '@bind:input', description: 'Liaison bidirectionnelle à chaque saisie (événement input).' },
+                { name: '@bind:after', description: 'Méthode Vala appelée après la mise à jour du champ lié.' },
+            ] },
+            { name: 'textarea', attributes: [
+                { name: '@bind', description: 'Liaison bidirectionnelle sur l’événement change.' },
+                { name: '@bind:input', description: 'Liaison bidirectionnelle à chaque saisie (événement input).' },
+                { name: '@bind:after', description: 'Méthode Vala appelée après la mise à jour du champ lié.' },
+            ] },
+            { name: 'select', attributes: [
+                { name: '@bind', description: 'Liaison bidirectionnelle sur l’événement change.' },
+                { name: '@bind:input', description: 'Liaison bidirectionnelle sur l’événement input.' },
+                { name: '@bind:after', description: 'Méthode Vala appelée après la mise à jour du champ lié.' },
+            ] },
             { name: 'a', attributes: [
                 { name: 'data-vr-full-load', description: 'Force une navigation HTTP classique.' },
             ] },
@@ -34,7 +49,7 @@ const html = getLanguageService({
 const codeMarker = new RegExp(metadata.codeMarker + '(?:\\n|$)', 'm');
 const expressions = new RegExp(metadata.interpolation, 'g');
 const loopLines = new RegExp(metadata.loopLine, 'gm');
-const headerPattern = /^(?:@(?!code\b|foreach\b|endforeach\b)[^\n]*(?:\n|$))*/;
+const headerPattern = /^(?:@(?!code\b|if\b|else\b|endif\b|foreach\b|endforeach\b)[^\n]*(?:\n|$))*/;
 
 function snapshotFor(document) {
     const source = document.getText().replace(/\r\n?/g, '\n');
@@ -182,11 +197,15 @@ function completionContext(snapshot, offset) {
         Boolean(code && markupEnd !== lineStart));
     const state = /^@state[ \t]+([a-zA-Z_]\w*)/m.exec(header)?.[1];
     const loopPrefix = /^([ \t]*)(@\w*)$/.exec(source.slice(lineStart, offset));
-    if (state && loopPrefix) {
+    if (loopPrefix && (!inHeader || lineStart === header.length)) {
         const [, indent, prefix] = loopPrefix;
         const end = offset + /^\w*/.exec(source.slice(offset))[0].length;
+        const collection = state ?? '${2:collection}';
         directive.push(...directiveItems(snapshot, lineStart + indent.length, end, [
-            ['@foreach', '@foreach ${1:item} in ' + state + '\n\t$0\n@endforeach'],
+            ['@if', '@if ${1:condition}\n\t$0\n@endif'],
+            ['@else'],
+            ['@endif'],
+            ['@foreach', '@foreach ${1:item} in ' + collection + '\n\t$0\n@endforeach'],
             ['@endforeach'],
         ].filter(([label]) => label.startsWith(prefix))));
     }

@@ -1,14 +1,15 @@
-# Compatibilité, garanties de reprise et politique de stabilité (pré-1.0)
+# Compatibilité, garanties de reprise et politique de stabilité (v1.0.0)
 
 Ce document fixe la matrice de compatibilité vérifiée, les garanties explicites
 de reprise et de mise à niveau ainsi que la politique de versionnement
-sémantique et de dépréciation en vue du gel **ValaReborn 1.0.0**.
+sémantique et de dépréciation en vigueur pour **ValaReborn 1.0.0** et la série
+`1.x`.
 
 ## Matrice de compatibilité (Debian 13 / Trixie)
 
 Plateforme de référence testée en continu : **Debian 13 (trixie) `amd64`**.
 
-| Composant | Exigence minimale | Version vérifiée (0.20.0) | Statut |
+| Composant | Exigence minimale | Version vérifiée (1.0.0) | Statut |
 | --- | --- | --- | --- |
 | Vala (`valac`) | `>= 0.56` | `0.56.18` | Requis (compilation) |
 | Meson / Ninja | `>= 1.2.0` | `1.7.0` / `1.12.1` | Requis (compilation) |
@@ -56,7 +57,7 @@ ValaReborn adopte **SemVer 2.0.0** (`MAJOR.MINOR.PATCH`) à partir de la **1.0.0
 3. **Politique de dépréciation** :
    - Toute API destinée à être remplacée reçoit l’attribut Vala `[Version (deprecated = true, deprecated_since = "1.y", replacement = "...")]` et une entrée dans `RELEASE-NOTES.md` et `site/content/api.md`.
    - Une API dépréciée reste compilable et fonctionnelle pendant toute la série `1.x` (au minimum deux versions mineures et six mois avant une éventuelle suppression en `2.0.0`).
-4. **Audit VAPI réalisé en 0.20.0 avant gel** :
+4. **Audit VAPI finalisé pour le gel 1.0.0** :
    - Suppression des constructeurs publics sans paramètre qui produisaient des instances non initialisées sur `Database`, `AccessPrincipal` et `SchemaColumn`.
    - Exposition en lecture seule de `Model.table_name` et `ManyToMany.table_name` pour l’alignement avec `AccessPolicy` et `AdminAudit`.
-   - Ajout de `Observability`, `StructuredLogger`, `LogLevel`, `MetricsRegistry`, `AdminAudit.record` et des migrations additives `AdminAudit.correlation_migration` / `JobQueue.correlation_migration`.
+   - Gel de `Observability`, `StructuredLogger`, `LogLevel`, `MetricsRegistry`, `AdminAudit.record` et des migrations additives `AdminAudit.correlation_migration` / `JobQueue.correlation_migration`.

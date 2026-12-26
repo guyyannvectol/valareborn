@@ -1,4 +1,4 @@
-# Audit technique — version 0.20.0, décembre 2026
+# Audit technique — version 1.0.0, décembre 2026
 
 Comparaison des usages de [Django](https://docs.djangoproject.com/en/stable/)
 et de [Blazor](https://learn.microsoft.com/aspnet/core/blazor/). Le statut
@@ -7,7 +7,7 @@ automatisée ; **partiel**, une partie du besoin ; **expérimental**, un contrat
 susceptible de changer ; **absent**, aucune API intégrée identifiée.
 Les tests fonctionnels ne valent pas revue de sécurité indépendante.
 Voir [COMPATIBILITY.md](COMPATIBILITY.md) pour la matrice Debian 13, les
-garanties explicites de reprise et la politique de gel v1.0.0.
+garanties explicites de reprise et la politique de stabilité SemVer 2.0.0.
 
 | Référence et besoin | État | Périmètre vérifiable ou manque |
 |---|---|---|
@@ -34,14 +34,14 @@ garanties explicites de reprise et la politique de gel v1.0.0.
 | Exploitation : sécurité | partiel | Origine, CSRF, requêtes paramétrées, cookies, contrôle à l’écriture et `AccessPolicy` transversale. Limitation de débit déléguée au proxy ; revue indépendante recommandée avant mise en production critique. |
 | Exploitation : observabilité | testé | Corrélation `X-Request-ID` propagée de bout en bout (HTTP, circuits, `DatabaseExecutor`, `AdminAudit`, `JobQueue`), journaux JSON structurés (`StructuredLogger`) et export Prometheus unifié (`MetricsRegistry`, `Application.format_metrics`, `tests/core.vala`, `tests/observability.py`). |
 | Exploitation : charge et résilience | testé | Pool borné, contre-pression `503`/`1011`, routage Nginx, tests de défaillance multi-instance (`tests/multi_instance_hardening.py`) et banc de charge reproductible SQLite et PostgreSQL 17 (`tests/load_benchmark.py`). |
-| Développement et distribution | testé | CLI, rechargement, VSCodium (`14/14`), site, archive source, paquet Debian 13, matrice de compatibilité et politique SemVer / dépréciation pré-1.0 (`COMPATIBILITY.md`, `tools/validate-release.py`). |
+| Développement et distribution | testé | CLI, rechargement, extension VSCodium `1.0.0`, site, archive source, paquet Debian 13, matrice de compatibilité et politique SemVer 2.0.0 (`COMPATIBILITY.md`, `tools/validate-release.py`). |
 
-## Jalons réalisés et passage en 1.0.0
+## Jalons réalisés jusqu’à la 1.0.0
 
-1. **0.15** : pilote à deux lignes (conflit, absence de rejeu, révocation, erreur SQL, changement de processus et formulaire de secours sur SQLite et PostgreSQL).
+1. **0.15.0** : pilote à deux lignes (conflit, absence de rejeu, révocation, erreur SQL, changement de processus et formulaire de secours sur SQLite et PostgreSQL).
 2. **0.16.0** : métriques Prometheus des circuits privés, clés stables (`Mount.key`, `Mount.keyed`), réconciliation dynamique (`get_children`), cycle de vie serveur (`on_mount`, `on_unmount`) et parité HTML Server/WebAssembly (`/lignes/`, `/preparation-parite/`).
 3. **0.17.0** : initialisation asynchrone (`on_mount_async` avec `Cancellable`, `request_render()` asynchrone), liaison `@bind` validée par `FormSchema`, blocs `@if`/`@else`/`@endif` et `@foreach` général (`/formulaire-interactif/`).
 4. **0.18.0** : ORM composable (`Query`, `SortOrder`, `HavingFilter`, sous-requêtes `IN`/`EXISTS`), plans de migration contrôlables (`plan_migrations`, `plan_rollback`, `rollback_to`, `depends_on`, `DatabaseBackup`, `backup_sqlite`), autorisation transversale `AccessPolicy` et actions groupées atomiques `AdminBulkAction` / `AdminAudit`.
 5. **0.19.0** : tâches différées durables après commit (`JobQueue`), stockage de médias privés sûr (`MediaStore`, `LocalMediaBackend`) et internationalisation (`MessageCatalog`, `Translator`, `I18n`, `/i18n/`).
 6. **0.20.0 (durcissement pré-1.0)** : corrélation observabilité HTTP / circuits / `DatabaseExecutor` / `AdminAudit` / `JobQueue`, journalisation structurée `StructuredLogger`, export Prometheus unifié `MetricsRegistry`, tests de défaillance multi-instance (`SIGKILL`, `FOR UPDATE SKIP LOCKED`, reprise de baux expirés, saturation `503`/`1011`), banc de charge reproductible SQLite/PostgreSQL 17, audit et nettoyage de `valareborn.vapi`, matrice de compatibilité et politique SemVer (`COMPATIBILITY.md`).
-7. **Prochaine étape — v1.0.0** : fusion des branches `0.16`–`0.20` sur `main`, validation complète GitHub Actions CI (Chromium, `.deb` sur Debian 13 vierge, Compose multi-instance HTTP/HTTPS), gel officiel des API `valareborn.vapi` et publication de **ValaReborn 1.0.0** (puis dégel et mise à jour du cours vidéo).
+7. **1.0.0 (gel stable)** : gel officiel des API `valareborn.vapi` sous SemVer 2.0.0, continuité de mise à niveau de la démo depuis 0.4/0.15 (`AdminAudit.correlation_migration`), mise à jour de l’extension `ValaReborn Pages 1.0.0` (`@if`/`@else`/`@endif`, `@foreach`, `@bind`), notes consolidées et validation complète ; dégel et mise à jour du cours vidéo planifiés après publication du tag `v1.0.0`.

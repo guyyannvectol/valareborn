@@ -88,9 +88,11 @@ private class HomePage : SitePage {
     }
 
     protected override string body () {
+        bool stable = !version.has_prefix ("0.") && !version.contains ("-");
+        string stage = stable ? "STABLE" : "EN DÉVELOPPEMENT";
         return """<main id="main">
 <section class="hero"><div class="shell hero-inner"><div class="hero-copy">
-<div class="version"><span></span> V%s <b>·</b> EN DÉVELOPPEMENT</div>
+<div class="version"><span></span> V%s <b>·</b> %s</div>
 <h1>Le web,<br><em>en Vala.</em></h1>
 <p>Un framework web à composants, du HTML statique à WebAssembly. Écrivez votre logique en Vala et choisissez où elle s’exécute.</p>
 <div class="actions">%s%s</div></div>
@@ -102,7 +104,7 @@ private class HomePage : SitePage {
 <section class="journey"><div class="shell section"><p class="eyebrow"><span></span> LE GUIDE</p>
 <h2>De l’installation au déploiement.</h2><p class="section-intro">Suivez le parcours pas à pas ou ouvrez directement le chapitre dont vous avez besoin.</p>
 <div class="guide-cards">%s%s%s</div></div></section></main>""".printf (
-            escape (version), button ("primary", "/docs/application/", "Créer mon premier projet", "arrow"),
+            escape (version), stage, button ("primary", "/docs/application/", "Créer mon premier projet", "arrow"),
             button ("secondary", "/docs/", "Documentation", "book"), example, icon ("arrow"),
             mode ("ssr-statique", "layers", "01", "SSR statique", "Le serveur produit le HTML des pages sans état interactif."),
             mode ("serveur-interactif", "server", "02", "Serveur interactif", "L’état reste sur le serveur. Un WebSocket transmet les événements et les mises à jour."),
