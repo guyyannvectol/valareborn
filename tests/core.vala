@@ -2269,6 +2269,444 @@ private void transversal_authz () {
     }
 }
 
+private void check_jobs_queue (Database db) throws Error {
+    var orders = new Model.with_fields ("job_orders", "Commandes", {
+        new TextField ("reference", "Référence"),
+        new BooleanField ("confirmed", "Confirmée")
+    });
+    db.migrate ({
+        orders.create_table (1),
+        JobQueue.migration (2)
+    });
+
+    // 1. After-commit durability: rollback discards both business row and enqueued job.
+    bool rolled_back = false;
+    try {
+        db.transaction (conn => {
+            orders.insert (conn, { "CMD-ROLLBACK", "0" });
+            try {
+                JobQueue.enqueue (conn, "confirm_order", "CMD-ROLLBACK",
+                    new JobOptions ("confirm:CMD-ROLLBACK", 3), 1000);
+            } catch (JobError error) {
+                throw new DatabaseError.INVALID_VALUE (error.message);
+            }
+            throw new DatabaseError.CONSTRAINT ("Annulation simulée");
+        });
+    } catch (DatabaseError error) {
+        rolled_back = true;
+    }
+    assert (rolled_back);
+    assert (orders.query ().count (db) == 0);
+    assert (JobQueue.find_by_key (db, "confirm_order", "confirm:CMD-ROLLBACK") == null);
+
+    // 2. Successful transaction persists both business row and job, with idempotency deduplication.
+    int64? job1_id = null;
+    int64 order_id = 0;
+    db.transaction (conn => {
+        order_id = orders.insert (conn, { "CMD-1", "0" });
+        try {
+            job1_id = JobQueue.enqueue (conn, "confirm_order", order_id.to_string (),
+                new JobOptions ("confirm:CMD-1", 3), 1000);
+        } catch (JobError error) {
+            throw new DatabaseError.INVALID_VALUE (error.message);
+        }
+    });
+    assert (job1_id != null && job1_id > 0);
+    // Duplicate (kind, idempotency_key) is silently deduplicated.
+    assert (JobQueue.enqueue (db, "confirm_order", order_id.to_string (),
+        new JobOptions ("confirm:CMD-1", 3), 1000) == null);
+    // Same idempotency key under a different kind is allowed.
+    int64? job2_id = JobQueue.enqueue (db, "audit_order", order_id.to_string (),
+        new JobOptions ("confirm:CMD-1", 2), 1000);
+    assert (job2_id != null && job2_id != job1_id);
+    assert (JobQueue.find_by_key (db, "confirm_order", "confirm:CMD-1").id == job1_id);
+
+    // 3. Multi-worker claiming: Worker A and Worker B claim distinct jobs without overlap.
+    var worker_a = new JobQueue ("worker-a", 5, 20, 60);
+    var worker_b = new JobQueue ("worker-b", 5, 20, 60);
+    var claimed_a = worker_a.claim_next (db, 1000);
+    var claimed_b = worker_b.claim_next (db, 1000);
+    assert (claimed_a != null && claimed_b != null);
+    assert (claimed_a.id != claimed_b.id);
+    assert (claimed_a.status == JobStatus.RUNNING && claimed_a.locked_by == "worker-a" && claimed_a.attempts == 1);
+    assert (claimed_b.status == JobStatus.RUNNING && claimed_b.locked_by == "worker-b" && claimed_b.attempts == 1);
+    assert (worker_b.claim_next (db, 1000) == null);
+
+    // 4. Stale lease reclamation after lease_until expires.
+    var reclaimed = worker_b.claim_next (db, 1060);
+    assert (reclaimed != null && reclaimed.id == claimed_a.id);
+    assert (reclaimed.locked_by == "worker-b" && reclaimed.attempts == 2);
+
+    // Put both back cleanly by letting worker_b finish via another expired lease or fresh jobs.
+    // Reap expired job when attempts == max_attempts:
+    int64? max_one = JobQueue.enqueue (db, "one_shot", "x", new JobOptions ("one-shot-1", 1), 2000);
+    assert (max_one != null);
+    var locked_one = worker_a.claim_next (db, 2000);
+    // Claimed_a (attempts=2 < 3) and claimed_b (attempts=1 < 2) are also expired at 2000;
+    // drain them cleanly by setting up handlers on worker_c.
+    assert (locked_one != null);
+    var one_shot_check = JobQueue.find (db, max_one);
+    if (one_shot_check.status == JobStatus.PENDING) {
+        // Force claim max_one directly via SQL running state at max_attempts to test reap_expired.
+        db.query ("UPDATE vr_jobs SET status = 'running', attempts = 1, locked_by = 'crashed', locked_until = 2050 WHERE id = $1",
+            { max_one.to_string () });
+    }
+    assert (worker_a.reap_expired (db, 2100) >= 1);
+    var reaped_row = JobQueue.find (db, max_one);
+    assert (reaped_row.status == JobStatus.DEAD);
+    assert (reaped_row.completed_at != null);
+
+    // 5. Backoff bounds (no overflow) and retry -> dead-letter -> manual retry_dead -> succeeded.
+    assert (JobQueue.compute_backoff (1, 5, 20) == 5);
+    assert (JobQueue.compute_backoff (2, 5, 20) == 10);
+    assert (JobQueue.compute_backoff (3, 5, 20) == 20);
+    assert (JobQueue.compute_backoff (4, 5, 20) == 20);
+    assert (JobQueue.compute_backoff (100, 5, 20) == 20);
+
+    // Clear earlier jobs so retry test has clean queue.
+    db.query ("DELETE FROM vr_jobs");
+    int64? flaky_id = JobQueue.enqueue (db, "flaky_confirm", order_id.to_string (),
+        new JobOptions ("flaky-1", 3), 3000);
+    assert (flaky_id != null);
+    int call_count = 0;
+    bool should_fail = true;
+    var runner = new JobQueue ("runner-1", 5, 12, 60);
+    runner.register ("flaky_confirm", (conn, job) => {
+        call_count++;
+        if (should_fail)
+            throw new JobError.EXECUTION ("Relais temporairement indisponible #%d", call_count);
+        conn.query ("UPDATE job_orders SET confirmed = 1 WHERE id = $1", { job.payload });
+    });
+
+    // Attempt 1 fails -> backoff = 5s (run_after = 3005).
+    assert (runner.process_next (db, 3000));
+    var after1 = JobQueue.find (db, flaky_id);
+    assert (after1.status == JobStatus.PENDING && after1.attempts == 1 && after1.run_after == 3005);
+    assert (after1.last_error != null && after1.last_error.contains ("#1"));
+    assert (!runner.process_next (db, 3004));
+
+    // Attempt 2 fails -> backoff = 10s (run_after = 3015).
+    assert (runner.process_next (db, 3005));
+    var after2 = JobQueue.find (db, flaky_id);
+    assert (after2.status == JobStatus.PENDING && after2.attempts == 2 && after2.run_after == 3015);
+
+    // Attempt 3 fails -> max_attempts reached -> DEAD.
+    assert (runner.process_next (db, 3015));
+    var after3 = JobQueue.find (db, flaky_id);
+    assert (after3.status == JobStatus.DEAD && after3.attempts == 3 && after3.completed_at == 3015);
+    assert (JobQueue.list (db, JobStatus.DEAD, "flaky_confirm").length == 1);
+
+    // Replay dead-letter job -> succeeds!
+    should_fail = false;
+    assert (JobQueue.retry_dead (db, flaky_id, 4000));
+    assert (!JobQueue.retry_dead (db, flaky_id, 4000));
+    assert (runner.process_next (db, 4000));
+    var done = JobQueue.find (db, flaky_id);
+    assert (done.status == JobStatus.SUCCEEDED && done.completed_at == 4000 && done.last_error == null);
+    assert (orders.query ().filter (new Filter ("id", order_id.to_string ())).first (db).get_boolean (2) == true);
+
+    // Unknown kind fails gracefully to dead-letter.
+    int64? unknown_id = JobQueue.enqueue (db, "missing_handler", "{}", new JobOptions (null, 1), 4000);
+    assert (runner.process_next (db, 4000));
+    assert (JobQueue.find (db, unknown_id).status == JobStatus.DEAD);
+
+    // Prometheus metrics & purge_completed.
+    string metrics = runner.format_metrics (db);
+    assert (metrics.contains ("vr_jobs_claimed_total{worker=\"runner-1\"} 5"));
+    assert (metrics.contains ("vr_jobs_succeeded_total{worker=\"runner-1\"} 1"));
+    assert (metrics.contains ("vr_jobs_retried_total{worker=\"runner-1\"} 2"));
+    assert (metrics.contains ("vr_jobs_dead_total{worker=\"runner-1\"} 2"));
+    assert (metrics.contains ("vr_jobs_duration_microseconds_count{worker=\"runner-1\"} 5"));
+    assert (metrics.contains ("vr_jobs_queue_size{status=\"succeeded\"} 1"));
+    assert (metrics.contains ("vr_jobs_queue_size{status=\"dead\"} 1"));
+
+    assert (JobQueue.purge_completed (db, 3600, 5000) == 0);
+    assert (JobQueue.purge_completed (db, 600, 5000) == 1);
+    assert (JobQueue.find (db, flaky_id) == null);
+    assert (JobQueue.find (db, unknown_id) != null);
+}
+
+private void delete_tree (string path) {
+    try {
+        var dir = Dir.open (path);
+        string? name;
+        while ((name = dir.read_name ()) != null) {
+            string child = Path.build_filename (path, name);
+            if (FileUtils.test (child, FileTest.IS_DIR) && !FileUtils.test (child, FileTest.IS_SYMLINK))
+                delete_tree (child);
+            else
+                FileUtils.unlink (child);
+        }
+    } catch (FileError error) {
+        return;
+    }
+    DirUtils.remove (path);
+}
+
+private void check_jobs_background_polling () {
+    string dir = "";
+    try {
+        dir = DirUtils.make_tmp ("vr-jobs-bg-XXXXXX");
+        var db = new Database.sqlite (Path.build_filename (dir, "jobs.sqlite"));
+        db.migrate ({ JobQueue.migration (1) });
+        int64? job_id = JobQueue.enqueue (db, "bg_ping", "ok", new JobOptions ("bg-1", 2));
+        assert (job_id != null);
+
+        var executor = new DatabaseExecutor (2, 8);
+        var queue = new JobQueue ("bg-worker");
+        var loop = new MainLoop ();
+        bool handled = false;
+        queue.register ("bg_ping", (conn, job) => {
+            handled = (job.payload == "ok");
+        });
+        queue.start (db, executor, 20);
+        uint checks = 0;
+        Timeout.add (25, () => {
+            checks++;
+            try {
+                var rec = JobQueue.find (db, job_id);
+                if (rec != null && rec.status == JobStatus.SUCCEEDED) {
+                    queue.stop ();
+                    executor.close ();
+                    loop.quit ();
+                    return Source.REMOVE;
+                }
+            } catch (DatabaseError error) {
+                Test.fail_printf ("%s", error.message);
+                queue.stop ();
+                executor.close ();
+                loop.quit ();
+                return Source.REMOVE;
+            }
+            if (checks > 80) {
+                queue.stop ();
+                executor.close ();
+                loop.quit ();
+                return Source.REMOVE;
+            }
+            return Source.CONTINUE;
+        });
+        loop.run ();
+        assert (handled);
+        assert (JobQueue.find (db, job_id).status == JobStatus.SUCCEEDED);
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    } finally {
+        if (dir != "")
+            delete_tree (dir);
+    }
+}
+
+private void check_media_storage (Database db) throws Error {
+    db.migrate ({ AuthStore.migration (1), MediaStore.migration (2) });
+    string dir = DirUtils.make_tmp ("vr-media-test-XXXXXX");
+    try {
+        var auth = new AuthStore (db);
+        auth.create_account ("alice", "ValaReborn media test 1");
+        auth.create_account ("bob", "ValaReborn media test 2");
+        var alice_session = auth.find_session (auth.sign_in ("alice", "ValaReborn media test 1"));
+        var bob_session = auth.find_session (auth.sign_in ("bob", "ValaReborn media test 2"));
+        var backend = new LocalMediaBackend (dir);
+        var store = new MediaStore (backend, 4096);
+
+        // 1. Safe opaque storage & filename sanitization.
+        Bytes pdf_bytes = new Bytes ("%PDF-1.4\n1 0 obj <<>> endobj\n".data);
+        var alice_pdf = store.save (db, "receipts", "alice",
+            "../../../etc/justificatif \"2026\".pdf", "application/pdf", pdf_bytes);
+        assert (alice_pdf.id > 0);
+        assert (MediaStore.is_valid_storage_key (alice_pdf.storage_key));
+        assert (!alice_pdf.original_name.contains ("/") && !alice_pdf.original_name.contains (".."));
+        assert (alice_pdf.original_name == "justificatif 2026.pdf");
+        assert (alice_pdf.content_type == "application/pdf");
+        assert (alice_pdf.size_bytes == (int64) pdf_bytes.get_size ());
+        assert (store.read_data (alice_pdf).compare (pdf_bytes) == 0);
+
+        // PNG signature detection even without declared MIME.
+        uint8[] png_raw = { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d };
+        var bob_png = store.save_upload (db, "receipts", "bob",
+            new FormFile ("recu.png", null, new Bytes (png_raw)));
+        assert (bob_png.content_type == "image/png");
+
+        // 2. Reject spoofed MIME, disallowed HTML, empty and oversized uploads.
+        bool rejected = false;
+        try {
+            store.save (db, "receipts", "alice", "xss.pdf", "application/pdf",
+                new Bytes ("<script>alert(1)</script>".data));
+        } catch (MediaError.UNSUPPORTED_TYPE error) {
+            rejected = true;
+        }
+        assert (rejected);
+
+        rejected = false;
+        try {
+            store.save (db, "receipts", "alice", "page.html", "text/html",
+                new Bytes ("<html>ok</html>".data));
+        } catch (MediaError.UNSUPPORTED_TYPE error) {
+            rejected = true;
+        }
+        assert (rejected);
+
+        rejected = false;
+        try {
+            var big = new uint8[5000];
+            for (int i = 0; i < big.length; i++)
+                big[i] = 'a';
+            store.save (db, "receipts", "alice", "big.txt", "text/plain", new Bytes (big));
+        } catch (MediaError.TOO_LARGE error) {
+            rejected = true;
+        }
+        assert (rejected);
+
+        // Reject path traversal directly on LocalMediaBackend.
+        rejected = false;
+        try {
+            backend.read_bytes ("../etc/passwd");
+        } catch (MediaError.INVALID_VALUE error) {
+            rejected = true;
+        }
+        assert (rejected);
+
+        // 3. Shared AccessPolicy row-level enforcement.
+        var policy = new AccessPolicy ();
+        policy.allow_scope (MediaStore.RESOURCE_NAME, (principal, resource, action) => {
+            if (principal.kind != PrincipalKind.ADMIN || principal.admin_session == null)
+                return null;
+            return new Filter[] {
+                new Filter ("scope", "receipts"),
+                new Filter ("owner_identifier", principal.identifier)
+            };
+        });
+        var alice_principal = new AccessPrincipal.from_admin (alice_session);
+        var bob_principal = new AccessPrincipal.from_admin (bob_session);
+
+        var alice_list = store.list_authorized (db, policy, alice_principal);
+        assert (alice_list.length == 1 && alice_list[0].id == alice_pdf.id);
+        var bob_list = store.list_authorized (db, policy, bob_principal);
+        assert (bob_list.length == 1 && bob_list[0].id == bob_png.id);
+        assert (policy.can_access_record (db, alice_principal, MediaStore.model (), "download", alice_pdf.id));
+        assert (!policy.can_access_record (db, alice_principal, MediaStore.model (), "download", bob_png.id));
+        assert (!policy.can_access_record (db, bob_principal, MediaStore.model (), "download", alice_pdf.id));
+
+        // Cross-owner delete denied.
+        bool denied = false;
+        try {
+            store.remove_authorized (db, policy, alice_principal, bob_png.id);
+        } catch (MediaError.ACCESS_DENIED error) {
+            denied = true;
+        }
+        assert (denied);
+        assert (store.find (db, bob_png.id) != null);
+
+        // 4. Atomic deletion removes SQL row and disk file.
+        assert (store.remove_authorized (db, policy, alice_principal, alice_pdf.id));
+        assert (store.find (db, alice_pdf.id) == null);
+        bool missing_file = false;
+        try {
+            backend.read_bytes (alice_pdf.storage_key);
+        } catch (MediaError.NOT_FOUND error) {
+            missing_file = true;
+        }
+        assert (missing_file);
+
+        // 5. Orphan cleanup removes unreferenced files and stale .tmp files while preserving Bob's PNG.
+        string orphan_key = "ab/" + string.nfill (64, 'a');
+        backend.write_bytes (orphan_key, new Bytes ("orphelin".data));
+        FileUtils.set_contents (Path.build_filename (dir, "ab", ".tmp-stale"), "tmp");
+        assert (store.cleanup_orphans (db) == 2);
+        assert (backend.list_keys ().length == 1);
+        assert (store.read_data (bob_png).compare (new Bytes (png_raw)) == 0);
+    } finally {
+        delete_tree (dir);
+    }
+}
+
+private void check_i18n () {
+    try {
+        assert (I18n.normalize_locale ("fr_FR") == "fr-fr");
+        assert (I18n.normalize_locale ("EN-us") == "en-us");
+        assert (I18n.normalize_locale ("../fr") == null);
+        assert (I18n.normalize_locale ("") == null);
+
+        string[] supported = { "fr", "en" };
+        assert (I18n.negotiate ("en-US;q=0.8, fr-CA;q=0.9", supported, "fr") == "fr");
+        assert (I18n.negotiate ("de-DE, en-GB;q=0.7", supported, "fr") == "en");
+        assert (I18n.negotiate ("fr;q=0, en;q=0.4", supported, "fr") == "en");
+        assert (I18n.negotiate ("fr-FR", supported, "fr", "en-US") == "en");
+        assert (I18n.negotiate ("ja-JP", supported, "fr") == "fr");
+
+        var catalog = new MessageCatalog ("fr");
+        catalog.load_json ("fr", """{
+            "hello": "Bonjour {name}",
+            "only_fr": "Texte français",
+            "items": { "one": "{count} article", "other": "{count} articles" },
+            "messages": { "zero": "Aucun message", "one": "1 message", "other": "{count_formatted} messages" }
+        }""");
+        catalog.load_json ("en", """{
+            "hello": "Hello {name}",
+            "items": { "one": "{count} item", "other": "{count} items" },
+            "messages": { "zero": "No messages", "one": "1 message", "other": "{count_formatted} messages" }
+        }""");
+
+        var fr = catalog.translator ("fr-CA");
+        var en = catalog.translator ("en-US");
+        assert (fr.locale == "fr");
+        assert (en.locale == "en");
+
+        // French cardinal plural: 0 and 1 are ONE ("0 article", "1 article"), 2 is OTHER ("2 articles").
+        assert (fr.n ("items", 0) == "0 article");
+        assert (fr.n ("items", 1) == "1 article");
+        assert (fr.n ("items", 2) == "2 articles");
+        // English cardinal plural: 0 is OTHER ("0 items"), 1 is ONE ("1 item"), 2 is OTHER ("2 items").
+        assert (en.n ("items", 0) == "0 items");
+        assert (en.n ("items", 1) == "1 item");
+        assert (en.n ("items", 2) == "2 items");
+
+        // Explicit zero form + count_formatted interpolation.
+        assert (fr.n ("messages", 0) == "Aucun message");
+        assert (fr.n ("messages", 1234) == "1\u202f234 messages");
+        assert (en.n ("messages", 0) == "No messages");
+        assert (en.n ("messages", 1234) == "1,234 messages");
+
+        // Placeholder formatting & fallback to default locale / raw key.
+        assert (fr.format ("hello", { "name", "Camille" }) == "Bonjour Camille");
+        assert (en.format ("hello", { "name", "Camille" }) == "Hello Camille");
+        assert (en.t ("only_fr") == "Texte français");
+        assert (en.t ("missing.key") == "missing.key");
+
+        // Basic locale-aware number & date formatting.
+        assert (fr.format_integer (1234567) == "1\u202f234\u202f567");
+        assert (en.format_integer (1234567) == "1,234,567");
+        assert (fr.format_decimal (1250.5, 2) == "1\u202f250,50");
+        assert (en.format_decimal (1250.5, 2) == "1,250.50");
+        var dt = new DateTime.utc (2026, 12, 26, 9, 5, 0);
+        assert (fr.format_date (dt) == "26/12/2026");
+        assert (en.format_date (dt) == "2026-12-26");
+        assert (I18n.format_date ("en-US", dt) == "12/26/2026");
+        assert (I18n.format_date ("en-GB", dt) == "26/12/2026");
+        assert (fr.format_datetime (dt) == "26/12/2026 09:05");
+
+        // Custom plural rule (e.g. Polish-like few form).
+        catalog.add_plural_form ("pl", "files", PluralForm.ONE, "{count} plik");
+        catalog.add_plural_form ("pl", "files", PluralForm.FEW, "{count} pliki");
+        catalog.add_plural_form ("pl", "files", PluralForm.OTHER, "{count} plików");
+        catalog.set_plural_rule ("pl", n => {
+            if (n == 1)
+                return PluralForm.ONE;
+            int64 mod10 = n % 10;
+            int64 mod100 = n % 100;
+            if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14))
+                return PluralForm.FEW;
+            return PluralForm.OTHER;
+        });
+        var pl = catalog.translator ("pl");
+        assert (pl.n ("files", 1) == "1 plik");
+        assert (pl.n ("files", 3) == "3 pliki");
+        assert (pl.n ("files", 5) == "5 plików");
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+}
+
 public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/render/modes", render_modes);
@@ -2282,6 +2720,10 @@ public int main (string[] args) {
     Test.add_func ("/database/migration-plans-and-backup",
         () => check_database_in_isolation (check_migration_plans_and_backup));
     Test.add_func ("/authorization/transversal-policy", transversal_authz);
+    Test.add_func ("/jobs/durable-queue", () => check_database_in_isolation (check_jobs_queue));
+    Test.add_func ("/jobs/background-polling", check_jobs_background_polling);
+    Test.add_func ("/media/storage-and-policy", () => check_database_in_isolation (check_media_storage));
+    Test.add_func ("/i18n/catalog-plurals-negotiation", check_i18n);
     Test.add_func ("/database/nested-relations", () => check_database_in_isolation ((db) => check_nested_relations (db)));
     Test.add_func ("/database/schema-migrations/fresh", () => schema_migrations (false));
     Test.add_func ("/database/schema-migrations/upgrade", () => schema_migrations (true));

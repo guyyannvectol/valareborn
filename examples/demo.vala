@@ -263,6 +263,86 @@ private void add_project_routes (ValaReborn.Application app, string nav) throws 
     }).use (request_id);
 }
 
+private string json_quote (string value) {
+    var out_buf = new StringBuilder ("\"");
+    for (int i = 0; i < value.length; i++) {
+        char c = value[i];
+        switch (c) {
+            case '"': out_buf.append ("\\\""); break;
+            case '\\': out_buf.append ("\\\\"); break;
+            case '\n': out_buf.append ("\\n"); break;
+            case '\r': out_buf.append ("\\r"); break;
+            case '\t': out_buf.append ("\\t"); break;
+            default: out_buf.append_c (c); break;
+        }
+    }
+    out_buf.append_c ('"');
+    return out_buf.str;
+}
+
+private MessageCatalog build_demo_catalog () throws I18nError {
+    var catalog = new MessageCatalog ("fr");
+    catalog.load_json ("fr", """{
+        "title": "Suivi multilingue",
+        "greeting": "Bonjour {name}",
+        "total": "Montant : {amount} €",
+        "updated": "Mise à jour : {date}",
+        "add": "Ajouter",
+        "reset": "Réinitialiser",
+        "items": {
+            "one": "{count} article",
+            "other": "{count} articles"
+        }
+    }""");
+    catalog.load_json ("en", """{
+        "title": "Multilingual tracker",
+        "greeting": "Hello {name}",
+        "total": "Amount: {amount} EUR",
+        "updated": "Updated: {date}",
+        "add": "Add",
+        "reset": "Reset",
+        "items": {
+            "one": "{count} item",
+            "other": "{count} items"
+        }
+    }""");
+    return catalog;
+}
+
+private void add_i18n_routes (ValaReborn.Application app) throws Error {
+    var catalog = build_demo_catalog ();
+    unowned ValaReborn.Application application = app;
+    app.add_route ("/i18n/", { "GET", "HEAD" }, request => {
+        var tr = catalog.for_request (request);
+        int64 count = 0;
+        string? raw_count = request.query_param ("count");
+        if (raw_count != null)
+            int64.try_parse (raw_count, out count);
+        if (count < 0)
+            count = 0;
+        string name = request.query_param ("name") ?? "Atelier";
+        application.respond_page (request.message, tr.t ("title") + " — ValaReborn",
+            new ValaReborn.Mount (new LocalizedNotice (catalog, tr.locale, name, count),
+                RenderMode.INTERACTIVE_SERVER),
+            RenderMode.INTERACTIVE_SERVER, 200, tr.locale);
+    }).use (I18n.locale_middleware (catalog));
+
+    app.add_route ("/api/i18n/resume/", { "GET" }, request => {
+        var tr = catalog.for_request (request);
+        int64 count = 0;
+        string? raw_count = request.query_param ("count");
+        if (raw_count != null)
+            int64.try_parse (raw_count, out count);
+        var dt = new DateTime.utc (2026, 12, 26, 14, 30, 0);
+        string body = "{\"locale\":%s,\"items\":%s,\"formatted_count\":%s,\"formatted_date\":%s}".printf (
+            json_quote (tr.locale),
+            json_quote (tr.n ("items", count)),
+            json_quote (tr.format_integer (count)),
+            json_quote (tr.format_date (dt)));
+        request.respond (200, "application/json; charset=utf-8", body);
+    }).use (I18n.locale_middleware (catalog));
+}
+
 private ValaReborn.Application demo (bool development) throws Error {
     var app = new ValaReborn.Application ();
     app.render_mode = RenderMode.INTERACTIVE_SERVER;
@@ -304,6 +384,7 @@ private ValaReborn.Application demo (bool development) throws Error {
         + "<a href=\"/admin/projects/\" data-vr-full-load>Admin : projets</a>"
         + "<a href=\"/admin/tags/\" data-vr-full-load>Admin : étiquettes</a></nav>";
     add_project_routes (app, nav);
+    add_i18n_routes (app);
     add_form_demo (app);
     app.add_page ("/", "ValaReborn", () => new ValaReborn.Mount (
         new Html (nav + "<h1>ValaReborn</h1><p>Le compteur hérite du mode global : serveur interactif.</p>"),
@@ -425,7 +506,9 @@ private void migrate_database (Database database) throws DatabaseError {
             new SchemaOperation.rename_column ("projects", "name", "title"),
             new SchemaOperation.create_index ("projects", "projects_title_idx", { "title" })
         }),
-        AdminAudit.migration (8)
+        AdminAudit.migration (8),
+        JobQueue.migration (9),
+        MediaStore.migration (10)
     });
 }
 
@@ -456,7 +539,7 @@ private void admin (ValaReborn.Application app) throws Error {
             return new Filter[] { new Filter ("name", session.username) };
         }, true));
 
-    // Shared authorization policy across admin bulk actions and HTTP API routes.
+    // Shared authorization policy across admin bulk actions, HTTP API routes, jobs and media.
     var shared_policy = new AccessPolicy ();
     shared_policy.allow_scope ("tasks", (principal, resource, action) => {
         if (principal.kind != PrincipalKind.ADMIN || principal.admin_session == null)
@@ -467,6 +550,18 @@ private void admin (ValaReborn.Application app) throws Error {
             return new Filter[0];
         return new Filter[] { new Filter ("project_id.title", principal.identifier) };
     });
+    shared_policy.allow_scope (MediaStore.RESOURCE_NAME, (principal, resource, action) => {
+        if (principal.kind != PrincipalKind.ADMIN || principal.admin_session == null)
+            return null;
+        if (!principal.allows_permission ("media." + action))
+            return null;
+        if (principal.allows_permission ("media.all"))
+            return new Filter[0];
+        return new Filter[] {
+            new Filter ("scope", "receipts"),
+            new Filter ("owner_identifier", principal.identifier)
+        };
+    });
     var tasks_policy = shared_policy.for_admin (tasks, true);
     tasks_policy.add_bulk_action (new AdminBulkAction ("mark_done", "Marquer comme terminées", "update",
         (db, model, id, session) => {
@@ -475,6 +570,38 @@ private void admin (ValaReborn.Application app) throws Error {
         }));
     tasks_policy.add_bulk_action (new AdminBulkAction.delete ());
     mount_admin_with_policy (app, "/admin/taches-politique/", database, tasks, auth, tasks_policy);
+
+    PrincipalResolver resolve_admin_principal = request => {
+        try {
+            string? token = AdminAuth.session_token (request.message);
+            if (token == null) {
+                string? auth_header = request.message.get_request_headers ().get_one ("Authorization");
+                if (auth_header != null && auth_header.has_prefix ("Bearer "))
+                    token = auth_header.substring ("Bearer ".length);
+            }
+            var session = new AuthStore (database).find_session (token);
+            return session == null ? null : new AccessPrincipal.from_admin (session);
+        } catch (DatabaseError error) {
+            return null;
+        }
+    };
+
+    var job_queue = new JobQueue ("demo-worker");
+    job_queue.register ("confirm_task", (conn, job) => {
+        string[] parts = job.payload.split (":", 2);
+        int64 task_id = 0;
+        if (parts.length != 2 || !int64.try_parse (parts[0], out task_id) || task_id <= 0)
+            throw new JobError.INVALID_VALUE ("Charge utile de confirmation invalide");
+        string note = "Confirmation envoyée à " + parts[1];
+        conn.query ("UPDATE tasks SET notes = $1 WHERE id = $2", { note, task_id.to_string () });
+    });
+
+    string? media_dir = Environment.get_variable ("VR_MEDIA_DIR");
+    if (media_dir == null || media_dir == "") {
+        string sqlite_path = Environment.get_variable ("VR_SQLITE") ?? "valareborn.db";
+        media_dir = Path.build_filename (Path.get_dirname (sqlite_path), "valareborn-media");
+    }
+    var media_store = new MediaStore (new LocalMediaBackend (media_dir), 2 * 1024 * 1024);
 
     app.add_route ("/api/politique/taches/", { "GET" }, request => {
         try {
@@ -496,20 +623,7 @@ private void admin (ValaReborn.Application app) throws Error {
         } catch (DatabaseError error) {
             request.respond (500, "application/json", "{\"error\":\"Erreur SQL\"}");
         }
-    }).use (shared_policy.guard_route (request => {
-        try {
-            string? token = AdminAuth.session_token (request.message);
-            if (token == null) {
-                string? auth_header = request.message.get_request_headers ().get_one ("Authorization");
-                if (auth_header != null && auth_header.has_prefix ("Bearer "))
-                    token = auth_header.substring ("Bearer ".length);
-            }
-            var session = new AuthStore (database).find_session (token);
-            return session == null ? null : new AccessPrincipal.from_admin (session);
-        } catch (DatabaseError error) {
-            return null;
-        }
-    }, "tasks", "view"));
+    }).use (shared_policy.guard_route (request => resolve_admin_principal (request), "tasks", "view"));
     app.add_route ("/api/politique/taches/{id}/", { "GET" }, request => {
         try {
             int64 task_id;
@@ -526,29 +640,158 @@ private void admin (ValaReborn.Application app) throws Error {
                 request.respond (404, "application/json", "{\"error\":\"Introuvable\"}");
                 return;
             }
-            request.respond (200, "application/json",
-                "{\"id\":%s,\"done\":%s}".printf (row.get (0), row.get_boolean (2) == true ? "true" : "false"));
+            var note_rows = database.query ("SELECT notes FROM tasks WHERE id = $1", { task_id.to_string () });
+            string? note = note_rows.length == 0 ? null : note_rows[0].get (0);
+            string body = "{\"id\":%" + int64.FORMAT + ",\"done\":%s,\"notes\":%s}";
+            request.respond (200, "application/json; charset=utf-8", body.printf (
+                task_id, row.get_boolean (2) == true ? "true" : "false",
+                note == null ? "null" : json_quote (note)));
         } catch (DatabaseError error) {
             request.respond (500, "application/json", "{\"error\":\"Erreur SQL\"}");
         }
-    }).use (shared_policy.guard_route (request => {
+    }).use (shared_policy.guard_route (request => resolve_admin_principal (request), "tasks", "view", "id"));
+
+    app.add_route ("/api/politique/taches/{id}/confirmer/", { "POST" }, request => {
         try {
-            string? token = AdminAuth.session_token (request.message);
-            if (token == null) {
-                string? auth_header = request.message.get_request_headers ().get_one ("Authorization");
-                if (auth_header != null && auth_header.has_prefix ("Bearer "))
-                    token = auth_header.substring ("Bearer ".length);
+            int64 task_id;
+            if (!int64.try_parse (request.param ("id") ?? "", out task_id) || task_id <= 0) {
+                request.respond (400, "application/json", "{\"error\":\"Identifiant invalide\"}");
+                return;
             }
-            var session = new AuthStore (database).find_session (token);
-            return session == null ? null : new AccessPrincipal.from_admin (session);
+            if (!shared_policy.can_access_record (database, request.principal, tasks, "update", task_id)) {
+                request.respond (403, "application/json", "{\"error\":\"Accès refusé\"}");
+                return;
+            }
+            string key = "confirm-task-" + task_id.to_string ();
+            int64? job_id = null;
+            database.transaction (conn => {
+                conn.query ("UPDATE tasks SET done = 1 WHERE id = $1", { task_id.to_string () });
+                try {
+                    job_id = JobQueue.enqueue (conn, "confirm_task",
+                        "%s:%s".printf (task_id.to_string (), request.principal.identifier),
+                        new JobOptions (key, 3));
+                } catch (JobError error) {
+                    throw new DatabaseError.INVALID_VALUE (error.message);
+                }
+            });
+            bool deduplicated = job_id == null;
+            int64 resolved_id = job_id ?? (JobQueue.find_by_key (database, "confirm_task", key)?.id ?? 0);
+            string job_json = "{\"job_id\":%" + int64.FORMAT + ",\"deduplicated\":%s}";
+            request.respond (deduplicated ? 200 : 201, "application/json",
+                job_json.printf (resolved_id, deduplicated ? "true" : "false"));
         } catch (DatabaseError error) {
-            return null;
+            request.respond (500, "application/json", "{\"error\":\"Erreur SQL\"}");
         }
-    }, "tasks", "view", "id"));
+    }).use (shared_policy.guard_route (request => resolve_admin_principal (request), "tasks", "update", "id"));
+
+    app.add_route ("/api/politique/jobs/drain/", { "POST" }, request => {
+        try {
+            int processed = job_queue.drain (database);
+            request.respond (200, "application/json", "{\"processed\":%d}".printf (processed));
+        } catch (DatabaseError error) {
+            request.respond (500, "application/json", "{\"error\":\"Erreur SQL\"}");
+        }
+    }).use (shared_policy.guard_route (request => resolve_admin_principal (request), "tasks", "update"));
+
+    app.add_route ("/api/politique/justificatifs/", { "GET", "POST" }, request => {
+        try {
+            if (request.message.get_method () == "GET") {
+                var items = media_store.list_authorized (database, shared_policy, request.principal, "view");
+                var json = new StringBuilder ("[");
+                for (uint i = 0; i < items.length; i++) {
+                    if (i != 0)
+                        json.append_c (',');
+                    json.append_printf ("{\"id\":%" + int64.FORMAT
+                        + ",\"original_name\":%s,\"content_type\":%s,\"size_bytes\":%" + int64.FORMAT + "}",
+                        items[i].id, json_quote (items[i].original_name),
+                        json_quote (items[i].content_type), items[i].size_bytes);
+                }
+                json.append_c (']');
+                request.respond (200, "application/json; charset=utf-8", json.str);
+                return;
+            }
+            if (!shared_policy.can (request.principal, MediaStore.RESOURCE_NAME, "upload")) {
+                request.respond (403, "application/json", "{\"error\":\"Accès refusé\"}");
+                return;
+            }
+            uint form_status;
+            var form = FormData.read_with_limit (request.message, FormEncoding.MULTIPART,
+                2 * 1024 * 1024 + 4096, out form_status);
+            if (form == null) {
+                request.respond (form_status, "application/json", "{\"error\":\"Envoi multipart invalide\"}");
+                return;
+            }
+            var file = form.lookup_file ("file");
+            if (file == null) {
+                request.respond (400, "application/json", "{\"error\":\"Fichier manquant\"}");
+                return;
+            }
+            var record = media_store.save_upload (database, "receipts", request.principal.identifier, file);
+            string body = "{\"id\":%" + int64.FORMAT
+                + ",\"original_name\":%s,\"content_type\":%s,\"size_bytes\":%" + int64.FORMAT + ",\"sha256\":%s}";
+            request.respond (201, "application/json; charset=utf-8", body.printf (
+                record.id, json_quote (record.original_name), json_quote (record.content_type),
+                record.size_bytes, json_quote (record.sha256)));
+        } catch (MediaError error) {
+            uint status = 400;
+            if (error is MediaError.TOO_LARGE)
+                status = 413;
+            else if (error is MediaError.UNSUPPORTED_TYPE)
+                status = 415;
+            else if (error is MediaError.ACCESS_DENIED)
+                status = 403;
+            request.respond (status, "application/json", "{\"error\":\"Média refusé\"}");
+        } catch (DatabaseError error) {
+            request.respond (500, "application/json", "{\"error\":\"Erreur SQL\"}");
+        }
+    }).use (shared_policy.guard_route (request => resolve_admin_principal (request),
+        MediaStore.RESOURCE_NAME, "view"));
+
+    app.add_route ("/api/politique/justificatifs/{id}/", { "GET", "DELETE" }, request => {
+        int64 media_id;
+        if (!int64.try_parse (request.param ("id") ?? "", out media_id) || media_id <= 0) {
+            request.respond (400, "application/json", "{\"error\":\"Identifiant invalide\"}");
+            return;
+        }
+        if (request.message.get_method () == "GET") {
+            media_store.serve_download (request, database, shared_policy, media_id, "download", true);
+            return;
+        }
+        try {
+            bool deleted = media_store.remove_authorized (database, shared_policy, request.principal,
+                media_id, "delete");
+            if (!deleted)
+                request.respond (404, "application/json", "{\"error\":\"Introuvable\"}");
+            else
+                request.message.set_status (204, null);
+        } catch (MediaError error) {
+            if (error is MediaError.ACCESS_DENIED) {
+                if (request.principal == null || request.principal.kind == PrincipalKind.ANONYMOUS)
+                    request.respond (401, "application/json", "{\"error\":\"Authentification requise\"}");
+                else
+                    request.respond (403, "application/json", "{\"error\":\"Accès refusé\"}");
+            } else {
+                request.respond (500, "application/json", "{\"error\":\"Erreur de suppression\"}");
+            }
+        } catch (DatabaseError error) {
+            request.respond (500, "application/json", "{\"error\":\"Erreur SQL\"}");
+        }
+    }).use (request => {
+        request.principal = resolve_admin_principal (request) ?? new AccessPrincipal.anonymous ();
+        return true;
+    });
 
     if (Environment.get_variable ("VR_DB_METRICS") == "1") {
         app.add_route ("/_demo/db-metrics", { "GET" }, request => {
             request.respond (200, "text/plain; version=0.0.4; charset=utf-8", executor.format_metrics ());
+        });
+        app.add_route ("/_demo/job-metrics", { "GET" }, request => {
+            try {
+                request.respond (200, "text/plain; version=0.0.4; charset=utf-8",
+                    job_queue.format_metrics (database));
+            } catch (DatabaseError error) {
+                request.respond (500, "text/plain; charset=utf-8", "Erreur SQL");
+            }
         });
     }
 }

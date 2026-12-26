@@ -861,6 +861,32 @@ Pour préparer et contrôler une mise à niveau :
   SQLite et PostgreSQL (avec resynchronisation des séquences PostgreSQL), et
   `db.backup_sqlite (path)` crée une copie SQLite cohérente via `VACUUM INTO`.
 
+## Tâches différées durables et stockage de médias
+
+Ajoutez `JobQueue.migration (version)` (table `vr_jobs`) pour planifier des
+tâches de fond dans la même transaction que vos données métier :
+
+```vala
+database.transaction (conn => {
+    int64 id = orders.insert (conn, { reference, "0" });
+    JobQueue.enqueue (conn, "confirm_order", id.to_string (),
+        new JobOptions ("confirm-" + id.to_string (), 5));
+});
+```
+
+L’index unique partiel `(kind, idempotency_key)` évite les doublons lors d’une
+relance. Les travailleurs prennent les tâches avec `FOR UPDATE SKIP LOCKED`
+sur PostgreSQL et `BEGIN IMMEDIATE` sur SQLite, réessaient avec un backoff
+exponentiel borné, basculent en état `DEAD` après `max_attempts` (`retry_dead`
+permet de les relancer) et exposent leurs métriques via `format_metrics (db)`.
+`queue.start (db, executor)` exécute la file sans bloquer la boucle HTTP.
+
+Ajoutez `MediaStore.migration (version)` (table `vr_media`) avec
+`new LocalMediaBackend (dossier)` pour stocker des fichiers sous clés opaques
+shardées avec contrôle de taille et de signatures MIME (`detect_mime`),
+téléchargement privé filtré par `AccessPolicy` (`serve_download`,
+`remove_authorized`) et nettoyage des fichiers orphelins (`cleanup_orphans`).
+
 ## SQL direct
 
 Pour une requête qui traverse une relation plusieurs-à-plusieurs ou utilise une sous-requête libre, utilisez `db.query (sql, values)`. Employez les paramètres `$1`, `$2`, etc. sur les deux moteurs. Ces appels sont synchrones. Pour exécuter un travail SQL hors de la boucle serveur, utilisez `Application.run_database` avec un `DatabaseExecutor` et la connexion fournie au travail. Copiez les entrées avant de lancer le travail ; ne transférez ni le message libsoup ni une connexion ouverte au thread.

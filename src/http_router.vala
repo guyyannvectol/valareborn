@@ -11,7 +11,8 @@ namespace ValaReborn {
 
     public class HttpRequest : Object {
         public Soup.ServerMessage message { get; private set; }
-        public AccessPrincipal? principal { get; internal set; }
+        public AccessPrincipal? principal { get; set; }
+        public string? locale { get; set; }
         private HashTable<string, string> parameters;
 
         internal HttpRequest (Soup.ServerMessage message, owned HashTable<string, string> parameters) {
@@ -23,8 +24,26 @@ namespace ValaReborn {
             return parameters.lookup (name);
         }
 
+        /** Return a decoded UTF-8 query string parameter, or null if absent or invalid. */
+        public string? query_param (string name) {
+            string? query = message.get_uri ().get_query ();
+            if (query == null || query == "")
+                return null;
+            try {
+                var parsed = Uri.parse_params (query, -1, "&", UriParamsFlags.WWW_FORM);
+                string? value = parsed.lookup (name);
+                return value != null && value.validate () ? value : null;
+            } catch (UriError error) {
+                return null;
+            }
+        }
+
         public void respond (uint status, string content_type, string body) {
             Application.respond (message, status, content_type, body);
+        }
+
+        public void respond_bytes (uint status, string content_type, Bytes body) {
+            Application.respond_bytes (message, status, content_type, body);
         }
     }
 

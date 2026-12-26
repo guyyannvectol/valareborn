@@ -38,9 +38,12 @@ s’applique à tout le corps, y compris les fichiers et leurs en-têtes.
   les booléens en `"1"` ou `"0"` pour `FormSchema`. Les clés en double,
   valeurs nulles, tableaux et objets imbriqués sont rejetés.
 - Les fichiers multipart sont accessibles par `data.lookup_file (nom)`.
-  Le contenu `bytes` reste en mémoire. Le nom et le type MIME sont fournis
-  par le client ; choisissez vous-même le chemin de stockage et vérifiez
-  le contenu avant de l’utiliser.
+  Pour accepter des fichiers plus volumineux sur une route dédiée, utilisez
+  `FormData.read_with_limit (message, FormEncoding.MULTIPART, max_bytes, out status)`.
+  Le nom et le type MIME sont fournis par le client : utilisez `MediaStore`
+  et `LocalMediaBackend` pour vérifier le contenu (taille et signature MIME),
+  stocker sous clé opaque et servir les téléchargements privés avec
+  `AccessPolicy`.
 
 ## Renvoyer les erreurs
 

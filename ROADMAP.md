@@ -127,9 +127,34 @@ proposés jusqu’à la 1.0.
   atomiques avec contrôle individuel par enregistrement et journalisation dans
   `AdminAudit` (`tests/core.vala`, `tests/authz_bulk.py`).
 
-Prochaine étape (0.19.0–0.20.0) : tâches différées durables après commit,
-stockage de médias avec politiques d’accès et nettoyage, et internationalisation
-avec pluriels, avant le durcissement pré-1.0.
+Prochaine étape (0.20.0 / pré-1.0) : durcissement pré-1.0 (corrélation
+observabilité HTTP/événement/SQL, matrice de compatibilité, mesures
+reproductibles de charge, tests de défaillance multi-instance, politique de
+dépréciation, documentation des dépendances facultatives/sauvegardes/diagnostic
+et gel des API v1.0.0).
+
+## Ajouts de la 0.19.0 : tâches différées durables, stockage de médias et internationalisation
+
+- **Tâches différées durables après commit** : `JobQueue` (`vr_jobs`,
+  `JobQueue.migration`) planifie dans la même transaction que la donnée métier,
+  déduplique par clé d’idempotence (`(kind, idempotency_key)`), verrouille les
+  tâches entre travailleurs (`FOR UPDATE SKIP LOCKED` sur PostgreSQL,
+  `BEGIN IMMEDIATE` sur SQLite), applique un backoff exponentiel borné, suit
+  les échecs en dead-letter (`retry_dead`, `reap_expired`, `purge_completed`)
+  et expose des métriques Prometheus (`format_metrics`, `format_queue_metrics`).
+- **Stockage de médias sûr et politique d’accès partagée** : `MediaStore`
+  (`vr_media`, `MediaStore.migration`) et `LocalMediaBackend` stockent les
+  fichiers sous clés opaques shardées avec écriture atomique, vérification de
+  taille et de signatures MIME (`detect_mime`), zéro traversée de chemin,
+  téléchargement et suppression gouvernés par `AccessPolicy`
+  (`serve_download`, `list_authorized`, `remove_authorized`) et nettoyage des
+  orphelins (`cleanup_orphans`).
+- **Internationalisation (i18n)** : `MessageCatalog`, `Translator` et `I18n`
+  prennent en charge les catalogues JSON/Vala, les pluriels français/anglais
+  et règles personnalisées, la négociation (`Accept-Language` et choix
+  explicite via `I18n.locale_middleware`) et le formatage des nombres et dates
+  dans les routes HTTP et les composants `.vr` (`examples/localized_notice.vr`,
+  `/i18n/`, `tests/core.vala`, `tests/jobs_media_i18n.py`).
 
 ## Limites connues
 
@@ -142,9 +167,8 @@ avec pluriels, avant le durcissement pré-1.0.
   métriques SQL exposées sont celles de la démonstration.
 - Le rechargement automatique est prévu pour Linux et WSL 2 ; le code natif
   n’est pas remplacé à chaud.
-- Absents du périmètre actuel : i18n, tâches de fond, stockage de médias,
-  recherche plein texte, conteneur d’injection de dépendances et rendu en
-  streaming.
+- Absents du périmètre actuel : recherche plein texte, conteneur d’injection
+  de dépendances et rendu en streaming.
 
 ## Historique
 

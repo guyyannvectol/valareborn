@@ -12,7 +12,7 @@ namespace ValaReborn {
         public string? content_type { get; private set; }
         public Bytes bytes { get; private set; }
 
-        internal FormFile (string filename, string? content_type, Bytes bytes) {
+        public FormFile (string filename, string? content_type, Bytes bytes) {
             this.filename = filename;
             this.content_type = content_type;
             this.bytes = bytes;
@@ -54,8 +54,15 @@ namespace ValaReborn {
         }
 
         public static FormData? read_with_encodings (Soup.ServerMessage message, FormEncoding allowed, out uint status) {
+            return read_with_limit (message, allowed, MAX_BODY_BYTES, out status);
+        }
+
+        /** Read form or multipart data with a custom body size limit (up to 100 MiB). */
+        public static FormData? read_with_limit (Soup.ServerMessage message, FormEncoding allowed,
+                                                 int64 max_bytes, out uint status) {
+            int64 limit = max_bytes < 1 ? MAX_BODY_BYTES : (max_bytes > 100 * 1024 * 1024 ? 100 * 1024 * 1024 : max_bytes);
             var body = message.get_request_body ();
-            if (body.length > MAX_BODY_BYTES) {
+            if (body.length > limit) {
                 status = 413;
                 return null;
             }

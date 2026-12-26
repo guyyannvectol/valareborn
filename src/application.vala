@@ -46,6 +46,7 @@ namespace ValaReborn {
         public bool pwa { get; set; }
         public string? development_revision { get; set; }
         public bool document_main_landmark { get; set; default = true; }
+        public string default_language { get; set; default = "fr"; }
 
         /** Provide trusted additional head markup, for both served and exported pages. */
         public void set_document_head (owned DocumentHead? head) {
@@ -204,7 +205,7 @@ namespace ValaReborn {
                 if (!Regex.match_simple ("^/(?:[a-zA-Z0-9_-]+/)*\\z", path))
                     throw new IOError.INVALID_ARGUMENT ("Les routes exportées doivent finir par / : " + path);
                 var page = render_page (route.factory (), route.mode, true);
-                string html = document (route.title, route.mode, page, null, true);
+                string html = document (route.title, route.mode, page, null, true, default_language);
                 files.insert (path + "index.html", new Bytes (html.data));
             }
             foreach (unowned string path in assets.get_keys ()) {
@@ -226,14 +227,21 @@ namespace ValaReborn {
             message.set_status (status, null);
         }
 
+        public static void respond_bytes (Soup.ServerMessage message, uint status, string type, Bytes body) {
+            message.set_response (type, Soup.MemoryUse.COPY, body.get_data ());
+            message.set_status (status, null);
+        }
+
         private RenderedPage render_page (Mount root, RenderMode? mode, bool exporting) throws RenderError {
             return new Renderer (assets, exporting, !exporting && development_revision != null)
                 .render (root, mode ?? render_mode);
         }
 
-        private string document (string title, RenderMode? mode, RenderedPage page, string? ticket, bool exporting) {
+        private string document (string title, RenderMode? mode, RenderedPage page, string? ticket,
+                                 bool exporting, string? language = null) {
             bool navigate = enhanced_navigation && !exporting && mode != RenderMode.STATIC;
-            var html = new StringBuilder ("<!doctype html><html lang=\"fr\"><head>");
+            string lang = I18n.normalize_locale (language) ?? I18n.normalize_locale (default_language) ?? "fr";
+            var html = new StringBuilder ("<!doctype html><html lang=\"" + lang + "\"><head>");
             html.append ("<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
             html.append_printf ("<title>%s</title>", Markup.escape_text (title));
             string? revision = exporting || development_revision == null
@@ -307,7 +315,7 @@ namespace ValaReborn {
 
         /** Render an HTML response from an HTTP handler, including non-200 form responses. */
         public void respond_page (Soup.ServerMessage message, string title, Mount root,
-                                  RenderMode? mode = null, uint status = 200) {
+                                  RenderMode? mode = null, uint status = 200, string? language = null) {
             message.get_response_headers ().replace ("Cache-Control", "no-store");
             try {
                 var page = render_page (root, mode, false);
@@ -326,7 +334,8 @@ namespace ValaReborn {
                     page.expires_at = get_monotonic_time () + 30 * TimeSpan.SECOND;
                     pending.insert (ticket, page);
                 }
-                respond (message, status, "text/html; charset=utf-8", document (title, mode, page, ticket, false));
+                respond (message, status, "text/html; charset=utf-8",
+                    document (title, mode, page, ticket, false, language));
             } catch (Error error) {
                 warning ("%s : %s", message.get_uri ().get_path (), error.message);
                 respond (message, 500, "text/plain; charset=utf-8", "Impossible de rendre la page");

@@ -1,0 +1,49 @@
+@component LocalizedNotice
+
+<section data-vr-locale="{{ tr.locale }}">
+  <h1>{{ tr.t ("title") }}</h1>
+  <p data-vr-greeting="1">{{ tr.format ("greeting", { "name", recipient }) }}</p>
+  <output role="status" data-vr-count="1">{{ tr.n ("items", item_count) }}</output>
+  <p data-vr-total="1">{{ tr.format ("total", { "amount", tr.format_decimal (item_count * unit_price, 2) }) }}</p>
+  <p data-vr-date="1">{{ tr.format ("updated", { "date", tr.format_date (reference_date) }) }}</p>
+  <div>
+    <button type="button" @onclick="add_item" data-vr-action="add">{{ tr.t ("add") }}</button>
+    <button type="button" @onclick="reset_items" data-vr-action="reset">{{ tr.t ("reset") }}</button>
+    <button type="button" @onclick="switch_french" data-vr-action="fr">Français</button>
+    <button type="button" @onclick="switch_english" data-vr-action="en">English</button>
+  </div>
+</section>
+
+@code {
+    private ValaReborn.MessageCatalog catalog;
+    private ValaReborn.Translator tr;
+    private string recipient;
+    private int64 item_count;
+    private double unit_price = 1250.50;
+    private DateTime reference_date;
+
+    public LocalizedNotice (ValaReborn.MessageCatalog catalog, string locale,
+                            string recipient = "Atelier", int64 initial_count = 0) {
+        this.catalog = catalog;
+        this.tr = catalog.translator (locale);
+        this.recipient = recipient;
+        this.item_count = initial_count;
+        this.reference_date = new DateTime.utc (2026, 12, 26, 14, 30, 0);
+    }
+
+    private void add_item () {
+        item_count++;
+    }
+
+    private void reset_items () {
+        item_count = 0;
+    }
+
+    private void switch_french () {
+        tr = catalog.translator ("fr");
+    }
+
+    private void switch_english () {
+        tr = catalog.translator ("en");
+    }
+}

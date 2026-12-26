@@ -20,7 +20,7 @@ framework = static_library('valareborn',
   'src/admin_auth.vala', 'src/admin.vala', 'src/channels.vala', 'src/database_executor.vala', 'src/forms.vala',
   'src/development.vala', 'src/model_snapshot.vala', 'src/public_accounts.vala', 'src/account_mail.vala',
   'src/circuits.vala', 'src/private_circuits.vala', 'src/admin_policy.vala', 'src/column_change.vala',
-  'src/migration_plan.vala', 'src/authorization.vala',
+  'src/migration_plan.vala', 'src/authorization.vala', 'src/jobs.vala', 'src/media.vala', 'src/i18n.vala',
   runtime_resources,
   dependencies: core_dependencies,
   include_directories: include_directories('.'),
@@ -102,9 +102,14 @@ if build_demo
     output: 'interactive_form.vala',
     command: [find_program('python3'), valareborn_page_compiler, '@INPUT@', '@OUTPUT@'],
   )
+  localized_notice = custom_target('Localized notice',
+    input: 'examples/localized_notice.vr',
+    output: 'localized_notice.vala',
+    command: [find_program('python3'), valareborn_page_compiler, '@INPUT@', '@OUTPUT@'],
+  )
   demo = executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala',
     'examples/local_list_logic.vala', 'examples/form_demo.vala', declarative_list,
-    preparation_parity, interactive_form, packing_components, resources,
+    preparation_parity, interactive_form, localized_notice, packing_components, resources,
     dependencies: valareborn_dep,
     vala_args: ['--pkg=posix'],
     install: true,
@@ -169,6 +174,7 @@ if build_tests
   if build_demo
     test('async-admin', python, args: [files('tests/async_admin.py'), demo], env: test_env)
     test('authz-bulk', python, args: [files('tests/authz_bulk.py'), demo], env: test_env, timeout: 60)
+    test('jobs-media-i18n', python, args: [files('tests/jobs_media_i18n.py'), demo], env: test_env, timeout: 60)
     test('forms-http', python, args: [files('tests/forms.py'), demo], env: test_env)
     node = find_program('node', required: false)
     if node.found()

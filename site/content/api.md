@@ -14,8 +14,9 @@ Tous ces types appartiennent à l’espace de noms `ValaReborn`. Le build Meson 
 | `add_channel(path, group)` | Branche un `ChannelGroup` à un point d’entrée WebSocket. |
 | `listen(port, public_bind = false, public_origin = null)` | Écoute sur la boucle locale par défaut. `public_origin` permet de déclarer l’origine derrière le proxy. |
 | `export_static(directory)` | Produit les pages et assets exportables. |
-| `respond(message, status, type, body)` | Méthode statique de réponse textuelle HTTP. |
-| `render_mode`, `enhanced_navigation`, `pwa` | Mode global (statique), navigation assistée (`true`) et PWA (désactivée par défaut). |
+| `respond(message, status, type, body)`, `respond_bytes(message, status, type, body)` | Méthodes statiques de réponse textuelle ou binaire HTTP. |
+| `render_mode`, `enhanced_navigation`, `pwa`, `default_language` | Mode global (statique), navigation assistée (`true`), PWA (désactivée par défaut) et langue par défaut du document (`"fr"`). |
+| `HttpRequest` | `message`, `principal`, `locale`, `param(name)`, `query_param(name)`, `respond(...)`, `respond_bytes(...)`. |
 | `development_revision` | Active le comportement de révision et de cache propre au développement. |
 
 ## Rendu et événements
@@ -74,7 +75,7 @@ Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/do
 
 | Type | Membres |
 | --- | --- |
-| `FormData` | `FormData.memory()`, `set_value(name, value)`, `read(message, out status)`, `read_with_encodings(message, allowed, out status)`, `lookup(name)`, `lookup_file(name)`, `get_names()`, `get_file_names()`. |
+| `FormData` | `FormData.memory()`, `set_value(name, value)`, `read(message, out status)`, `read_with_encodings(message, allowed, out status)`, `read_with_limit(message, allowed, max_bytes, out status)`, `lookup(name)`, `lookup_file(name)`, `get_names()`, `get_file_names()`. |
 | `FormSchema` | `add_text(...)`, `add_integer(...)`, `add_boolean(...)`, `add_model_field(name, field)`, `validate_field(name, raw, out normalized)`, `bind(data)`. |
 | `FormEncoding` | `URL_ENCODED`, `MULTIPART`, `JSON` (options combinables). |
 | `FormFile` | `filename`, `content_type`, `bytes`. |
@@ -87,3 +88,25 @@ Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/do
 | `RedisClient` | `RedisClient(host = "127.0.0.1", port = 6379)` ; méthodes async `cache_get(key, cancel = null)` et `cache_set(key, value, ttl_seconds, cancel = null)`. |
 
 Voir [Channels et Redis](/docs/channels/) pour les limites et le cycle de vie du groupe.
+
+## Tâches différées durables
+
+| Type | Membres |
+| --- | --- |
+| `JobQueue` | `JobQueue(worker_id = "", base_backoff_seconds = 5, max_backoff_seconds = 300, lease_seconds = 60)`, `migration(version)`, `enqueue(db, kind, payload, options = null, now = null)`, `register(kind, handler)`, `claim_next(db, now = null)`, `process_next(db, now = null)`, `drain(db, max_jobs = 100, now = null)`, `reap_expired(db, now = null)`, `start(db, executor, poll_interval_ms = 250)`, `stop()`, `find(db, id)`, `find_by_key(db, kind, key)`, `list(db, status = null, kind = null, limit = 100, offset = 0)`, `retry_dead(db, id, now = null)`, `purge_completed(db, older_than_seconds, now = null)`, `compute_backoff(attempt, base_seconds = 5, max_seconds = 300)`, `format_metrics(db = null)`, `format_queue_metrics(db)`. |
+| `JobRecord`, `JobOptions`, `JobStatus`, `JobError` | Instantané d’une tâche SQL (`id`, `kind`, `idempotency_key`, `payload`, `status`, `attempts`, `max_attempts`, `run_after`, `locked_by`, `locked_until`, `last_error`, `created_at`, `updated_at`, `completed_at`), options (`idempotency_key`, `max_attempts`, `delay_seconds`, `run_after`) et états `PENDING`, `RUNNING`, `SUCCEEDED`, `DEAD`. |
+
+## Stockage de médias
+
+| Type | Membres |
+| --- | --- |
+| `MediaStore` | `MediaStore(backend, max_bytes = DEFAULT_MAX_BYTES, allowed_mime_types = null)`, `migration(version)`, `model()`, `is_valid_storage_key(key)`, `sanitize_filename(raw, content_type)`, `detect_mime(data, declared_mime = null)`, `save(...)`, `save_upload(...)`, `find(db, id)`, `read_data(record)`, `list(...)`, `list_authorized(db, policy, principal, action = "view", limit = 100, offset = 0)`, `remove(db, id)`, `remove_authorized(db, policy, principal, id, action = "delete")`, `cleanup_orphans(db)`, `serve_download(request, db, policy, id, action = "download", attachment = true)`. |
+| `MediaBackend`, `LocalMediaBackend`, `MediaRecord`, `MediaError` | Abstraction de stockage (`write_bytes`, `read_bytes`, `delete_key`, `list_keys`, `cleanup_temp_files`), stockage local sûr par clés opaques shardées (`LocalMediaBackend(root_directory)`), métadonnées `MediaRecord` et erreurs `MediaError`. |
+
+## Internationalisation (i18n)
+
+| Type | Membres |
+| --- | --- |
+| `MessageCatalog` | `MessageCatalog(default_locale = "fr")`, `add(locale, key, message)`, `add_plural(locale, key, singular, plural, zero = null)`, `add_plural_form(locale, key, form, message)`, `set_plural_rule(locale, selector)`, `load_json(locale, json_text)`, `load_json_file(locale, path)`, `locales()`, `negotiate(accept_language, explicit_locale = null)`, `translate(locale, key, args = {})`, `translate_plural(locale, key, count, args = {})`, `translator(locale = null)`, `for_request(request, explicit_locale = null)`. |
+| `Translator` | `locale`, `t(key)`, `format(key, args)`, `n(key, count, args = {})`, `format_integer(value)`, `format_decimal(value, decimals = 2)`, `format_date(dt)`, `format_datetime(dt)`. |
+| `I18n`, `PluralForm`, `I18nError` | `normalize_locale(raw)`, `base_language(locale)`, `negotiate(accept_language, supported, fallback, explicit_locale = null)`, `default_plural_form(locale, count)`, `format_integer(...)`, `format_decimal(...)`, `format_date(...)`, `format_datetime(...)`, `locale_middleware(catalog, query_param = "lang", cookie_name = "vr_lang")`. |
