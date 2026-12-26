@@ -9,7 +9,32 @@ meson compile -C build
 meson test -C build --print-errorlogs
 ```
 
-Les tests Meson couvrent notamment le rendu, les modèles, l’application autonome et, si la démo est activée, les formulaires et les lectures asynchrones de l’administration. Par défaut, un test réussi n’atteste pas que le déploiement Compose ou toutes les variantes PostgreSQL et Chromium ont été exécutés.
+Les tests Meson couvrent notamment le rendu, les modèles, l’ORM composable, les migrations, l’autorisation transversale, les tâches différées, les médias, l’i18n, l’observabilité corrélée, le durcissement multi-instance, le banc de charge (`--smoke`), l’application autonome et, si la démo est activée, les formulaires et les lectures asynchrones de l’administration. Par défaut, un test réussi n’atteste pas que le déploiement Compose ou toutes les variantes PostgreSQL et Chromium ont été exécutés.
+
+## Tests de défaillance multi-instance et banc de charge reproductible
+
+Deux scripts permettent de reproduire localement les scénarios de résilience et les mesures de charge sur SQLite comme sur PostgreSQL :
+
+```sh
+# Scénarios multi-instance (perte SIGKILL, JobQueue concurrent, baux expirés, Redis, saturation 503/1011)
+python3 tests/multi_instance_hardening.py build/valareborn-demo build/valareborn-accounts
+
+# Banc de charge reproductible (ajouter --json pour une sortie structurée)
+python3 tests/load_benchmark.py build/valareborn-demo build/valareborn-accounts
+```
+
+Pour cibler PostgreSQL, définissez `VR_BENCH_DEMO_POSTGRES` et `VR_BENCH_ACCOUNTS_POSTGRES` (ou `VR_HARDENING_DEMO_POSTGRES` / `VR_HARDENING_ACCOUNTS_POSTGRES`).
+
+Mesures de référence relevées sur Debian 13 (trixie `amd64`, ValaReborn 0.20.0, SQLite 3.46.1 vs PostgreSQL 17.12, boucle locale) :
+
+| Scénario | SQLite 3.46.1 | PostgreSQL 17.12 |
+| --- | --- | --- |
+| HTTP mixte SSR + JSON (`n=60`) | `711,7 req/s` · p50 `1,34 ms` · p95 `2,38 ms` | `703,0 req/s` · p50 `1,44 ms` · p95 `2,16 ms` |
+| Circuits privés SQL (`n=30`) | `753,9 ev/s` · p50 `1,12 ms` · p95 `1,83 ms` · tx moy `864 µs` (rendu `13,0 %`) | `327,9 ev/s` · p50 `2,99 ms` · p95 `3,29 ms` · tx moy `2 135 µs` (rendu `8,5 %`) |
+| `JobQueue` enfilage transactionnel (`n=25`) | `291,7 job/s` · p50 `3,47 ms` · p95 `3,90 ms` | `238,3 job/s` · p50 `4,02 ms` · p95 `4,95 ms` |
+| `JobQueue` vidage travailleur (`n=25`) | `410,8 job/s` · exéc. moy `538 µs` | `600,7 job/s` · exéc. moy `250 µs` |
+
+Ces chiffres servent de base de comparaison reproductible d’une version à l’autre ; ils ne remplacent pas un essai de capacité sur le matériel et le jeu de données de production.
 
 ## Valider une version du framework
 
@@ -29,8 +54,8 @@ Pour vérifier uniquement l’archive candidate et l’application qu’elle per
 
 ```sh
 bash tools/package-release.sh dist
-(cd dist && sha256sum -c valareborn-0.1.0-rc.1.tar.gz.sha256)
-python3 tools/validate-release.py --archive dist/valareborn-0.1.0-rc.1.tar.gz
+(cd dist && sha256sum -c valareborn-0.20.0.tar.gz.sha256)
+python3 tools/validate-release.py --archive dist/valareborn-0.20.0.tar.gz
 ```
 
 Cette vérification utilise les dépendances serveur et ne requiert ni WebAssembly ni services externes.

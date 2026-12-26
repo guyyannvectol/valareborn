@@ -187,7 +187,9 @@ def postgres(directory):
     options = shlex.join(["-k", str(directory), "-c", "listen_addresses="])
     try:
         run(bin_dir / "pg_ctl", "-D", data, "-l", directory / "postgres.log", "-o", options, "-w", "start")
-        databases = ("core", "async_admin", "admin", "public_accounts", "pilot_metrics", "authz_bulk", "jobs_media")
+        databases = ("core", "async_admin", "admin", "public_accounts", "pilot_metrics",
+                     "authz_bulk", "jobs_media", "observability", "hardening_demo",
+                     "hardening_accounts", "bench_demo", "bench_accounts")
         for name in databases:
             run(bin_dir / "createdb", "-h", directory, name)
         yield {name: f"postgresql:///{name}?host={quote(str(directory), safe='')}" for name in databases}
@@ -434,14 +436,21 @@ def main():
         def postgresql_tests():
             with postgres(work / "pg") as dsn:
                 run("meson", "test", "-C", build_dir, "core", "async-admin", "authz-bulk", "jobs-media-i18n",
-                    "migration-proposals", "public-accounts",
+                    "observability", "migration-proposals", "public-accounts",
                     "--print-errorlogs", env={**ENV, "VR_TEST_POSTGRES": dsn["core"],
                                              "VR_TEST_ASYNC_POSTGRES": dsn["async_admin"],
                                              "VR_TEST_AUTHZ_POSTGRES": dsn["authz_bulk"],
                                              "VR_TEST_JOBS_MEDIA_POSTGRES": dsn["jobs_media"],
+                                             "VR_TEST_OBSERVABILITY_POSTGRES": dsn["observability"],
                                              "VR_ACCOUNTS_POSTGRES": dsn["public_accounts"]})
                 run("meson", "test", "-C", build_dir, "pilot-metrics", "--print-errorlogs",
                     env={**ENV, "VR_ACCOUNTS_POSTGRES": dsn["pilot_metrics"]})
+                run("meson", "test", "-C", build_dir, "multi-instance-hardening", "--print-errorlogs",
+                    env={**ENV, "VR_HARDENING_DEMO_POSTGRES": dsn["hardening_demo"],
+                         "VR_HARDENING_ACCOUNTS_POSTGRES": dsn["hardening_accounts"]})
+                run("meson", "test", "-C", build_dir, "load-benchmark", "--print-errorlogs",
+                    env={**ENV, "VR_BENCH_DEMO_POSTGRES": dsn["bench_demo"],
+                         "VR_BENCH_ACCOUNTS_POSTGRES": dsn["bench_accounts"]})
                 if legacy_ok:
                     admin_migration(dsn["admin"])
 

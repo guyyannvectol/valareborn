@@ -13,11 +13,13 @@ namespace ValaReborn {
         public Soup.ServerMessage message { get; private set; }
         public AccessPrincipal? principal { get; set; }
         public string? locale { get; set; }
+        public string? correlation_id { get; set; }
         private HashTable<string, string> parameters;
 
         internal HttpRequest (Soup.ServerMessage message, owned HashTable<string, string> parameters) {
             this.message = message;
             this.parameters = (owned) parameters;
+            this.correlation_id = Observability.correlation_id_for (message);
         }
 
         public unowned string? param (string name) {
@@ -146,12 +148,21 @@ namespace ValaReborn {
                 }
             }
             var request = new HttpRequest (message, (owned) parameters);
-            uint count = middleware.length;
-            for (uint i = 0; i < count; i++) {
-                if (!middleware[i].callback (request))
-                    return;
+            string? previous_cid = Observability.current_correlation_id ();
+            if (request.correlation_id != null)
+                Observability.set_current_correlation_id (request.correlation_id);
+            try {
+                uint count = middleware.length;
+                for (uint i = 0; i < count; i++) {
+                    if (!middleware[i].callback (request))
+                        return;
+                    if (request.correlation_id != null)
+                        Observability.set_current_correlation_id (request.correlation_id);
+                }
+                handler (request);
+            } finally {
+                Observability.set_current_correlation_id (previous_cid);
             }
-            handler (request);
         }
     }
 

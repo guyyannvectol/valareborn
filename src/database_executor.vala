@@ -16,13 +16,15 @@ namespace ValaReborn {
         public DatabaseWork work;
         public DatabaseCompletion? complete;
         public int64 submitted_at;
+        public string? correlation_id;
 
         public DatabaseJob (DatabaseExecutor executor, Database source, owned DatabaseWork work,
-                            owned DatabaseCompletion complete) {
+                            owned DatabaseCompletion complete, string? correlation_id = null) {
             this.executor = executor;
             this.source = source;
             this.work = (owned) work;
             this.complete = (owned) complete;
+            this.correlation_id = correlation_id ?? Observability.current_correlation_id ();
         }
     }
 
@@ -91,6 +93,7 @@ namespace ValaReborn {
             int64 started = get_monotonic_time ();
             Object? result = null;
             Error? failure = null;
+            Observability.set_current_correlation_id (job.correlation_id);
             try {
                 if (source != job.source) {
                     peer = null;
@@ -101,6 +104,8 @@ namespace ValaReborn {
                 result = job.work (peer);
             } catch (Error error) {
                 failure = error;
+            } finally {
+                Observability.set_current_correlation_id (null);
             }
             if (peer != null && !peer.reset_peer ())
                 peer = null;
@@ -150,6 +155,7 @@ namespace ValaReborn {
         public const int DEFAULT_WORKERS = 4;
         public const int DEFAULT_QUEUE_CAPACITY = 64;
 
+        public StructuredLogger? logger { get; set; }
         internal MainContext context { get; private set; }
         private Queue<DatabaseJob> waiting = new Queue<DatabaseJob> ();
         private Queue<DatabaseWorker> idle = new Queue<DatabaseWorker> ();
@@ -220,7 +226,15 @@ namespace ValaReborn {
         internal DatabaseAdmission submit (DatabaseJob job) {
             if (closing || (idle.is_empty () && waiting.length >= queue_capacity)) {
                 rejected++;
-                return closing ? DatabaseAdmission.CLOSED : DatabaseAdmission.FULL;
+                var status = closing ? DatabaseAdmission.CLOSED : DatabaseAdmission.FULL;
+                if (logger != null) {
+                    logger.warn ("database_executor", "job_rejected", {
+                        "reason", status == DatabaseAdmission.CLOSED ? "closed" : "queue_full",
+                        "queue_depth", waiting.length.to_string (),
+                        "workers_active", active.to_string ()
+                    }, job.correlation_id);
+                }
+                return status;
             }
             job.submitted_at = get_monotonic_time ();
             waiting.push_tail (job);
@@ -251,10 +265,32 @@ namespace ValaReborn {
                 if (worker != null) {
                     waits.record (waited);
                     durations.record (elapsed);
+                    if (logger != null) {
+                        if (error != null) {
+                            logger.warn ("database_executor", "job_failed", {
+                                "wait_us", waited.to_string (),
+                                "duration_us", elapsed.to_string (),
+                                "error", error.message
+                            }, job.correlation_id);
+                        } else {
+                            logger.debug ("database_executor", "job_completed", {
+                                "wait_us", waited.to_string (),
+                                "duration_us", elapsed.to_string ()
+                            }, job.correlation_id);
+                        }
+                    }
                 }
                 var complete = (owned) job.complete;
-                if (complete != null)
-                    complete (result, error);
+                if (complete != null) {
+                    string? prev_cid = Observability.current_correlation_id ();
+                    if (job.correlation_id != null)
+                        Observability.set_current_correlation_id (job.correlation_id);
+                    try {
+                        complete (result, error);
+                    } finally {
+                        Observability.set_current_correlation_id (prev_cid);
+                    }
+                }
                 if (worker != null) {
                     active--;
                     if (!closing) {
@@ -294,7 +330,8 @@ namespace ValaReborn {
         }
 
         public DatabaseAdmission start (Database database, owned DatabaseWork work) {
-            job = new DatabaseJob (executor, database, (owned) work, completed);
+            string? cid = Observability.correlation_id_for (message) ?? Observability.current_correlation_id ();
+            job = new DatabaseJob (executor, database, (owned) work, completed, cid);
             var admission = executor.submit (job);
             if (admission != DatabaseAdmission.ACCEPTED) {
                 executor.cancel (job);

@@ -235,9 +235,24 @@ private bool? demo_project_active (string? id) {
     }
 }
 
-private bool request_id (HttpRequest request) {
-    request.message.get_response_headers ().replace ("X-Request-ID", Uuid.string_random ());
-    return true;
+private LogLevel parse_log_level (string? raw) {
+    switch ((raw ?? "info").down ()) {
+        case "debug": return LogLevel.DEBUG;
+        case "warn":
+        case "warning": return LogLevel.WARN;
+        case "error": return LogLevel.ERROR;
+        default: return LogLevel.INFO;
+    }
+}
+
+private StructuredLogger? create_demo_logger () throws IOError {
+    LogLevel level = parse_log_level (Environment.get_variable ("VR_LOG_LEVEL"));
+    string? path = Environment.get_variable ("VR_LOG_FILE");
+    if (path != null && path != "")
+        return new StructuredLogger.to_file (path, level);
+    if (Environment.get_variable ("VR_LOG_JSON") == "1")
+        return new StructuredLogger (level);
+    return null;
 }
 
 private void add_project_routes (ValaReborn.Application app, string nav) throws RouteError {
@@ -249,7 +264,7 @@ private void add_project_routes (ValaReborn.Application app, string nav) throws 
         return new ValaReborn.Mount (new Html (nav + ("<h1>Projet %s</h1><p>État : %s</p>"
             + "<p><a href=\"/api/demo/projets/%s/\" data-vr-full-load>Voir le JSON</a></p>")
             .printf (Markup.escape_text (id), active ? "actif" : "archivé", id)), RenderMode.STATIC);
-    }).use (request_id);
+    }).use (Observability.correlation_middleware ());
 
     app.add_route ("/api/demo/projets/{id}/", { "GET", "HEAD" }, request => {
         var id = request.param ("id");
@@ -260,7 +275,7 @@ private void add_project_routes (ValaReborn.Application app, string nav) throws 
         }
         request.respond (200, "application/json",
             "{\"id\":\"%s\",\"active\":%s}".printf (id, active ? "true" : "false"));
-    }).use (request_id);
+    }).use (Observability.correlation_middleware ());
 }
 
 private string json_quote (string value) {
@@ -521,6 +536,7 @@ private void admin (ValaReborn.Application app) throws Error {
                            ?? DatabaseExecutor.DEFAULT_QUEUE_CAPACITY.to_string (), out queue_capacity))
         throw new IOError.INVALID_ARGUMENT ("VR_DB_WORKERS ou VR_DB_QUEUE invalide");
     var executor = new DatabaseExecutor (workers, queue_capacity);
+    executor.logger = app.logger;
     migrate_database (database);
     var auth = new AdminAuth.with_executor (app, new AuthStore (database), "/admin/", executor);
     var projects = new Model ("projects", "Projets", { new TextField ("title", "Nom") });
@@ -586,7 +602,12 @@ private void admin (ValaReborn.Application app) throws Error {
         }
     };
 
-    var job_queue = new JobQueue ("demo-worker");
+    string worker_name = Environment.get_variable ("VR_WORKER_ID")
+        ?? Environment.get_variable ("VR_INSTANCE_ID") ?? "demo-worker";
+    if (worker_name == "")
+        worker_name = "demo-worker";
+    var job_queue = new JobQueue (worker_name);
+    job_queue.logger = app.logger;
     job_queue.register ("confirm_task", (conn, job) => {
         string[] parts = job.payload.split (":", 2);
         int64 task_id = 0;
@@ -595,6 +616,10 @@ private void admin (ValaReborn.Application app) throws Error {
         string note = "Confirmation envoyée à " + parts[1];
         conn.query ("UPDATE tasks SET notes = $1 WHERE id = $2", { note, task_id.to_string () });
     });
+    string? poll_env = Environment.get_variable ("VR_JOB_POLL_MS");
+    int poll_ms = 0;
+    if (poll_env != null && poll_env != "" && int.try_parse (poll_env, out poll_ms) && poll_ms >= 10)
+        job_queue.start (database, executor, (uint) poll_ms);
 
     string? media_dir = Environment.get_variable ("VR_MEDIA_DIR");
     if (media_dir == null || media_dir == "") {
@@ -693,6 +718,52 @@ private void admin (ValaReborn.Application app) throws Error {
         }
     }).use (shared_policy.guard_route (request => resolve_admin_principal (request), "tasks", "update"));
 
+    app.add_route ("/api/politique/jobs/", { "GET" }, request => {
+        try {
+            string? cid = request.query_param ("correlation_id");
+            var jobs = cid != null && cid != ""
+                ? JobQueue.find_by_correlation (database, cid, 100)
+                : JobQueue.list (database, null, null, 100, 0);
+            var json = new StringBuilder ("[");
+            for (uint i = 0; i < jobs.length; i++) {
+                if (i != 0)
+                    json.append_c (',');
+                var item = jobs[i];
+                json.append_printf (
+                    "{\"id\":%" + int64.FORMAT + ",\"kind\":%s,\"status\":%s,\"correlation_id\":%s}",
+                    item.id, json_quote (item.kind), json_quote (item.status.to_sql ()),
+                    item.correlation_id == null ? "null" : json_quote (item.correlation_id));
+            }
+            json.append_c (']');
+            request.respond (200, "application/json; charset=utf-8", json.str);
+        } catch (DatabaseError error) {
+            request.respond (500, "application/json", "{\"error\":\"Erreur SQL\"}");
+        }
+    }).use (shared_policy.guard_route (request => resolve_admin_principal (request), "tasks", "view"));
+
+    app.add_route ("/api/politique/audit/", { "GET" }, request => {
+        try {
+            string? cid = request.query_param ("correlation_id");
+            string? model_filter = request.query_param ("model");
+            var rows = AdminAudit.list (database, model_filter, null, 100, 0, cid);
+            var json = new StringBuilder ("[");
+            for (uint i = 0; i < rows.length; i++) {
+                if (i != 0)
+                    json.append_c (',');
+                string? row_cid = rows[i].get (6);
+                json.append_printf (
+                    "{\"id\":%s,\"actor\":%s,\"model\":%s,\"action\":%s,\"record_id\":%s,\"correlation_id\":%s}",
+                    rows[i].get (0), json_quote (rows[i].get (1) ?? ""), json_quote (rows[i].get (2) ?? ""),
+                    json_quote (rows[i].get (3) ?? ""), rows[i].get (4) ?? "0",
+                    row_cid == null ? "null" : json_quote (row_cid));
+            }
+            json.append_c (']');
+            request.respond (200, "application/json; charset=utf-8", json.str);
+        } catch (DatabaseError error) {
+            request.respond (500, "application/json", "{\"error\":\"Erreur SQL\"}");
+        }
+    }).use (shared_policy.guard_route (request => resolve_admin_principal (request), "tasks", "view"));
+
     app.add_route ("/api/politique/justificatifs/", { "GET", "POST" }, request => {
         try {
             if (request.message.get_method () == "GET") {
@@ -782,6 +853,17 @@ private void admin (ValaReborn.Application app) throws Error {
     });
 
     if (Environment.get_variable ("VR_DB_METRICS") == "1") {
+        var metrics_registry = new MetricsRegistry (app);
+        metrics_registry.set_executor (executor);
+        metrics_registry.set_job_queue (job_queue, database);
+        app.add_route ("/_demo/metrics", { "GET" }, request => {
+            try {
+                request.respond (200, "text/plain; version=0.0.4; charset=utf-8",
+                    metrics_registry.format_prometheus ());
+            } catch (DatabaseError error) {
+                request.respond (500, "text/plain; charset=utf-8", "Erreur SQL");
+            }
+        });
         app.add_route ("/_demo/db-metrics", { "GET" }, request => {
             request.respond (200, "text/plain; version=0.0.4; charset=utf-8", executor.format_metrics ());
         });
@@ -856,6 +938,9 @@ public int main (string[] args) {
             return account_command (args);
         bool development = args.length == 4 && args[1] == "dev-worker";
         var app = demo (development);
+        var demo_logger = create_demo_logger ();
+        if (demo_logger != null)
+            app.enable_observability (demo_logger, true);
         if (args.length == 3 && args[1] == "export") {
             app.export_static (args[2]);
             return 0;

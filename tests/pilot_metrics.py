@@ -116,28 +116,28 @@ def run_benchmark(binary):
                 assert render_sum <= tx_sum, (render_sum, tx_sum)
 
                 # 2. Measure optimistic conflict and executor saturation under SQL lock.
-                with (private_socket(browser, port, ticket) as (s1, r1),
-                      private_socket(browser, port, ticket) as (s2, r2),
-                      private_socket(browser, port, ticket) as (s3, r3)):
+                with private_socket(browser, port, ticket) as (s1, r1):
                     k1 = confirmed(r1, notebooks, pens)
-                    k2 = confirmed(r2, notebooks, pens)
-                    k3 = confirmed(r3, notebooks, pens)
-                    lock_env = {
-                        "VR_SQLITE": work_path / "accounts.sqlite3",
-                        "VR_DATABASE_URL": os.getenv("VR_ACCOUNTS_POSTGRES"),
-                    }
-                    # With 1 worker and queue capacity 1, the 3rd concurrent event must be rejected (1011).
-                    with sql_lock(lock_env, table="packing_orders"):
-                        send_text(s1, k1 + b":3:1")
-                        expect_waiting(s1)
-                        send_text(s2, k2 + b":4:1")
-                        expect_waiting(s2)
-                        send_text(s3, k3 + b":3:1")
-                        closed(r3, 1011)
-                    # After lock release: s1 succeeds (notebooks + 1), s2 hits optimistic conflict.
-                    notebooks += 1
-                    confirmed(r1, notebooks, pens, conflict=False)
-                    confirmed(r2, notebooks, pens, conflict=True)
+                    with private_socket(browser, port, ticket) as (s2, r2):
+                        k2 = confirmed(r2, notebooks, pens)
+                        with private_socket(browser, port, ticket) as (s3, r3):
+                            k3 = confirmed(r3, notebooks, pens)
+                            lock_env = {
+                                "VR_SQLITE": work_path / "accounts.sqlite3",
+                                "VR_DATABASE_URL": os.getenv("VR_ACCOUNTS_POSTGRES"),
+                            }
+                            # With 1 worker and queue capacity 1, the 3rd concurrent event must be rejected (1011).
+                            with sql_lock(lock_env, table="packing_orders"):
+                                send_text(s1, k1 + b":3:1")
+                                expect_waiting(s1)
+                                send_text(s2, k2 + b":4:1")
+                                expect_waiting(s2)
+                                send_text(s3, k3 + b":3:1")
+                                closed(r3, 1011)
+                            # After lock release: s1 succeeds (notebooks + 1), s2 hits optimistic conflict.
+                            notebooks += 1
+                            confirmed(r1, notebooks, pens, conflict=False)
+                            confirmed(r2, notebooks, pens, conflict=True)
 
                 after = parse_metrics(browser.request("/_demo/metrics"))
                 assert after[f"vr_private_conflicts_total{{{scope}}}"] == 1

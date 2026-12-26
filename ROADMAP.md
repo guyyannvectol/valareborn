@@ -127,12 +127,6 @@ proposés jusqu’à la 1.0.
   atomiques avec contrôle individuel par enregistrement et journalisation dans
   `AdminAudit` (`tests/core.vala`, `tests/authz_bulk.py`).
 
-Prochaine étape (0.20.0 / pré-1.0) : durcissement pré-1.0 (corrélation
-observabilité HTTP/événement/SQL, matrice de compatibilité, mesures
-reproductibles de charge, tests de défaillance multi-instance, politique de
-dépréciation, documentation des dépendances facultatives/sauvegardes/diagnostic
-et gel des API v1.0.0).
-
 ## Ajouts de la 0.19.0 : tâches différées durables, stockage de médias et internationalisation
 
 - **Tâches différées durables après commit** : `JobQueue` (`vr_jobs`,
@@ -155,6 +149,35 @@ et gel des API v1.0.0).
   explicite via `I18n.locale_middleware`) et le formatage des nombres et dates
   dans les routes HTTP et les composants `.vr` (`examples/localized_notice.vr`,
   `/i18n/`, `tests/core.vala`, `tests/jobs_media_i18n.py`).
+
+## Ajouts de la 0.20.0 : durcissement pré-1.0
+
+- **Corrélation observabilité, journaux structurés et métriques unifiées** :
+  `Observability` propage `X-Request-ID` sur HTTP (`HttpRequest.correlation_id`),
+  les circuits interactifs (`<id>:e<n>`), `DatabaseExecutor`, `AdminAudit`
+  (`record`, `list(..., correlation_id)`, `correlation_migration`) et `JobQueue`
+  (`JobOptions.correlation_id`, `find_by_correlation`, `correlation_migration`).
+  `StructuredLogger` produit des journaux JSON corrélés et `MetricsRegistry` /
+  `Application.format_metrics` unifient l’export Prometheus (HTTP, circuits,
+  circuits privés, pool SQL et `JobQueue`, `tests/observability.py`).
+- **Tests de défaillance multi-instance et banc de charge reproductible** :
+  `tests/multi_instance_hardening.py` vérifie sur SQLite, PostgreSQL 17 et
+  Redis 8 la perte brutale d’instance (`SIGKILL`) sur circuits privés et publics
+  résumables, la concurrence multi-workers `JobQueue` (`FOR UPDATE SKIP LOCKED`),
+  la reprise des baux expirés et la saturation propre (`503`/`1011`).
+  `tests/load_benchmark.py` mesure de façon reproductible latence p50/p95,
+  débit HTTP, coût de verrou SQL et débit `JobQueue`.
+- **Audit VAPI et gouvernance pré-1.0** : nettoyage de `valareborn.vapi`
+  (suppression des constructeurs vides sur `Database`, `AccessPrincipal` et
+  `SchemaColumn`, exposition de `table_name` sur `Model` et `ManyToMany`),
+  matrice de compatibilité Debian 13, garanties de reprise, sauvegardes et
+  politique SemVer / dépréciation dans [COMPATIBILITY.md](COMPATIBILITY.md) et
+  les guides du site (`deploiement.md`, `depannage.md`, `validation.md`,
+  `api.md`, `configuration.md`).
+
+Prochaine étape (**v1.0.0**) : fusion sur `main`, passage complet de la CI
+(Chromium, `.deb` Debian 13 vierge, Compose multi-instance) et gel officiel
+des API `valareborn.vapi`.
 
 ## Limites connues
 

@@ -21,6 +21,7 @@ framework = static_library('valareborn',
   'src/development.vala', 'src/model_snapshot.vala', 'src/public_accounts.vala', 'src/account_mail.vala',
   'src/circuits.vala', 'src/private_circuits.vala', 'src/admin_policy.vala', 'src/column_change.vala',
   'src/migration_plan.vala', 'src/authorization.vala', 'src/jobs.vala', 'src/media.vala', 'src/i18n.vala',
+  'src/observability.vala',
   runtime_resources,
   dependencies: core_dependencies,
   include_directories: include_directories('.'),
@@ -175,6 +176,11 @@ if build_tests
     test('async-admin', python, args: [files('tests/async_admin.py'), demo], env: test_env)
     test('authz-bulk', python, args: [files('tests/authz_bulk.py'), demo], env: test_env, timeout: 60)
     test('jobs-media-i18n', python, args: [files('tests/jobs_media_i18n.py'), demo], env: test_env, timeout: 60)
+    test('observability', python, args: [files('tests/observability.py'), demo], env: test_env, timeout: 60)
+    test('multi-instance-hardening', python, args: [files('tests/multi_instance_hardening.py'), demo, accounts_demo],
+      env: test_env, timeout: 90)
+    test('load-benchmark', python, args: [files('tests/load_benchmark.py'), demo, accounts_demo, '--smoke'],
+      env: test_env, timeout: 60)
     test('forms-http', python, args: [files('tests/forms.py'), demo], env: test_env)
     node = find_program('node', required: false)
     if node.found()

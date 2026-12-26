@@ -74,16 +74,23 @@ namespace ValaReborn {
         private string path;
         private string revision;
         private RenderedPage page;
+        private string? socket_correlation_id;
+        private StructuredLogger? logger;
+        private uint64 event_seq;
         private Queue<Bytes> queued = new Queue<Bytes> ();
         private bool draining;
 
         public ResumedCircuit (CircuitStore store, string ticket, string path,
-                               string revision, RenderedPage page) {
+                               string revision, RenderedPage page,
+                               string? socket_correlation_id = null,
+                               StructuredLogger? logger = null) {
             this.store = store;
             this.ticket = ticket;
             this.path = path;
             this.revision = revision;
             this.page = page;
+            this.socket_correlation_id = socket_correlation_id;
+            this.logger = logger;
         }
 
         public void attach (Soup.WebsocketConnection socket) {
@@ -126,15 +133,35 @@ namespace ValaReborn {
                             Application.send_view (socket, id, component);
                         continue;
                     }
-                    var update = page.dispatch_update (id, event_id, payload);
+                    string event_cid = Observability.derive_event_id (socket_correlation_id, ++event_seq);
+                    string? prev_cid = Observability.current_correlation_id ();
+                    Observability.set_current_correlation_id (event_cid);
+                    PageUpdate update;
+                    try {
+                        update = page.dispatch_update (id, event_id, payload);
+                    } finally {
+                        Observability.set_current_correlation_id (prev_cid);
+                    }
                     if (update.views.length == 0 && update.patches.length == 0)
                         continue;
                     var next = CircuitStore.snapshot (path, page);
                     if (!(yield store.update (ticket, revision, next))) {
+                        if (logger != null) {
+                            logger.warn ("resumed_circuit", "conflict_or_expired", {
+                                "path", path
+                            }, event_cid);
+                        }
                         socket.close (Soup.WebsocketCloseCode.SERVER_ERROR, "Circuit remplacé ou expiré");
                         break;
                     }
                     revision = next;
+                    if (logger != null) {
+                        logger.debug ("resumed_circuit", "event", {
+                            "path", path,
+                            "component_id", id.to_string (),
+                            "event_id", event_id.to_string ()
+                        }, event_cid);
+                    }
                     foreach (int view_id in update.views)
                         if (socket.state == Soup.WebsocketState.OPEN)
                             Application.send_view (socket, view_id, page.server_components.lookup (view_id));

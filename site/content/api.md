@@ -15,8 +15,9 @@ Tous ces types appartiennent à l’espace de noms `ValaReborn`. Le build Meson 
 | `listen(port, public_bind = false, public_origin = null)` | Écoute sur la boucle locale par défaut. `public_origin` permet de déclarer l’origine derrière le proxy. |
 | `export_static(directory)` | Produit les pages et assets exportables. |
 | `respond(message, status, type, body)`, `respond_bytes(message, status, type, body)` | Méthodes statiques de réponse textuelle ou binaire HTTP. |
-| `render_mode`, `enhanced_navigation`, `pwa`, `default_language` | Mode global (statique), navigation assistée (`true`), PWA (désactivée par défaut) et langue par défaut du document (`"fr"`). |
-| `HttpRequest` | `message`, `principal`, `locale`, `param(name)`, `query_param(name)`, `respond(...)`, `respond_bytes(...)`. |
+| `render_mode`, `enhanced_navigation`, `pwa`, `default_language`, `logger`, `accept_incoming_request_id` | Mode global (statique), navigation assistée (`true`), PWA (désactivée par défaut), langue par défaut du document (`"fr"`), journal structuré facultatif et acceptation d’un `X-Request-ID` entrant (`true`). |
+| `enable_observability(logger = null, accept_incoming_request_id = true)`, `format_http_metrics()`, `format_metrics(executor = null, queue = null, db = null)` | Active la journalisation structurée et la corrélation `X-Request-ID` ; exporte les métriques HTTP/circuits ou l’ensemble Prometheus unifié. |
+| `HttpRequest` | `message`, `principal`, `locale`, `correlation_id`, `param(name)`, `query_param(name)`, `respond(...)`, `respond_bytes(...)`. |
 | `development_revision` | Active le comportement de révision et de cache propre au développement. |
 
 ## Rendu et événements
@@ -40,7 +41,7 @@ Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/do
 | `Migration` | `Migration(version, sqlite, postgres = null)`, `Migration.schema(version, operations)`, `Migration.data(version, backfill)`, `Migration.change_column(version, table, previous, replacement)`, `with_name(label)`, `depends_on(versions)`, `with_rollback(...)`, `with_rollback_schema(operations)`, `with_rollback_data(rollback)`, `order_by_dependencies(changes)`. |
 | `MigrationPlan`, `MigrationPlanStep`, `DatabaseBackup` | Prévisualisation SQL (`format_sql()`, `format_summary()`, `pending_steps()`) et sauvegarde/restauration logique portable (`DatabaseBackup.capture`, `DatabaseBackup.restore`) sur SQLite et PostgreSQL. |
 | `SchemaOperation` | `create_table`, `create_many_to_many_table`, `add_nullable_*`, `add_required_*`, `rename_column`, `create_index`, `create_unique_index`, `drop_index`, `drop_column`, `drop_table`. |
-| `Model` | `Model(table, label, TextField[] fields)` ou `Model.with_fields(table, label, Field[] fields)` ; `label`, `create_table(version)`, `get_fields()`, `get_columns()`, `query() → Query`. |
+| `Model` | `Model(table, label, TextField[] fields)` ou `Model.with_fields(table, label, Field[] fields)` ; `table_name`, `label`, `create_table(version)`, `get_fields()`, `get_columns()`, `query() → Query`. |
 | `Query`, `SortOrder`, `HavingFilter` | Constructeur immuable (`filter`, `where`, `with_membership`, `select`, `order`, `order_by`, `limit`, `offset`, `page`, `distinct`, `list`, `first`, `count`, `exists`, `aggregate`) avec tri multi-colonnes et clauses `HAVING`. |
 | `Model` (CRUD) | `list(db, limit = 100, offset = 0, filters = {})`, `list_where(db, filters = {}, limit = 100, offset = 0)`, `insert(db, values) → int64`, `update(db, id, values) → bool`, `remove(db, id) → bool`. |
 | `Model` (relations) | `list_related(db, projection = {}, limit = 100, offset = 0, filters = {}, order_by = "id", descending = true)`, `list_related_where(db, projection = {}, limit = 100, offset = 0, filters = {}, order_by = "id", descending = true)`, `list_with_memberships_where(db, memberships, …) → GenericArray<Row>`. |
@@ -63,7 +64,7 @@ Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/do
 | --- | --- |
 | `AdminAuth` | `AdminAuth(app, store, path)`, `AdminAuth.with_executor(...)`, `AdminAuth.session_token(message)`. |
 | `mount_admin` | `mount_admin(app, path, database, model, auth)`, `mount_admin_with_relation(...)`, `mount_admin_with_relation_and_policy(...)` au niveau du namespace. |
-| `mount_admin_with_policy`, `AdminModelPolicy`, `AdminBulkAction`, `AdminAudit` | Monter une administration avec des filtres par action, des actions groupées atomiques vérifiées par enregistrement (`add_bulk_action`, `AdminBulkAction.delete`) et le journal `AdminAudit` (`migration(version)`, `list(...)`). |
+| `mount_admin_with_policy`, `AdminModelPolicy`, `AdminBulkAction`, `AdminAudit` | Monter une administration avec des filtres par action, des actions groupées atomiques vérifiées par enregistrement (`add_bulk_action`, `AdminBulkAction.delete`) et le journal `AdminAudit` (`migration(version)`, `correlation_migration(version)`, `record(...)`, `list(..., correlation_id = null)`). |
 | `AccessPolicy`, `AccessPrincipal`, `PrincipalKind` | Politique d’autorisation transversale partagée entre routes HTTP (`guard_route`, `can_access_record`), circuits privés (`add_authorized_private_circuit`) et administration (`for_admin`). |
 | `PublicAccountMailer` | `PublicAccountMailer(executable, sender)`, `send_verification(email, code)`, `send_reset(email, code)` en asynchrone. |
 | `AuthStore` | `AuthStore(database)`, `migration(version)` (statique), `bootstrap_admin(username, password)`, `create_account(username, password)`, `set_permission(username, permission, granted)`. |
@@ -93,8 +94,8 @@ Voir [Channels et Redis](/docs/channels/) pour les limites et le cycle de vie du
 
 | Type | Membres |
 | --- | --- |
-| `JobQueue` | `JobQueue(worker_id = "", base_backoff_seconds = 5, max_backoff_seconds = 300, lease_seconds = 60)`, `migration(version)`, `enqueue(db, kind, payload, options = null, now = null)`, `register(kind, handler)`, `claim_next(db, now = null)`, `process_next(db, now = null)`, `drain(db, max_jobs = 100, now = null)`, `reap_expired(db, now = null)`, `start(db, executor, poll_interval_ms = 250)`, `stop()`, `find(db, id)`, `find_by_key(db, kind, key)`, `list(db, status = null, kind = null, limit = 100, offset = 0)`, `retry_dead(db, id, now = null)`, `purge_completed(db, older_than_seconds, now = null)`, `compute_backoff(attempt, base_seconds = 5, max_seconds = 300)`, `format_metrics(db = null)`, `format_queue_metrics(db)`. |
-| `JobRecord`, `JobOptions`, `JobStatus`, `JobError` | Instantané d’une tâche SQL (`id`, `kind`, `idempotency_key`, `payload`, `status`, `attempts`, `max_attempts`, `run_after`, `locked_by`, `locked_until`, `last_error`, `created_at`, `updated_at`, `completed_at`), options (`idempotency_key`, `max_attempts`, `delay_seconds`, `run_after`) et états `PENDING`, `RUNNING`, `SUCCEEDED`, `DEAD`. |
+| `JobQueue` | `JobQueue(worker_id = "", base_backoff_seconds = 5, max_backoff_seconds = 300, lease_seconds = 60)`, `logger`, `migration(version)`, `correlation_migration(version)`, `enqueue(db, kind, payload, options = null, now = null)`, `register(kind, handler)`, `claim_next(db, now = null)`, `process_next(db, now = null)`, `drain(db, max_jobs = 100, now = null)`, `reap_expired(db, now = null)`, `start(db, executor, poll_interval_ms = 250)`, `stop()`, `find(db, id)`, `find_by_key(db, kind, key)`, `find_by_correlation(db, correlation_id, limit = 100)`, `list(db, status = null, kind = null, limit = 100, offset = 0)`, `retry_dead(db, id, now = null)`, `purge_completed(db, older_than_seconds, now = null)`, `compute_backoff(attempt, base_seconds = 5, max_seconds = 300)`, `format_metrics(db = null)`, `format_queue_metrics(db)`. |
+| `JobRecord`, `JobOptions`, `JobStatus`, `JobError` | Instantané d’une tâche SQL (`id`, `kind`, `idempotency_key`, `payload`, `status`, `attempts`, `max_attempts`, `run_after`, `locked_by`, `locked_until`, `last_error`, `created_at`, `updated_at`, `completed_at`, `correlation_id`), options (`idempotency_key`, `max_attempts`, `delay_seconds`, `run_after`, `correlation_id`) et états `PENDING`, `RUNNING`, `SUCCEEDED`, `DEAD`. |
 
 ## Stockage de médias
 
@@ -110,3 +111,16 @@ Voir [Channels et Redis](/docs/channels/) pour les limites et le cycle de vie du
 | `MessageCatalog` | `MessageCatalog(default_locale = "fr")`, `add(locale, key, message)`, `add_plural(locale, key, singular, plural, zero = null)`, `add_plural_form(locale, key, form, message)`, `set_plural_rule(locale, selector)`, `load_json(locale, json_text)`, `load_json_file(locale, path)`, `locales()`, `negotiate(accept_language, explicit_locale = null)`, `translate(locale, key, args = {})`, `translate_plural(locale, key, count, args = {})`, `translator(locale = null)`, `for_request(request, explicit_locale = null)`. |
 | `Translator` | `locale`, `t(key)`, `format(key, args)`, `n(key, count, args = {})`, `format_integer(value)`, `format_decimal(value, decimals = 2)`, `format_date(dt)`, `format_datetime(dt)`. |
 | `I18n`, `PluralForm`, `I18nError` | `normalize_locale(raw)`, `base_language(locale)`, `negotiate(accept_language, supported, fallback, explicit_locale = null)`, `default_plural_form(locale, count)`, `format_integer(...)`, `format_decimal(...)`, `format_date(...)`, `format_datetime(...)`, `locale_middleware(catalog, query_param = "lang", cookie_name = "vr_lang")`. |
+
+## Observabilité, corrélation et métriques
+
+| Type | Membres |
+| --- | --- |
+| `Observability` | `REQUEST_ID_HEADER`, `is_valid_correlation_id(value)`, `generate_correlation_id()`, `resolve_correlation_id(message, accept_incoming = true)`, `correlation_id_for(message)`, `current_correlation_id()`, `set_current_correlation_id(correlation_id)`, `correlation_middleware(accept_incoming = true)`. |
+| `StructuredLogger`, `LogLevel`, `LogSink` | `StructuredLogger(min_level = INFO, sink = null)`, `StructuredLogger.to_file(path, min_level = INFO)`, `min_level`, `log(level, component, event_name, fields = {}, correlation_id = null)`, `debug(...)`, `info(...)`, `warn(...)`, `error(...)`. Niveaux : `DEBUG`, `INFO`, `WARN`, `ERROR`. |
+| `MetricsRegistry` | `MetricsRegistry(app)`, `set_executor(executor)`, `set_job_queue(queue, db = null)`, `format_prometheus() → string`. Réunit les métriques HTTP, circuits, circuits privés, `DatabaseExecutor` et `JobQueue`. |
+| `DatabaseExecutor` | `DatabaseExecutor(workers = DEFAULT_WORKERS, queue_capacity = DEFAULT_QUEUE_CAPACITY)`, `logger`, `close()`, `format_metrics()`. |
+
+## Stabilité des API et politique de dépréciation (pré-1.0)
+
+À compter de **ValaReborn 1.0.0**, l’ensemble des signatures générées dans `valareborn.vapi` suit **SemVer 2.0.0** (à l’exception des API explicitement annotées *expérimental*, comme les circuits privés SQL). En série `1.x`, les évolutions sont rétrocompatibles et les migrations de tables système restent additives ; toute API remplacée est marquée `[Version (deprecated = true)]`, documentée dans les notes de version et maintenue jusqu’à `2.0.0` (au moins deux versions mineures et six mois). Les constructeurs sans paramètre non initialisés sur `Database`, `AccessPrincipal` et `SchemaColumn` ont été retirés dès la 0.20.0 avant gel.

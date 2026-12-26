@@ -14,6 +14,8 @@ namespace ValaReborn {
         public PublicAccountSession? public_session { get; private set; }
         private GenericSet<string> grants = new GenericSet<string> (str_hash, str_equal);
 
+        private AccessPrincipal () {}
+
         public AccessPrincipal.anonymous () {
             kind = PrincipalKind.ANONYMOUS;
             identifier = "";

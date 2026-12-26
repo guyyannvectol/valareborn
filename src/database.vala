@@ -48,6 +48,8 @@ namespace ValaReborn {
         private string postgres;
         internal Field? scalar_field;
 
+        private SchemaColumn () {}
+
         private SchemaColumn.from_field (Field field) {
             name = field.name;
             sqlite = field.column_definition (true);
@@ -445,6 +447,8 @@ namespace ValaReborn {
         private string connection_spec;
         internal bool is_postgres;
         private bool sqlite_session_changed;
+
+        private Database () {}
 
         public Database.sqlite (string path) throws DatabaseError {
             connection_spec = path == "" || path == ":memory:" || path.has_prefix ("file:") || Path.is_absolute (path)
@@ -1311,7 +1315,7 @@ namespace ValaReborn {
         public Model source { get; private set; }
         public Model target { get; private set; }
         internal string table { get; private set; }
-        internal string table_name { get; private set; }
+        public string table_name { get; private set; }
 
         public ManyToMany (string table, Model source, Model target) throws DatabaseError {
             if (!Model.is_identifier (table) || table == "vr_migrations"
@@ -1446,7 +1450,7 @@ namespace ValaReborn {
     /** Metadata and parameterized operations for records with an integer ID. */
     public class Model : Object {
         internal string table { get; private set; }
-        internal string table_name { get; private set; }
+        public string table_name { get; private set; }
         private Field[] fields;
         private HashTable<string, Field> field_by_name = new HashTable<string, Field> (str_hash, str_equal);
         private HashTable<string, ModelIndex> indexes = new HashTable<string, ModelIndex> (str_hash, str_equal);

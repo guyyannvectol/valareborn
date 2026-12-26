@@ -123,13 +123,20 @@ namespace ValaReborn {
     internal class PrivateCircuit : Object {
         private PrivatePage page;
         private string token;
+        private string? socket_correlation_id;
+        private StructuredLogger? logger;
+        private uint64 event_seq;
         private string? challenge;
         private string? revision;
         private DatabaseJob? pending;
 
-        public PrivateCircuit (PrivatePage page, string token) {
+        public PrivateCircuit (PrivatePage page, string token,
+                               string? socket_correlation_id = null,
+                               StructuredLogger? logger = null) {
             this.page = page;
             this.token = token;
+            this.socket_correlation_id = socket_correlation_id;
+            this.logger = logger;
         }
 
         public void attach (Soup.WebsocketConnection socket) {
@@ -216,6 +223,9 @@ namespace ValaReborn {
         private void submit (Soup.WebsocketConnection socket, int id, int event_id, string payload) {
             int64 received_at = get_monotonic_time ();
             bool is_event = id != 0;
+            string cid = is_event
+                ? Observability.derive_event_id (socket_correlation_id, ++event_seq)
+                : (socket_correlation_id ?? Observability.generate_correlation_id ());
             pending = new DatabaseJob (page.executor, page.db, db => execute (db, id, event_id, payload),
                 (result, error) => {
                     pending = null;
@@ -226,6 +236,12 @@ namespace ValaReborn {
                             throw new IOError.FAILED (error.message);
                         var reply = (PrivateReply?) result;
                         if (reply == null) {
+                            if (logger != null) {
+                                logger.warn ("private_circuit", "denied", {
+                                    "scope", page.scope,
+                                    "kind", is_event ? "event" : "connect"
+                                }, cid);
+                            }
                             socket.close (1008, "Accès refusé");
                             return;
                         }
@@ -234,15 +250,38 @@ namespace ValaReborn {
                         foreach (string frame in reply.frames)
                             socket.send_text (frame);
                         socket.send_text ("ready\n" + challenge + (reply.conflict ? "\nconflict" : ""));
+                        int64 total_us = get_monotonic_time () - received_at;
                         page.record_completion (is_event, reply.conflict, reply.transaction_us,
-                            reply.render_us, get_monotonic_time () - received_at);
+                            reply.render_us, total_us);
+                        if (logger != null) {
+                            logger.info ("private_circuit", is_event ? "event" : "connect", {
+                                "scope", page.scope,
+                                "revision", reply.revision,
+                                "conflict", reply.conflict ? "true" : "false",
+                                "tx_us", reply.transaction_us.to_string (),
+                                "render_us", reply.render_us.to_string (),
+                                "duration_us", total_us.to_string ()
+                            }, cid);
+                        }
                     } catch (Error failure) {
+                        if (logger != null) {
+                            logger.error ("private_circuit", "failed", {
+                                "scope", page.scope,
+                                "error", failure.message
+                            }, cid);
+                        }
                         socket.close (1011, "État indisponible");
                     }
-                });
+                }, cid);
             if (page.executor.submit (pending) != DatabaseAdmission.ACCEPTED) {
                 pending = null;
                 page.record_rejection ();
+                if (logger != null) {
+                    logger.warn ("private_circuit", "rejected", {
+                        "scope", page.scope,
+                        "kind", is_event ? "event" : "connect"
+                    }, cid);
+                }
                 socket.close (1011, "Serveur occupé");
             }
         }

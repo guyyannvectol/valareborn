@@ -37,12 +37,19 @@ namespace ValaReborn {
                 return;
             }
             admin_headers (message);
-            string method = message.get_method ();
-            if (method == "GET" || method == "HEAD") {
-                handle_admin_list (app, message, path, database, model, query, auth, relation, relation_label, policy);
-                return;
+            string cid = Observability.resolve_correlation_id (message, app.accept_incoming_request_id);
+            string? prev_cid = Observability.current_correlation_id ();
+            Observability.set_current_correlation_id (cid);
+            try {
+                string method = message.get_method ();
+                if (method == "GET" || method == "HEAD") {
+                    handle_admin_list (app, message, path, database, model, query, auth, relation, relation_label, policy);
+                    return;
+                }
+                handle_admin_change (app, message, path, database, model, auth, relation, relation_label, create_schema, policy);
+            } finally {
+                Observability.set_current_correlation_id (prev_cid);
             }
-            handle_admin_change (app, message, path, database, model, auth, relation, relation_label, create_schema, policy);
         });
     }
 

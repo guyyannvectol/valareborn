@@ -2707,6 +2707,151 @@ private void check_i18n () {
     }
 }
 
+private void check_observability (Database db) throws Error {
+    // 1. Correlation ID validation & thread-local scoping.
+    assert (Observability.is_valid_correlation_id ("req-2026_01.a:b"));
+    assert (!Observability.is_valid_correlation_id (""));
+    assert (!Observability.is_valid_correlation_id ("bad\nid"));
+    assert (!Observability.is_valid_correlation_id ("bad space"));
+    assert (!Observability.is_valid_correlation_id ("bad\"quote"));
+    assert (!Observability.is_valid_correlation_id (string.nfill (129, 'a')));
+    string generated = Observability.generate_correlation_id ();
+    assert (Observability.is_valid_correlation_id (generated));
+
+    assert (Observability.current_correlation_id () == null);
+    Observability.set_current_correlation_id ("trace-core-1");
+    assert (Observability.current_correlation_id () == "trace-core-1");
+
+    // 2. StructuredLogger JSON formatting, level filtering, escaping & correlation attachment.
+    var logged = new GenericArray<string> ();
+    var logger = new StructuredLogger (LogLevel.INFO, line => {
+        logged.add (line);
+    });
+    logger.debug ("core", "ignored_debug", { "k", "v" });
+    assert (logged.length == 0);
+    logger.info ("http", "request_completed", { "path", "/test", "msg", "a\"b\nc" });
+    assert (logged.length == 1);
+    assert ("\"level\":\"info\"" in logged[0]);
+    assert ("\"component\":\"http\"" in logged[0]);
+    assert ("\"event\":\"request_completed\"" in logged[0]);
+    assert ("\"correlation_id\":\"trace-core-1\"" in logged[0]);
+    assert ("\"msg\":\"a\\\"b\\nc\"" in logged[0]);
+    assert (logged[0].has_prefix ("{\"ts\":\"") && logged[0].has_suffix ("}"));
+
+    // 3. JobQueue correlation propagation + find_by_correlation + worker structured logging.
+    var items = new Model ("obs_items", "Articles", { new TextField ("title", "Titre") });
+    db.migrate ({
+        items.create_table (1),
+        AuthStore.migration (2),
+        AdminAudit.migration (3),
+        JobQueue.migration (4)
+    });
+    assert (items.table_name == "obs_items");
+
+    // Reject invalid explicit correlation_id.
+    bool invalid_cid = false;
+    try {
+        JobQueue.enqueue (db, "notify", "payload", new JobOptions (null, 3, 0, null, "bad\nid"));
+    } catch (JobError.INVALID_VALUE error) {
+        invalid_cid = true;
+    }
+    assert (invalid_cid);
+
+    // Enqueue inherits thread-local correlation_id ("trace-core-1").
+    int64? job_id = JobQueue.enqueue (db, "notify", "hello", new JobOptions ("obs-key-1", 3));
+    assert (job_id != null);
+    var found_job = JobQueue.find (db, job_id);
+    assert (found_job != null && found_job.correlation_id == "trace-core-1");
+    var by_cid = JobQueue.find_by_correlation (db, "trace-core-1");
+    assert (by_cid.length == 1 && by_cid[0].id == job_id);
+
+    Observability.set_current_correlation_id (null);
+    assert (Observability.current_correlation_id () == null);
+
+    // Processing a job restores job.correlation_id inside handler & emits correlated logs.
+    var queue = new JobQueue ("obs-worker");
+    queue.logger = logger;
+    string? seen_inside_handler = null;
+    queue.register ("notify", (conn, job) => {
+        seen_inside_handler = Observability.current_correlation_id ();
+        // Nested job enqueued inside handler automatically inherits the same correlation_id.
+        JobQueue.enqueue (conn, "followup", "nested");
+    });
+    queue.register ("followup", (conn, job) => {
+        assert (Observability.current_correlation_id () == "trace-core-1");
+    });
+    assert (queue.drain (db) == 2);
+    assert (seen_inside_handler == "trace-core-1");
+    assert (Observability.current_correlation_id () == null);
+    assert (JobQueue.find_by_correlation (db, "trace-core-1").length == 2);
+    assert (logged.length >= 3);
+    bool saw_job_log = false;
+    for (uint i = 0; i < logged.length; i++) {
+        if ("\"component\":\"job_queue\"" in logged[i]
+            && "\"event\":\"succeeded\"" in logged[i]
+            && "\"correlation_id\":\"trace-core-1\"" in logged[i])
+            saw_job_log = true;
+    }
+    assert (saw_job_log);
+
+    // 4. AdminAudit correlation storage + filtering.
+    var auth = new AuthStore (db);
+    auth.bootstrap_admin ("admin", "MotDePasseValide123");
+    string? token = auth.sign_in ("admin", "MotDePasseValide123");
+    var session = auth.find_session (token);
+    assert (session != null);
+    Observability.set_current_correlation_id ("trace-audit-42");
+    AdminAudit.record (db, session.username, items.table_name, "create", 99);
+    Observability.set_current_correlation_id (null);
+    var audit_rows = AdminAudit.list (db, items.table_name, "admin", 10, 0, "trace-audit-42");
+    assert (audit_rows.length == 1);
+    assert (audit_rows[0].get (1) == "admin");
+    assert (audit_rows[0].get (2) == "obs_items");
+    assert (audit_rows[0].get (3) == "create");
+    assert (audit_rows[0].get_integer (4) == 99);
+    assert (audit_rows[0].get (6) == "trace-audit-42");
+    assert (AdminAudit.list (db, items.table_name, null, 10, 0, "other-trace").length == 0);
+
+    // 5. Upgrade migration helpers for legacy 0.19 vr_admin_audit and vr_jobs tables.
+    var legacy_sql_audit = "CREATE TABLE vr_admin_audit (id INTEGER PRIMARY KEY, actor TEXT NOT NULL, "
+        + "model TEXT NOT NULL, action TEXT NOT NULL, record_id BIGINT NOT NULL, occurred_at BIGINT NOT NULL)";
+    var legacy_pg_audit = "CREATE TABLE vr_admin_audit (id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, "
+        + "actor TEXT NOT NULL, model TEXT NOT NULL, action TEXT NOT NULL, record_id BIGINT NOT NULL, occurred_at BIGINT NOT NULL)";
+    var legacy_dir = DirUtils.make_tmp ("vr-obs-upgrade-XXXXXX");
+    try {
+        var upgrade_db = new Database.sqlite (Path.build_filename (legacy_dir, "legacy.sqlite"));
+        upgrade_db.migrate ({
+            new Migration (1, { legacy_sql_audit }, { legacy_pg_audit }),
+            AdminAudit.correlation_migration (2)
+        });
+        AdminAudit.record (upgrade_db, session.username, items.table_name, "update", 7, "trace-upgraded");
+        var upgraded = AdminAudit.list (upgrade_db, null, null, 10, 0, "trace-upgraded");
+        assert (upgraded.length == 1 && upgraded[0].get (6) == "trace-upgraded");
+    } finally {
+        delete_tree (legacy_dir);
+    }
+
+    // 6. Unified MetricsRegistry Prometheus export.
+    var ctx = MainContext.default ();
+    assert (ctx.acquire ());
+    try {
+        var app = new ValaReborn.Application ();
+        var executor = new DatabaseExecutor (1, 4);
+        var registry = new MetricsRegistry (app);
+        registry.set_executor (executor);
+        registry.set_job_queue (queue, db);
+        string prom = registry.format_prometheus ();
+        assert ("vr_http_requests_total" in prom);
+        assert ("vr_circuits_active 0" in prom);
+        assert ("vr_db_queue_depth 0" in prom);
+        assert ("vr_jobs_succeeded_total{worker=\"obs-worker\"} 2" in prom);
+        assert ("vr_jobs_queue_size{status=\"succeeded\"} 2" in prom);
+        executor.close ();
+    } finally {
+        ctx.release ();
+    }
+}
+
 public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/render/modes", render_modes);
@@ -2724,6 +2869,8 @@ public int main (string[] args) {
     Test.add_func ("/jobs/background-polling", check_jobs_background_polling);
     Test.add_func ("/media/storage-and-policy", () => check_database_in_isolation (check_media_storage));
     Test.add_func ("/i18n/catalog-plurals-negotiation", check_i18n);
+    Test.add_func ("/observability/correlation-logs-metrics",
+        () => check_database_in_isolation (check_observability));
     Test.add_func ("/database/nested-relations", () => check_database_in_isolation ((db) => check_nested_relations (db)));
     Test.add_func ("/database/schema-migrations/fresh", () => schema_migrations (false));
     Test.add_func ("/database/schema-migrations/upgrade", () => schema_migrations (true));
