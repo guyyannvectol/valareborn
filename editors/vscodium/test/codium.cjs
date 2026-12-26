@@ -168,6 +168,13 @@ async function run() {
     await setSource(original.replace('<h1>Compteur</h1>', '<input >'));
     await suggest(at('<input ', true), 'type', ' ');
     await suggest(at('<input ', true), 'data-vr-focus', ' ');
+    await suggest(at('<input ', true), '@bind', ' ');
+    await suggest(at('<input ', true), '@bind:input', ' ');
+    await suggest(at('<input ', true), '@bind:after', ' ');
+    await setSource(original.replace('<h1>Compteur</h1>', '<select @bi'));
+    await suggest(at('select @bi', true), '@bind');
+    await setSource(original.replace('<h1>Compteur</h1>', '<textarea @bi'));
+    await suggest(at('textarea @bi', true), '@bind:input');
     await setSource(original.replace('<h1>Compteur</h1>', '<button data-vr-'));
     await suggest(at('button data-vr-', true), 'data-vr-event');
     await suggest(at('button data-vr-', true), 'data-vr-payload');
@@ -177,6 +184,12 @@ async function run() {
     await suggest(at('form @on', true), '@onsubmit');
     await setSource('@component Items\n@sta\n\n<ul></ul>\n');
     await suggest(at('@sta', true), '@state');
+    await setSource('@component Items\n\n@i\n');
+    await suggest(at('@i', true), '@if');
+    await setSource('@component Items\n\n@el\n');
+    await suggest(at('@el', true), '@else');
+    await setSource('@component Items\n\n@end\n');
+    await suggest(at('@end', true), '@endif');
     await setSource('@component Items\n@state items v1\n\n<ul>\n    @fore\n</ul>\n');
     await suggest(at('@fore', true), '@foreach');
     await setSource('@component Items\n@state items v1\n\n<ul>\n    @foreach item in\n    <li><sec\n</ul>\n');

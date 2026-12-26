@@ -48,6 +48,8 @@ namespace ValaReborn {
         private string postgres;
         internal Field? scalar_field;
 
+        private SchemaColumn () {}
+
         private SchemaColumn.from_field (Field field) {
             name = field.name;
             sqlite = field.column_definition (true);
@@ -299,9 +301,18 @@ namespace ValaReborn {
 
     public class Migration : Object {
         public int version { get; private set; }
+        public string name { get; private set; default = ""; }
+        public int[] dependencies = {};
         public string[] sqlite;
         public string[] postgres;
+        public string[]? down_sqlite;
+        public string[]? down_postgres;
         internal MigrationBackfill? backfill;
+        internal MigrationBackfill? rollback_work;
+
+        public bool reversible {
+            get { return down_sqlite != null || rollback_work != null; }
+        }
 
         public Migration (int version, string[] sqlite, string[]? postgres = null) {
             this.version = version;
@@ -332,6 +343,102 @@ namespace ValaReborn {
             var change = new ColumnChange (table, previous, replacement);
             backfill = connection => connection.apply_column_change (change);
         }
+
+        /** Attach an optional human-readable label to this migration for plans and previews. */
+        public Migration with_name (string label) throws DatabaseError {
+            if (label == "" || !label.validate () || label.contains ("\n") || label.contains ("\r"))
+                throw new DatabaseError.MIGRATION ("Nom de migration invalide");
+            this.name = label;
+            return this;
+        }
+
+        /** Declare explicit prerequisite migration versions checked before execution and rollback. */
+        public Migration depends_on (int[] versions) throws DatabaseError {
+            var seen = new GenericSet<int> (direct_hash, direct_equal);
+            int[] clean = {};
+            foreach (int dep in versions) {
+                if (dep <= 0 || dep == version || seen.contains (dep))
+                    throw new DatabaseError.MIGRATION ("Dépendance de migration invalide : %d → %d".printf (version, dep));
+                seen.add (dep);
+                clean += dep;
+            }
+            this.dependencies = clean;
+            return this;
+        }
+
+        /** Attach explicit rollback SQL statements for rollback_to() and plan_rollback(). */
+        public Migration with_rollback (string[] sqlite, string[]? postgres = null) {
+            this.down_sqlite = sqlite;
+            this.down_postgres = postgres ?? sqlite;
+            return this;
+        }
+
+        /** Attach portable SchemaOperation rollback statements. */
+        public Migration with_rollback_schema (SchemaOperation[] operations) {
+            down_sqlite = new string[operations.length];
+            down_postgres = new string[operations.length];
+            for (int i = 0; i < operations.length; i++) {
+                down_sqlite[i] = operations[i].statement (true);
+                down_postgres[i] = operations[i].statement (false);
+            }
+            return this;
+        }
+
+        /** Attach a transactional data callback executed during rollback_to(). */
+        public Migration with_rollback_data (owned MigrationBackfill rollback) {
+            this.rollback_work = (owned) rollback;
+            return this;
+        }
+
+        internal string display_name () {
+            return name == "" ? "v%d".printf (version) : "v%d (%s)".printf (version, name);
+        }
+
+        /** Topologically order migrations by explicit dependencies, rejecting cycles or missing versions. */
+        public static Migration[] order_by_dependencies (Migration[] changes) throws DatabaseError {
+            var by_version = new HashTable<int, Migration> (direct_hash, direct_equal);
+            foreach (var change in changes) {
+                if (change.version <= 0 || by_version.contains (change.version))
+                    throw new DatabaseError.MIGRATION ("Numéro de migration invalide ou en double : %d".printf (change.version));
+                by_version.insert (change.version, change);
+            }
+            var indegree = new HashTable<int, int> (direct_hash, direct_equal);
+            var dependents = new HashTable<int, GenericArray<int>> (direct_hash, direct_equal);
+            foreach (var change in changes) {
+                indegree.insert (change.version, 0);
+                dependents.insert (change.version, new GenericArray<int> ());
+            }
+            foreach (var change in changes) {
+                foreach (int dep in change.dependencies) {
+                    if (!by_version.contains (dep))
+                        throw new DatabaseError.MIGRATION ("Dépendance de migration introuvable : v%d requiert v%d".printf (
+                            change.version, dep));
+                    dependents.lookup (dep).add (change.version);
+                    indegree.insert (change.version, indegree.lookup (change.version) + 1);
+                }
+            }
+            Migration[] ordered = {};
+            var remaining = new GenericSet<int> (direct_hash, direct_equal);
+            foreach (var change in changes)
+                remaining.add (change.version);
+            while (remaining.length > 0) {
+                int next_version = -1;
+                foreach (int v in remaining.get_values ()) {
+                    if (indegree.lookup (v) == 0 && (next_version == -1 || v < next_version))
+                        next_version = v;
+                }
+                if (next_version == -1)
+                    throw new DatabaseError.MIGRATION ("Dépendance cyclique entre migrations");
+                remaining.remove (next_version);
+                ordered += by_version.lookup (next_version);
+                var next_deps = dependents.lookup (next_version);
+                for (uint i = 0; i < next_deps.length; i++) {
+                    int target = next_deps[i];
+                    indegree.insert (target, indegree.lookup (target) - 1);
+                }
+            }
+            return ordered;
+        }
     }
 
     public class Database : Object {
@@ -340,6 +447,8 @@ namespace ValaReborn {
         private string connection_spec;
         internal bool is_postgres;
         private bool sqlite_session_changed;
+
+        private Database () {}
 
         public Database.sqlite (string path) throws DatabaseError {
             connection_spec = path == "" || path == ":memory:" || path.has_prefix ("file:") || Path.is_absolute (path)
@@ -577,11 +686,143 @@ namespace ValaReborn {
             return result;
         }
 
-        public void migrate (Migration[] changes) throws DatabaseError {
+        internal static void validate_migration_sequence (Migration[] changes) throws DatabaseError {
             for (int i = 0; i < changes.length; i++) {
                 if (changes[i].version != i + 1)
                     throw new DatabaseError.MIGRATION ("Les migrations doivent être numérotées de 1 à N");
+                foreach (int dep in changes[i].dependencies) {
+                    if (dep <= 0 || dep >= changes[i].version)
+                        throw new DatabaseError.MIGRATION (
+                            "Ordre de dépendance invalide : la migration %d ne peut dépendre que de versions antérieures (%d)".printf (
+                                changes[i].version, dep));
+                }
             }
+            // Verify graph acyclicity as well.
+            Migration.order_by_dependencies (changes);
+        }
+
+        internal int[] applied_migration_versions () throws DatabaseError {
+            bool has_table;
+            if (postgres_connection != null) {
+                has_table = query ("SELECT 1 FROM pg_catalog.pg_class c "
+                    + "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                    + "WHERE c.relname = 'vr_migrations' AND n.nspname = current_schema() AND c.relkind = 'r'")
+                    .length != 0;
+            } else {
+                has_table = query ("SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = 'vr_migrations'")
+                    .length != 0;
+            }
+            if (!has_table)
+                return {};
+            var applied = query ("SELECT version FROM vr_migrations ORDER BY version");
+            int[] versions = new int[applied.length];
+            for (uint i = 0; i < applied.length; i++) {
+                int64? num = applied[i].get_integer (0);
+                if (num == null || num != i + 1)
+                    throw new DatabaseError.MIGRATION ("Historique de migrations incohérent");
+                versions[i] = (int) num;
+            }
+            return versions;
+        }
+
+        /** Preview pending and applied migrations without modifying the database. */
+        public MigrationPlan plan_migrations (Migration[] changes) throws DatabaseError {
+            validate_migration_sequence (changes);
+            var applied = applied_migration_versions ();
+            if (applied.length > changes.length)
+                throw new DatabaseError.MIGRATION ("La base utilise une version plus récente");
+            var steps = new MigrationPlanStep[changes.length];
+            for (int i = 0; i < changes.length; i++) {
+                var change = changes[i];
+                var status = i < applied.length ? MigrationStepStatus.APPLIED : MigrationStepStatus.PENDING;
+                string[] statements = is_postgres ? change.postgres : change.sqlite;
+                steps[i] = new MigrationPlanStep (change.version, change.name, change.dependencies,
+                    status, statements, change.backfill != null, change.reversible);
+            }
+            return new MigrationPlan (is_postgres, applied.length, changes.length, steps);
+        }
+
+        /** Preview a transactional rollback down to target_version without modifying the database. */
+        public MigrationPlan plan_rollback (Migration[] changes, int target_version) throws DatabaseError {
+            validate_migration_sequence (changes);
+            var applied = applied_migration_versions ();
+            if (applied.length > changes.length)
+                throw new DatabaseError.MIGRATION ("La base utilise une version plus récente");
+            if (target_version < 0 || target_version > applied.length)
+                throw new DatabaseError.MIGRATION ("Version cible de retour arrière invalide");
+            MigrationPlanStep[] steps = {};
+            for (int i = applied.length - 1; i >= target_version; i--) {
+                var change = changes[i];
+                if (!change.reversible)
+                    throw new DatabaseError.MIGRATION (
+                        "La migration %s n’est pas réversible ; utilisez une sauvegarde et une restauration".printf (
+                            change.display_name ()));
+                string[] statements = is_postgres
+                    ? (change.down_postgres ?? new string[0])
+                    : (change.down_sqlite ?? new string[0]);
+                steps += new MigrationPlanStep (change.version, change.name, change.dependencies,
+                    MigrationStepStatus.ROLLBACK, statements, change.rollback_work != null, true);
+            }
+            return new MigrationPlan (is_postgres, applied.length, target_version, steps);
+        }
+
+        /** Roll back applied reversible migrations atomically to target_version. */
+        public void rollback_to (Migration[] changes, int target_version) throws DatabaseError {
+            validate_migration_sequence (changes);
+            if (target_version < 0 || target_version > changes.length)
+                throw new DatabaseError.MIGRATION ("Version cible de retour arrière invalide");
+            query (postgres_connection == null ? "BEGIN IMMEDIATE" : "BEGIN");
+            managed_transaction = true;
+            try {
+                if (postgres_connection != null)
+                    query ("SELECT pg_advisory_xact_lock(1985, 76701)");
+                var applied = applied_migration_versions ();
+                if (applied.length > changes.length)
+                    throw new DatabaseError.MIGRATION ("La base utilise une version plus récente");
+                if (target_version > applied.length)
+                    throw new DatabaseError.MIGRATION ("Version cible supérieure à la version courante");
+                for (int i = applied.length - 1; i >= target_version; i--) {
+                    var change = changes[i];
+                    if (!change.reversible)
+                        throw new DatabaseError.MIGRATION (
+                            "La migration %s n’est pas réversible ; utilisez une sauvegarde et une restauration".printf (
+                                change.display_name ()));
+                    if (change.rollback_work != null) {
+                        change.rollback_work (this);
+                        if (postgres_connection != null
+                            && postgres_connection.get_transaction_status () != Postgres.TransactionStatus.INTRANS)
+                            throw new DatabaseError.MIGRATION ("Le retour arrière de données a invalidé la transaction");
+                    }
+                    string[]? statements = postgres_connection == null ? change.down_sqlite : change.down_postgres;
+                    if (statements != null) {
+                        foreach (string sql in statements)
+                            query (sql);
+                    }
+                    query ("DELETE FROM vr_migrations WHERE version = $1", { change.version.to_string () });
+                }
+                query ("COMMIT");
+            } catch (DatabaseError error) {
+                try { query ("ROLLBACK"); }
+                catch (DatabaseError rollback) { warning ("%s", rollback.message); }
+                throw error;
+            } finally {
+                managed_transaction = false;
+            }
+        }
+
+        /** Create a consistent binary snapshot of a SQLite database using VACUUM INTO. */
+        public void backup_sqlite (string destination_path) throws DatabaseError {
+            if (is_postgres)
+                throw new DatabaseError.MIGRATION ("backup_sqlite est réservé à SQLite ; utilisez DatabaseBackup");
+            if (destination_path == "" || !destination_path.validate ())
+                throw new DatabaseError.INVALID_VALUE ("Chemin de sauvegarde invalide");
+            if (FileUtils.test (destination_path, FileTest.EXISTS))
+                throw new DatabaseError.MIGRATION ("Le fichier de sauvegarde existe déjà : " + destination_path);
+            query ("VACUUM INTO $1", { destination_path });
+        }
+
+        public void migrate (Migration[] changes) throws DatabaseError {
+            validate_migration_sequence (changes);
             query (postgres_connection == null ? "BEGIN IMMEDIATE" : "BEGIN");
             managed_transaction = true;
             try {
@@ -757,7 +998,7 @@ namespace ValaReborn {
         NOT_LIKE
     }
 
-    /** A comparison on a base column or a dotted foreign-key path. */
+    /** A comparison on a base column, dotted foreign-key path, expression or subquery. */
     public class Filter : Object {
         public string column { get; private set; }
         public string? value { get; private set; }
@@ -765,6 +1006,13 @@ namespace ValaReborn {
         internal Filter[]? alternatives;
         internal string?[]? values;
         internal bool conjunction;
+        internal Filter? negated;
+        internal string? right_column;
+        internal string? upper_value;
+        internal bool case_insensitive;
+        internal Query? subquery;
+        internal string? subquery_column;
+        internal bool exists_check;
 
         public Filter (string column, string? value) {
             this.column = column;
@@ -788,6 +1036,50 @@ namespace ValaReborn {
             this.column = column;
             this.value = pattern;
             this.operation = FilterOperator.NOT_LIKE;
+        }
+
+        /** Portable case-insensitive pattern match using LOWER(column) LIKE LOWER(pattern). */
+        public Filter.ilike (string column, string pattern) {
+            this.column = column;
+            this.value = pattern;
+            this.operation = FilterOperator.LIKE;
+            this.case_insensitive = true;
+        }
+
+        /** Inclusive range filter: column BETWEEN lower AND upper. */
+        public Filter.between (string column, string lower, string upper) {
+            this.column = column;
+            this.value = lower;
+            this.upper_value = upper;
+            this.operation = FilterOperator.GREATER_OR_EQUAL;
+        }
+
+        /** Compare two resolved columns (including dotted foreign-key paths) of compatible type. */
+        public Filter.compare_columns (string left_column, FilterOperator operation, string right_column) {
+            this.column = left_column;
+            this.operation = operation;
+            this.right_column = right_column;
+        }
+
+        /** Negate a filter expression (SQL NOT (...)). */
+        public Filter.not (Filter inner) {
+            column = "";
+            this.negated = inner;
+        }
+
+        /** Match rows whose column appears in the subquery projection (default: id). */
+        public Filter.in_subquery (string column, Query subquery, string subquery_column = "id") {
+            this.column = column;
+            this.subquery = subquery;
+            this.subquery_column = subquery_column;
+        }
+
+        /** Correlated EXISTS against a subquery joined on inner_column = outer_column. */
+        public Filter.exists_subquery (Query subquery, string outer_column, string inner_column) {
+            this.column = outer_column;
+            this.subquery = subquery;
+            this.subquery_column = inner_column;
+            this.exists_check = true;
         }
 
         /** Match at least one branch. An empty group matches no rows. */
@@ -841,6 +1133,161 @@ namespace ValaReborn {
         }
     }
 
+    /** One column sort specification for composable Query sorting. */
+    public class SortOrder : Object {
+        public string column { get; private set; }
+        public bool descending { get; private set; }
+        public bool? nulls_first;
+
+        public SortOrder (string column, bool descending = false, bool? nulls_first = null) {
+            this.column = column;
+            this.descending = descending;
+            this.nulls_first = nulls_first;
+        }
+
+        public SortOrder.asc (string column, bool? nulls_first = null) {
+            this (column, false, nulls_first);
+        }
+
+        public SortOrder.desc (string column, bool? nulls_first = null) {
+            this (column, true, nulls_first);
+        }
+    }
+
+    /** A parameterized HAVING comparison on an aggregate metric. */
+    public class HavingFilter : Object {
+        public Aggregate metric { get; private set; }
+        public FilterOperator operation { get; private set; }
+        public string value { get; private set; }
+
+        public HavingFilter (Aggregate metric, FilterOperator operation, string value) {
+            this.metric = metric;
+            this.operation = operation;
+            this.value = value;
+        }
+    }
+
+    /** Immutable, composable relational query builder over a Model. */
+    public class Query : Object {
+        public Model model { get; private set; }
+        internal Filter[] filters = {};
+        internal MembershipFilter[] memberships = {};
+        internal string[] projection = {};
+        internal SortOrder[] orders = {};
+        internal int row_limit = 100;
+        internal bool has_explicit_limit = false;
+        internal int row_offset = 0;
+        internal bool distinct_rows = false;
+
+        public Query (Model model) {
+            this.model = model;
+        }
+
+        private Query clone () {
+            var copy = new Query (model);
+            copy.filters = filters;
+            copy.memberships = memberships;
+            copy.projection = projection;
+            copy.orders = orders;
+            copy.row_limit = row_limit;
+            copy.has_explicit_limit = has_explicit_limit;
+            copy.row_offset = row_offset;
+            copy.distinct_rows = distinct_rows;
+            return copy;
+        }
+
+        public Query filter (Filter condition) {
+            var next = clone ();
+            next.filters += condition;
+            return next;
+        }
+
+        public Query where (Filter[] conditions) {
+            var next = clone ();
+            foreach (var condition in conditions)
+                next.filters += condition;
+            return next;
+        }
+
+        public Query with_membership (ManyToMany relation, int64 target_id) {
+            var next = clone ();
+            next.memberships += new MembershipFilter (relation, target_id);
+            return next;
+        }
+
+        public Query select (string[] columns) {
+            var next = clone ();
+            foreach (string col in columns)
+                next.projection += col;
+            return next;
+        }
+
+        public Query order (string column, bool descending = false, bool? nulls_first = null) {
+            var next = clone ();
+            next.orders += new SortOrder (column, descending, nulls_first);
+            return next;
+        }
+
+        public Query order_by (SortOrder[] sort_orders) {
+            var next = clone ();
+            next.orders = sort_orders;
+            return next;
+        }
+
+        public Query limit (int limit) {
+            var next = clone ();
+            next.row_limit = limit;
+            next.has_explicit_limit = true;
+            return next;
+        }
+
+        public Query offset (int offset) {
+            var next = clone ();
+            next.row_offset = offset;
+            return next;
+        }
+
+        /** 1-indexed pagination helper with overflow validation. */
+        public Query page (int page_number, int page_size = 20) throws DatabaseError {
+            if (page_number < 1 || page_size < 1 || page_size > 1000
+                || page_number - 1 > int.MAX / page_size)
+                throw new DatabaseError.INVALID_VALUE ("Pagination invalide");
+            var next = clone ();
+            next.row_limit = page_size;
+            next.has_explicit_limit = true;
+            next.row_offset = (page_number - 1) * page_size;
+            return next;
+        }
+
+        public Query distinct (bool enabled = true) {
+            var next = clone ();
+            next.distinct_rows = enabled;
+            return next;
+        }
+
+        public GenericArray<Row> list (Database db) throws DatabaseError {
+            return model.execute_query (db, this);
+        }
+
+        public Row? first (Database db) throws DatabaseError {
+            var rows = limit (1).list (db);
+            return rows.length == 0 ? null : rows[0];
+        }
+
+        public int64 count (Database db) throws DatabaseError {
+            return model.count_query (db, this);
+        }
+
+        public bool exists (Database db) throws DatabaseError {
+            return model.exists_query (db, this);
+        }
+
+        public GenericArray<Row> aggregate (Database db, Aggregate[] metrics, string[] group_by = {},
+                                            HavingFilter[] having = {}) throws DatabaseError {
+            return model.aggregate_query (db, this, metrics, group_by, having);
+        }
+    }
+
     public enum AggregateFunction {
         COUNT, SUM, AVG, MIN, MAX
     }
@@ -868,7 +1315,7 @@ namespace ValaReborn {
         public Model source { get; private set; }
         public Model target { get; private set; }
         internal string table { get; private set; }
-        internal string table_name { get; private set; }
+        public string table_name { get; private set; }
 
         public ManyToMany (string table, Model source, Model target) throws DatabaseError {
             if (!Model.is_identifier (table) || table == "vr_migrations"
@@ -1003,7 +1450,7 @@ namespace ValaReborn {
     /** Metadata and parameterized operations for records with an integer ID. */
     public class Model : Object {
         internal string table { get; private set; }
-        internal string table_name { get; private set; }
+        public string table_name { get; private set; }
         private Field[] fields;
         private HashTable<string, Field> field_by_name = new HashTable<string, Field> (str_hash, str_equal);
         private HashTable<string, ModelIndex> indexes = new HashTable<string, ModelIndex> (str_hash, str_equal);
@@ -1112,6 +1559,11 @@ namespace ValaReborn {
             return converted;
         }
 
+        /** Start a composable relational Query over this model. */
+        public Query query () {
+            return new Query (this);
+        }
+
         public GenericArray<Row> list (Database db, int limit = 100, int offset = 0,
                                        EqualFilter[] filters = {}) throws DatabaseError {
             return list_where (db, as_filters (filters), limit, offset);
@@ -1120,7 +1572,8 @@ namespace ValaReborn {
         /** Lists base rows with comparison, LIKE and NULL filters. */
         public GenericArray<Row> list_where (Database db, Filter[] filters = {},
                                               int limit = 100, int offset = 0) throws DatabaseError {
-            return select_rows (db, {}, {}, limit, offset, filters, "id", true, true);
+            return select_rows (db, {}, {}, limit, offset, filters,
+                { new SortOrder.desc ("id") }, false, true);
         }
 
         /**
@@ -1157,105 +1610,314 @@ namespace ValaReborn {
                                                               int offset = 0, Filter[] filters = {},
                                                               string order_by = "id", bool descending = true)
                                                                throws DatabaseError {
-            return select_rows (db, memberships, projection, limit, offset, filters, order_by, descending, false);
+            return select_rows (db, memberships, projection, limit, offset, filters,
+                { new SortOrder (order_by, descending) }, false, false);
+        }
+
+        internal GenericArray<Row> execute_query (Database db, Query q) throws DatabaseError {
+            SortOrder[] sort = q.orders.length == 0 ? new SortOrder[] { new SortOrder.desc ("id") } : q.orders;
+            return select_rows (db, q.memberships, q.projection, q.row_limit, q.row_offset,
+                q.filters, sort, q.distinct_rows, false);
+        }
+
+        internal int64 count_query (Database db, Query q) throws DatabaseError {
+            var aliases = new HashTable<string, string> (str_hash, str_equal);
+            var joins = new StringBuilder ();
+            string?[] parameters = {};
+            uint sub_counter = 0;
+            var where = build_where (q.filters, q.memberships, aliases, joins, ref parameters,
+                false, 0, "", ref sub_counter);
+            string expr = q.distinct_rows ? "COUNT(DISTINCT t0.id)" : "COUNT(*)";
+            var rows = db.query ("SELECT " + expr + " FROM " + table + " AS t0" + joins.str + where, parameters);
+            return rows.length == 0 ? 0 : (rows[0].get_integer (0) ?? 0);
+        }
+
+        internal bool exists_query (Database db, Query q) throws DatabaseError {
+            var aliases = new HashTable<string, string> (str_hash, str_equal);
+            var joins = new StringBuilder ();
+            string?[] parameters = {};
+            uint sub_counter = 0;
+            var where = build_where (q.filters, q.memberships, aliases, joins, ref parameters,
+                false, 0, "", ref sub_counter);
+            return db.query ("SELECT 1 FROM " + table + " AS t0" + joins.str + where + " LIMIT 1",
+                parameters).length != 0;
         }
 
         private GenericArray<Row> select_rows (Database db, MembershipFilter[] memberships, string[] projection,
-                                              int limit, int offset, Filter[] filters, string order_by,
-                                              bool descending, bool base_only) throws DatabaseError {
+                                              int limit, int offset, Filter[] filters, SortOrder[] orders,
+                                              bool distinct_rows, bool base_only) throws DatabaseError {
             if (limit < 1 || limit > 1000 || offset < 0)
                 throw new DatabaseError.INVALID_VALUE ("Pagination invalide");
             var aliases = new HashTable<string, string> (str_hash, str_equal);
             var joins = new StringBuilder ();
-            var select = new StringBuilder ("SELECT " + record_columns ("t0"));
+            var select = new StringBuilder (distinct_rows ? "SELECT DISTINCT " : "SELECT ");
+            select.append (record_columns ("t0"));
             foreach (string path in projection)
-                select.append (", " + resolve_column (path, aliases, joins, null));
+                select.append (", " + resolve_column (path, aliases, joins, null, ""));
 
             string?[] parameters = { limit.to_string (), offset.to_string () };
-            var where = new StringBuilder (where_clause (filters, aliases, joins, ref parameters, base_only));
-            foreach (var membership in memberships) {
-                if (membership.relation.source != this)
-                    throw new DatabaseError.INVALID_MODEL ("La relation appartient à un autre modèle source");
-                parameters += ManyToMany.positive_id (membership.target_id);
-                where.append (where.len == 0 ? " WHERE " : " AND ");
-                where.append_printf ("EXISTS (SELECT 1 FROM %s AS link"
-                    + " WHERE link.source_id = t0.id AND link.target_id = $%d)",
-                    membership.relation.table, parameters.length);
+            uint sub_counter = 0;
+            var where = build_where (filters, memberships, aliases, joins, ref parameters,
+                base_only, 0, "", ref sub_counter);
+            var order_sql = format_order_by (orders, aliases, joins, "");
+            return db.query (select.str + " FROM " + table + " AS t0" + joins.str + where
+                + " ORDER BY " + order_sql + " LIMIT $1 OFFSET $2", parameters);
+        }
+
+        private string format_order_by (SortOrder[] orders, HashTable<string, string> aliases,
+                                        StringBuilder joins, string prefix) throws DatabaseError {
+            var parts = new StringBuilder ();
+            bool ends_with_id = false;
+            foreach (var sort_spec in orders) {
+                if (parts.len != 0)
+                    parts.append (", ");
+                string col = resolve_column (sort_spec.column, aliases, joins, null, prefix);
+                string direction = sort_spec.descending ? " DESC" : " ASC";
+                string null_order;
+                if (sort_spec.nulls_first != null)
+                    null_order = sort_spec.nulls_first ? " NULLS FIRST" : " NULLS LAST";
+                else
+                    // The base primary key cannot be NULL. PostgreSQL can use a backward
+                    // primary-key scan for DESC, but not for DESC NULLS LAST.
+                    null_order = sort_spec.column == "id" ? "" : " NULLS LAST";
+                parts.append (col + direction + null_order);
+                ends_with_id = sort_spec.column == "id";
             }
-            string sort = resolve_column (order_by, aliases, joins, null);
-            string direction = descending ? " DESC" : " ASC";
-            // The base primary key cannot be NULL. PostgreSQL can use a backward
-            // primary-key scan for DESC, but not for DESC NULLS LAST.
-            string null_order = order_by == "id" ? "" : " NULLS LAST";
-            return db.query (select.str + " FROM " + table + " AS t0" + joins.str + where.str
-                + " ORDER BY " + sort + direction + null_order
-                + (order_by == "id" ? "" : ", t0.id DESC") + " LIMIT $1 OFFSET $2", parameters);
+            if (parts.len == 0)
+                return prefix + "t0.id DESC";
+            if (!ends_with_id)
+                parts.append (", " + prefix + "t0.id DESC");
+            return parts.str;
         }
 
         /** Group columns precede aggregate values, both in the caller's order. */
         public GenericArray<Row> aggregate_where (Database db, Aggregate[] metrics, Filter[] filters = {},
                                                   string[] group_by = {}) throws DatabaseError {
+            return aggregate_query (db, query ().where (filters), metrics, group_by, {});
+        }
+
+        internal GenericArray<Row> aggregate_query (Database db, Query q, Aggregate[] metrics,
+                                                    string[] group_by, HavingFilter[] having) throws DatabaseError {
             if (metrics.length == 0)
                 throw new DatabaseError.INVALID_VALUE ("Au moins une agrégation est requise");
             var aliases = new HashTable<string, string> (str_hash, str_equal);
             var joins = new StringBuilder ();
             string[] groups = {}, selected = {};
             foreach (var path in group_by)
-                groups += resolve_column (path, aliases, joins, null);
+                groups += resolve_column (path, aliases, joins, null, "");
             foreach (var metric in metrics) {
                 unowned Field? field = null;
-                string column = metric.column == null ? "*" : resolve_column (metric.column, aliases, joins, out field);
-                if (metric.function != AggregateFunction.COUNT && metric.column == null)
-                    throw new DatabaseError.INVALID_VALUE ("Colonne d’agrégation obligatoire");
-                string function;
-                switch (metric.function) {
-                    case AggregateFunction.COUNT: function = "COUNT"; break;
-                    case AggregateFunction.MIN: function = "MIN"; break;
-                    case AggregateFunction.MAX: function = "MAX"; break;
-                    case AggregateFunction.SUM: function = "SUM"; break;
-                    case AggregateFunction.AVG: function = "AVG"; break;
-                    default: throw new DatabaseError.INVALID_VALUE ("Agrégation inconnue");
-                }
-                if ((metric.function == AggregateFunction.SUM || metric.function == AggregateFunction.AVG)
-                    && field != null && !(field is IntegerField) && !(field is ForeignKey))
-                    throw new DatabaseError.INVALID_VALUE ("L’agrégation requiert un entier");
-                selected += function + "(" + column + ")";
+                selected += format_aggregate (metric, aliases, joins, out field, "");
             }
             string?[] parameters = {};
-            var where = where_clause (filters, aliases, joins, ref parameters, false);
+            uint sub_counter = 0;
+            var where = build_where (q.filters, q.memberships, aliases, joins, ref parameters,
+                false, 0, "", ref sub_counter);
+            var having_sql = new StringBuilder ();
+            foreach (var clause in having) {
+                if (having_sql.len == 0)
+                    having_sql.append (" HAVING ");
+                else
+                    having_sql.append (" AND ");
+                having_sql.append (format_having (db, clause, aliases, joins, ref parameters, ""));
+            }
             var grouped = string.joinv (", ", groups);
             var columns = (groups.length == 0 ? "" : grouped + ", ") + string.joinv (", ", selected);
-            return db.query ("SELECT " + columns + " FROM " + table + " AS t0" + joins.str + where
-                + (groups.length == 0 ? "" : " GROUP BY " + grouped), parameters);
+            var sql = new StringBuilder ("SELECT " + columns + " FROM " + table + " AS t0" + joins.str + where);
+            if (groups.length != 0)
+                sql.append (" GROUP BY " + grouped);
+            sql.append (having_sql.str);
+            if (q.orders.length != 0) {
+                var order_parts = new StringBuilder ();
+                foreach (var sort_spec in q.orders) {
+                    if (order_parts.len != 0)
+                        order_parts.append (", ");
+                    string col = resolve_column (sort_spec.column, aliases, joins, null, "");
+                    string direction = sort_spec.descending ? " DESC" : " ASC";
+                    string null_order = sort_spec.nulls_first != null
+                        ? (sort_spec.nulls_first ? " NULLS FIRST" : " NULLS LAST")
+                        : (sort_spec.column == "id" ? "" : " NULLS LAST");
+                    order_parts.append (col + direction + null_order);
+                }
+                sql.append (" ORDER BY " + order_parts.str);
+            }
+            if (q.has_explicit_limit) {
+                if (q.row_limit < 1 || q.row_limit > 1000 || q.row_offset < 0)
+                    throw new DatabaseError.INVALID_VALUE ("Pagination invalide");
+                string lim = bind_filter (q.row_limit.to_string (), ref parameters);
+                string off = bind_filter (q.row_offset.to_string (), ref parameters);
+                sql.append (" LIMIT " + lim + " OFFSET " + off);
+            }
+            return db.query (sql.str, parameters);
         }
 
-        private string where_clause (Filter[] filters, HashTable<string, string> aliases, StringBuilder joins,
-                                     ref string?[] parameters, bool base_only) throws DatabaseError {
+        private string format_aggregate (Aggregate metric, HashTable<string, string> aliases, StringBuilder joins,
+                                         out unowned Field? field, string prefix) throws DatabaseError {
+            field = null;
+            string column = metric.column == null ? "*" : resolve_column (metric.column, aliases, joins, out field, prefix);
+            if (metric.function != AggregateFunction.COUNT && metric.column == null)
+                throw new DatabaseError.INVALID_VALUE ("Colonne d’agrégation obligatoire");
+            string function;
+            switch (metric.function) {
+                case AggregateFunction.COUNT: function = "COUNT"; break;
+                case AggregateFunction.MIN: function = "MIN"; break;
+                case AggregateFunction.MAX: function = "MAX"; break;
+                case AggregateFunction.SUM: function = "SUM"; break;
+                case AggregateFunction.AVG: function = "AVG"; break;
+                default: throw new DatabaseError.INVALID_VALUE ("Agrégation inconnue");
+            }
+            if ((metric.function == AggregateFunction.SUM || metric.function == AggregateFunction.AVG)
+                && field != null && !(field is IntegerField) && !(field is ForeignKey))
+                throw new DatabaseError.INVALID_VALUE ("L’agrégation requiert un entier");
+            return function + "(" + column + ")";
+        }
+
+        private string format_having (Database db, HavingFilter clause, HashTable<string, string> aliases,
+                                      StringBuilder joins, ref string?[] parameters, string prefix)
+                                      throws DatabaseError {
+            if (clause.operation == FilterOperator.LIKE || clause.operation == FilterOperator.NOT_LIKE)
+                throw new DatabaseError.INVALID_VALUE ("Opérateur LIKE non pris en charge dans HAVING");
+            unowned Field? field = null;
+            string expr = format_aggregate (clause.metric, aliases, joins, out field, prefix);
+            string op;
+            switch (clause.operation) {
+                case FilterOperator.EQUAL: op = "="; break;
+                case FilterOperator.NOT_EQUAL: op = "<>"; break;
+                case FilterOperator.LESS: op = "<"; break;
+                case FilterOperator.LESS_OR_EQUAL: op = "<="; break;
+                case FilterOperator.GREATER: op = ">"; break;
+                case FilterOperator.GREATER_OR_EQUAL: op = ">="; break;
+                default: throw new DatabaseError.INVALID_VALUE ("Opérateur HAVING invalide");
+            }
+            string bound;
+            if (clause.metric.function == AggregateFunction.COUNT || clause.metric.function == AggregateFunction.SUM) {
+                int64 number;
+                if (!parse_decimal (clause.value, out number))
+                    throw new DatabaseError.INVALID_VALUE ("Valeur entière invalide pour HAVING");
+                string param = bind_filter (number.to_string (), ref parameters);
+                bound = db.is_postgres ? "CAST(" + param + " AS BIGINT)" : "CAST(" + param + " AS INTEGER)";
+            } else if (clause.metric.function == AggregateFunction.AVG) {
+                if (!Regex.match_simple ("^-?[0-9]+(?:\\.[0-9]+)?\\z", clause.value))
+                    throw new DatabaseError.INVALID_VALUE ("Valeur numérique invalide pour HAVING AVG");
+                string param = bind_filter (clause.value, ref parameters);
+                bound = db.is_postgres ? "CAST(" + param + " AS DOUBLE PRECISION)" : "CAST(" + param + " AS REAL)";
+            } else {
+                string? normalized = normalize_filter (field, clause.value);
+                string param = bind_filter (normalized, ref parameters);
+                if (field == null || field is IntegerField || field is ForeignKey || field is BooleanField)
+                    bound = db.is_postgres ? "CAST(" + param + " AS BIGINT)" : "CAST(" + param + " AS INTEGER)";
+                else
+                    bound = param;
+            }
+            return expr + " " + op + " " + bound;
+        }
+
+        private string build_where (Filter[] filters, MembershipFilter[] memberships,
+                                    HashTable<string, string> aliases, StringBuilder joins,
+                                    ref string?[] parameters, bool base_only, uint depth,
+                                    string prefix, ref uint sub_counter) throws DatabaseError {
             var where = new StringBuilder ();
             foreach (var filter in filters) {
                 where.append (where.len == 0 ? " WHERE " : " AND ");
-                where.append (filter_sql (filter, aliases, joins, ref parameters, base_only, 0));
+                where.append (filter_sql (filter, aliases, joins, ref parameters, base_only, depth, prefix, ref sub_counter));
+            }
+            foreach (var membership in memberships) {
+                if (membership.relation.source != this)
+                    throw new DatabaseError.INVALID_MODEL ("La relation appartient à un autre modèle source");
+                string param = bind_filter (ManyToMany.positive_id (membership.target_id), ref parameters);
+                where.append (where.len == 0 ? " WHERE " : " AND ");
+                where.append_printf ("EXISTS (SELECT 1 FROM %s AS %slink"
+                    + " WHERE %slink.source_id = %st0.id AND %slink.target_id = %s)",
+                    membership.relation.table, prefix, prefix, prefix, prefix, param);
             }
             return where.str;
         }
 
+        private static string column_kind (Field? field) {
+            if (field == null || field is IntegerField || field is ForeignKey)
+                return "integer";
+            if (field is TextField)
+                return "text";
+            if (field is BooleanField)
+                return "boolean";
+            return field.get_type ().name ();
+        }
+
         private string filter_sql (Filter filter, HashTable<string, string> aliases, StringBuilder joins,
-                                   ref string?[] parameters, bool base_only, uint depth) throws DatabaseError {
+                                   ref string?[] parameters, bool base_only, uint depth,
+                                   string prefix, ref uint sub_counter) throws DatabaseError {
             if (depth > 16)
                 throw new DatabaseError.INVALID_VALUE ("Groupement de filtres trop profond");
+            if (filter.negated != null)
+                return "(NOT (" + filter_sql (filter.negated, aliases, joins, ref parameters, base_only,
+                    depth + 1, prefix, ref sub_counter) + "))";
             if (filter.alternatives != null) {
                 var branches = new StringBuilder ();
                 foreach (var alternative in filter.alternatives) {
                     if (branches.len != 0)
                         branches.append (filter.conjunction ? " AND " : " OR ");
-                    branches.append (filter_sql (alternative, aliases, joins, ref parameters, base_only, depth + 1));
+                    branches.append (filter_sql (alternative, aliases, joins, ref parameters, base_only,
+                        depth + 1, prefix, ref sub_counter));
                 }
                 return branches.len == 0 ? (filter.conjunction ? "1 = 1" : "1 = 0") : "(" + branches.str + ")";
             }
             if (base_only && filter.column != "id" && !field_by_name.contains (filter.column))
                 throw new DatabaseError.INVALID_VALUE ("Colonne inconnue : " + filter.column);
             unowned Field? field;
-            var column = resolve_column (filter.column, aliases, joins, out field);
+            var column = resolve_column (filter.column, aliases, joins, out field, prefix);
+            if (filter.subquery != null) {
+                var sub = filter.subquery;
+                string sub_prefix = "s%u_".printf (++sub_counter);
+                var sub_aliases = new HashTable<string, string> (str_hash, str_equal);
+                var sub_joins = new StringBuilder ();
+                unowned Field? sub_field;
+                string sub_col = sub.model.resolve_column (filter.subquery_column ?? "id", sub_aliases,
+                    sub_joins, out sub_field, sub_prefix);
+                if (column_kind (field) != column_kind (sub_field))
+                    throw new DatabaseError.INVALID_VALUE ("Types incompatibles entre colonnes de sous-requête");
+                var sub_where = sub.model.build_where (sub.filters, sub.memberships, sub_aliases, sub_joins,
+                    ref parameters, false, depth + 1, sub_prefix, ref sub_counter);
+                if (filter.exists_check) {
+                    string corr = sub_col + " = " + column;
+                    string combined_where = sub_where == "" ? " WHERE " + corr
+                        : sub_where + " AND " + corr;
+                    return "EXISTS (SELECT 1 FROM " + sub.model.table + " AS " + sub_prefix + "t0"
+                        + sub_joins.str + combined_where + ")";
+                }
+                var sub_sql = new StringBuilder ("SELECT " + (sub.distinct_rows ? "DISTINCT " : "")
+                    + sub_col + " FROM " + sub.model.table + " AS " + sub_prefix + "t0"
+                    + sub_joins.str + sub_where);
+                if (sub.orders.length != 0)
+                    sub_sql.append (" ORDER BY " + sub.model.format_order_by (sub.orders, sub_aliases, sub_joins, sub_prefix));
+                if (sub.has_explicit_limit) {
+                    if (sub.row_limit < 1 || sub.row_limit > 1000 || sub.row_offset < 0)
+                        throw new DatabaseError.INVALID_VALUE ("Pagination de sous-requête invalide");
+                    string lim = bind_filter (sub.row_limit.to_string (), ref parameters);
+                    string off = bind_filter (sub.row_offset.to_string (), ref parameters);
+                    sub_sql.append (" LIMIT " + lim + " OFFSET " + off);
+                }
+                return column + " IN (" + sub_sql.str + ")";
+            }
+            if (filter.right_column != null) {
+                if (base_only && filter.right_column != "id" && !field_by_name.contains (filter.right_column))
+                    throw new DatabaseError.INVALID_VALUE ("Colonne inconnue : " + filter.right_column);
+                unowned Field? right_field;
+                var right = resolve_column (filter.right_column, aliases, joins, out right_field, prefix);
+                if (column_kind (field) != column_kind (right_field))
+                    throw new DatabaseError.INVALID_VALUE ("Comparaison entre colonnes de types incompatibles");
+                if (filter.matches_text () && !(field is TextField))
+                    throw new DatabaseError.INVALID_VALUE ("Opérateur LIKE réservé aux colonnes texte");
+                return column + " " + filter.sql_operator () + " " + right;
+            }
+            if (filter.upper_value != null) {
+                if (filter.value == null)
+                    throw new DatabaseError.INVALID_VALUE ("Bornes obligatoires pour BETWEEN : " + filter.column);
+                string? low = normalize_filter (field, filter.value);
+                string? high = normalize_filter (field, filter.upper_value);
+                string low_param = bind_filter (low, ref parameters);
+                string high_param = bind_filter (high, ref parameters);
+                return "(" + column + " BETWEEN " + low_param + " AND " + high_param + ")";
+            }
             if (filter.values != null) {
                 var items = new StringBuilder ();
                 bool includes_null = false;
@@ -1284,6 +1946,8 @@ namespace ValaReborn {
                 if (!(field is TextField) || !filter.value.validate () || filter.value == "")
                     throw new DatabaseError.INVALID_VALUE ("Motif LIKE invalide pour : " + filter.column);
                 value = filter.value;
+                if (filter.case_insensitive)
+                    return "LOWER(" + column + ") LIKE LOWER(" + bind_filter (value, ref parameters) + ")";
             } else {
                 value = normalize_filter (field, filter.value);
             }
@@ -1311,21 +1975,21 @@ namespace ValaReborn {
         }
 
         private string resolve_column (string path, HashTable<string, string> aliases, StringBuilder joins,
-                                       out unowned Field? field) throws DatabaseError {
+                                       out unowned Field? field, string prefix) throws DatabaseError {
             var parts = path.split (".");
             unowned Model source = this;
-            string alias = "t0";
-            string prefix = "";
+            string alias = prefix + "t0";
+            string rel_prefix = "";
             for (int i = 0; i < parts.length - 1; i++) {
                 unowned ForeignKey? relation = source.field_by_name.lookup (parts[i]) as ForeignKey;
                 if (relation == null)
                     throw new DatabaseError.INVALID_VALUE ("Relation inconnue : " + path);
                 source = relation.target;
-                prefix += i == 0 ? relation.name : "." + relation.name;
-                string? target_alias = aliases.lookup (prefix);
+                rel_prefix += i == 0 ? relation.name : "." + relation.name;
+                string? target_alias = aliases.lookup (rel_prefix);
                 if (target_alias == null) {
-                    target_alias = "t%u".printf (aliases.size () + 1);
-                    aliases.insert (prefix, target_alias);
+                    target_alias = "%st%u".printf (prefix, aliases.size () + 1);
+                    aliases.insert (rel_prefix, target_alias);
                     joins.append (" LEFT JOIN " + source.table + " AS " + target_alias + " ON "
                         + target_alias + ".id = " + alias + "." + relation.quoted_name ());
                 }

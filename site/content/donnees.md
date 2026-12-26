@@ -835,6 +835,58 @@ Le paquet Debian fournit la CLI `valareborn` et la bibliothèque, sans le binair
 
 Après application de la migration 7, revenir au binaire 0.3.0 ne restaure pas l’ancien schéma : la démo 0.3.0 refuse une base dont l’historique est plus récent. Pour revenir en arrière, arrêtez la démo, restaurez la sauvegarde d’avant migration dans un nouveau fichier SQLite ou dans une base PostgreSQL vide (`pg_restore --exit-on-error --dbname=projets_restaure projets-avant-0.4.0.dump`), puis configurez la démo 0.3.0 pour utiliser cette base restaurée. Les écritures postérieures à la sauvegarde ne seront pas présentes dans la base restaurée.
 
+## Requêtes composables, plans de migration et sauvegardes
+
+`model.query()` renvoie un constructeur immuable `Query` enchaînant `filter`,
+`where`, `with_membership`, `select`, `distinct`, `order` / `order_by`
+(`SortOrder` multi-colonnes), `limit`, `offset`, `page(page, size)` et
+exécutant `list`, `first`, `count`, `exists` ou `aggregate` (avec
+`HavingFilter`). `Filter` propose aussi `Filter.not`, `Filter.compare_columns`
+(y compris sur chemins de clés étrangères), `Filter.between`, `Filter.ilike`,
+`Filter.in_subquery` et `Filter.exists_subquery`.
+
+Pour préparer et contrôler une mise à niveau :
+
+- `valareborn makemigrations PREVIOUS CURRENT --plan` affiche le plan
+  d’opérations, sa destructivité et sa réversibilité automatique sans écrire de
+  fichier ; `--reversible` génère `.with_rollback_schema (...)` pour les
+  migrations non destructives et `--depends-on N` déclare les prérequis.
+- `db.plan_migrations (history)` et `db.plan_rollback (history, target)`
+  produisent un `MigrationPlan` en lecture seule (`format_sql()`,
+  `format_summary()`).
+- `db.rollback_to (history, target)` défait atomiquement les migrations
+  réversibles jusqu’à `target`.
+- Pour les évolutions destructives, `DatabaseBackup.capture` / `restore`
+  sauvegardent et restaurent les données des modèles et relations en JSON sur
+  SQLite et PostgreSQL (avec resynchronisation des séquences PostgreSQL), et
+  `db.backup_sqlite (path)` crée une copie SQLite cohérente via `VACUUM INTO`.
+
+## Tâches différées durables et stockage de médias
+
+Ajoutez `JobQueue.migration (version)` (table `vr_jobs`) pour planifier des
+tâches de fond dans la même transaction que vos données métier :
+
+```vala
+database.transaction (conn => {
+    int64 id = orders.insert (conn, { reference, "0" });
+    JobQueue.enqueue (conn, "confirm_order", id.to_string (),
+        new JobOptions ("confirm-" + id.to_string (), 5));
+});
+```
+
+L’index unique partiel `(kind, idempotency_key)` évite les doublons lors d’une
+relance. Les travailleurs prennent les tâches avec `FOR UPDATE SKIP LOCKED`
+sur PostgreSQL et `BEGIN IMMEDIATE` sur SQLite, réessaient avec un backoff
+exponentiel borné, basculent en état `DEAD` après `max_attempts` (`retry_dead`
+permet de les relancer) et exposent leurs métriques via `format_metrics (db)`.
+`queue.start (db, executor)` exécute la file sans bloquer la boucle HTTP.
+
+Ajoutez `MediaStore.migration (version)` (table `vr_media`) avec
+`new LocalMediaBackend (dossier)` pour stocker des fichiers sous clés opaques
+shardées avec contrôle de taille et de signatures MIME (`detect_mime`),
+téléchargement privé filtré par `AccessPolicy` (`serve_download`,
+`remove_authorized`) et nettoyage des fichiers orphelins (`cleanup_orphans`).
+
 ## SQL direct
 
 Pour une requête qui traverse une relation plusieurs-à-plusieurs ou utilise une sous-requête libre, utilisez `db.query (sql, values)`. Employez les paramètres `$1`, `$2`, etc. sur les deux moteurs. Ces appels sont synchrones. Pour exécuter un travail SQL hors de la boucle serveur, utilisez `Application.run_database` avec un `DatabaseExecutor` et la connexion fournie au travail. Copiez les entrées avant de lancer le travail ; ne transférez ni le message libsoup ni une connexion ouverte au thread.

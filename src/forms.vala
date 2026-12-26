@@ -12,7 +12,7 @@ namespace ValaReborn {
         public string? content_type { get; private set; }
         public Bytes bytes { get; private set; }
 
-        internal FormFile (string filename, string? content_type, Bytes bytes) {
+        public FormFile (string filename, string? content_type, Bytes bytes) {
             this.filename = filename;
             this.content_type = content_type;
             this.bytes = bytes;
@@ -26,6 +26,15 @@ namespace ValaReborn {
         private HashTable<string, FormFile> files = new HashTable<string, FormFile> (str_hash, str_equal);
 
         private FormData () {}
+
+        /** Create an in-memory form data container for interactive component validation. */
+        public FormData.memory () {}
+
+        /** Store a UTF-8 field value in an in-memory FormData. */
+        public void set_value (string name, string value) {
+            return_if_fail (name != "" && name.validate () && value.validate ());
+            entries.insert (name, value);
+        }
 
         public unowned string? lookup (string name) {
             return entries.lookup (name);
@@ -45,8 +54,15 @@ namespace ValaReborn {
         }
 
         public static FormData? read_with_encodings (Soup.ServerMessage message, FormEncoding allowed, out uint status) {
+            return read_with_limit (message, allowed, MAX_BODY_BYTES, out status);
+        }
+
+        /** Read form or multipart data with a custom body size limit (up to 100 MiB). */
+        public static FormData? read_with_limit (Soup.ServerMessage message, FormEncoding allowed,
+                                                 int64 max_bytes, out uint status) {
+            int64 limit = max_bytes < 1 ? MAX_BODY_BYTES : (max_bytes > 100 * 1024 * 1024 ? 100 * 1024 * 1024 : max_bytes);
             var body = message.get_request_body ();
-            if (body.length > MAX_BODY_BYTES) {
+            if (body.length > limit) {
                 status = 413;
                 return null;
             }
@@ -324,21 +340,33 @@ namespace ValaReborn {
             rules.insert (name, new Rule (label, optional, (owned) normalize));
         }
 
+        /** Validate a single declared field, returning the error message or null when valid. */
+        public string? validate_field (string name, string? raw, out string? normalized) {
+            normalized = null;
+            var rule = rules.lookup (name);
+            if (rule == null)
+                return null;
+            if (raw == null || (rule.optional && raw == "")) {
+                if (!rule.optional)
+                    return "Champ obligatoire : " + rule.label;
+                return null;
+            }
+            var value = rule.normalize (raw);
+            if (value == null)
+                return (raw == "" ? "Champ obligatoire : " : "Valeur invalide pour ") + rule.label;
+            normalized = value;
+            return null;
+        }
+
         public FormResult bind (FormData data) {
             var result = new FormResult (data);
             rules.foreach ((name, rule) => {
-                var raw = data.lookup (name);
-                if (raw == null || (rule.optional && raw == "")) {
-                    if (!rule.optional)
-                        result.set_field_error (name, "Champ obligatoire : " + rule.label);
-                    return;
-                }
-                var value = rule.normalize (raw);
-                if (value == null)
-                    result.set_field_error (name, (raw == "" ? "Champ obligatoire : " : "Valeur invalide pour ")
-                        + rule.label);
-                else
-                    result.set_value (name, value);
+                string? normalized;
+                var error = validate_field (name, data.lookup (name), out normalized);
+                if (error != null)
+                    result.set_field_error (name, error);
+                else if (normalized != null)
+                    result.set_value (name, normalized);
             });
             return result;
         }

@@ -63,9 +63,140 @@ les caractères HTML sur les deux hôtes.
   le formulaire de secours, une nouvelle soumission après HTTP 409.
 
 Voir l’[audit Django et Blazor](AUDIT.md) pour les écarts et critères
-proposés jusqu’à la 1.0. Prochaine étape : mesurer le coût de reconstruction
-des arbres et tester l’évolution des lignes avant de généraliser la liaison
-bidirectionnelle ou de stabiliser le protocole privé.
+proposés jusqu’à la 1.0.
+
+## Ajouts de la 0.16.0 : clés stables, cycle de vie et mesures du pilote
+
+- **Mesure du pilote privé** : `Application.format_private_circuit_metrics()`
+  expose en format Prometheus les compteurs (`connects`, `events`, `conflicts`,
+  `rejected`) et histogrammes (transaction SQL, rendu sous verrou et durée
+  totale). `tests/pilot_metrics.py` valide la latence séquentielle, la part du
+  rendu sous verrou SQL (~12 % sur SQLite, ~8 % sur PostgreSQL) et le rejet
+  propre (`1011`) en saturation de l’exécuteur sur les deux bases.
+- **Clés stables et réconciliation dynamique** : `Mount.key`, `Mount.keyed`
+  (création paresseuse et mise à jour de paramètres sans remontage) et
+  `Component.get_children()` permettent d’insérer, permuter et retirer des
+  lignes serveur sans transférer l’état ni détruire les nœuds DOM existants
+  (`/lignes/`, `tests/core.vala`, `tests/keyed_lines.py`, `tests/browser.cjs`).
+- **Cycle de vie serveur** : `Component.on_mount()` et `Component.on_unmount()`
+  sont appelés de façon symétrique au montage, à la suppression lors d’une
+  réconciliation et à la fermeture ou expiration d’un circuit.
+- **Parité Server / WebAssembly / Auto** : `/preparation-parite/` monte le même
+  composant `.vr` (`examples/preparation_parity.vr`) sur les trois hôtes et
+  vérifie une sortie HTML identique à chaque transition (`tests/keyed_lines.py`,
+  `tests/browser.cjs`).
+
+## Ajouts de la 0.17.0 : initialisation asynchrone, `@bind` validé et syntaxe `.vr`
+
+- **Initialisation asynchrone** : `Component.on_mount_async(Cancellable)` et
+  `Component.request_render()` asynchrone permettent de charger des données
+  après attachement du circuit WebSocket et d’annuler proprement les tâches
+  en cours à la fermeture ou au démontage (`tests/core.vala`,
+  `tests/async_binding.py`).
+- **Liaison bidirectionnelle avec validation** : `@bind`, `@bind:input` et
+  `@bind:after` sur `<input>`, `<textarea>` et `<select>`, adossés à
+  `FormData.memory()` et `FormSchema.validate_field()` avec préservation du
+  focus et du curseur (`/formulaire-interactif/`, `tests/async_binding.py`,
+  `tests/browser.cjs`).
+- **Extension maîtrisée de `.vr`** : blocs `@if`/`@else`/`@endif` (Server et
+  WebAssembly booléen sur `/preparation-parite/`) et `@foreach` général hors
+  `@state`, avec diagnostics stricts et reprise en complétion dans l’éditeur
+  (`editors/vscodium/test/test_pages.py`).
+
+## Ajouts de la 0.18.0 : ORM composable, plans de migration et autorisation transversale
+
+- **ORM composable** : constructeur immuable `Query` (`Model.query()`), filtres
+  avancés (`Filter.not`, `Filter.compare_columns`, `Filter.between`,
+  `Filter.ilike`), sous-requêtes contrôlées (`Filter.in_subquery`,
+  `Filter.exists_subquery`), tri composé multi-colonnes (`SortOrder`),
+  pagination (`page`, `count`, `first`, `exists`, `distinct`) et agrégats avec
+  `HavingFilter` sur SQLite et PostgreSQL (`tests/core.vala`).
+- **Plans de migration contrôlables et sauvegarde/restauration** :
+  prévisualisation SQL en lecture seule (`Database.plan_migrations`,
+  `Database.plan_rollback`, `MigrationPlan.format_sql()` / `format_summary()`),
+  dépendances explicites vérifiées (`Migration.depends_on`,
+  `Migration.order_by_dependencies`), retour arrière atomique
+  (`Database.rollback_to`), sauvegarde/restauration (`DatabaseBackup.capture` /
+  `restore` avec synchronisation des séquences PostgreSQL, `Database.backup_sqlite`),
+  et options CLI `valareborn makemigrations --plan`, `--reversible` et
+  `--depends-on` (`tests/core.vala`, `tests/migration_proposals.py`).
+- **Autorisation transversale et actions groupées** : `AccessPolicy` et
+  `AccessPrincipal` partagent les règles d’accès entre routes HTTP
+  (`guard_route`), circuits privés (`Application.add_authorized_private_circuit`)
+  et administration (`for_admin`). `AdminBulkAction` ajoute des actions groupées
+  atomiques avec contrôle individuel par enregistrement et journalisation dans
+  `AdminAudit` (`tests/core.vala`, `tests/authz_bulk.py`).
+
+## Ajouts de la 0.19.0 : tâches différées durables, stockage de médias et internationalisation
+
+- **Tâches différées durables après commit** : `JobQueue` (`vr_jobs`,
+  `JobQueue.migration`) planifie dans la même transaction que la donnée métier,
+  déduplique par clé d’idempotence (`(kind, idempotency_key)`), verrouille les
+  tâches entre travailleurs (`FOR UPDATE SKIP LOCKED` sur PostgreSQL,
+  `BEGIN IMMEDIATE` sur SQLite), applique un backoff exponentiel borné, suit
+  les échecs en dead-letter (`retry_dead`, `reap_expired`, `purge_completed`)
+  et expose des métriques Prometheus (`format_metrics`, `format_queue_metrics`).
+- **Stockage de médias sûr et politique d’accès partagée** : `MediaStore`
+  (`vr_media`, `MediaStore.migration`) et `LocalMediaBackend` stockent les
+  fichiers sous clés opaques shardées avec écriture atomique, vérification de
+  taille et de signatures MIME (`detect_mime`), zéro traversée de chemin,
+  téléchargement et suppression gouvernés par `AccessPolicy`
+  (`serve_download`, `list_authorized`, `remove_authorized`) et nettoyage des
+  orphelins (`cleanup_orphans`).
+- **Internationalisation (i18n)** : `MessageCatalog`, `Translator` et `I18n`
+  prennent en charge les catalogues JSON/Vala, les pluriels français/anglais
+  et règles personnalisées, la négociation (`Accept-Language` et choix
+  explicite via `I18n.locale_middleware`) et le formatage des nombres et dates
+  dans les routes HTTP et les composants `.vr` (`examples/localized_notice.vr`,
+  `/i18n/`, `tests/core.vala`, `tests/jobs_media_i18n.py`).
+
+## Ajouts de la 0.20.0 : durcissement pré-1.0
+
+- **Corrélation observabilité, journaux structurés et métriques unifiées** :
+  `Observability` propage `X-Request-ID` sur HTTP (`HttpRequest.correlation_id`),
+  les circuits interactifs (`<id>:e<n>`), `DatabaseExecutor`, `AdminAudit`
+  (`record`, `list(..., correlation_id)`, `correlation_migration`) et `JobQueue`
+  (`JobOptions.correlation_id`, `find_by_correlation`, `correlation_migration`).
+  `StructuredLogger` produit des journaux JSON corrélés et `MetricsRegistry` /
+  `Application.format_metrics` unifient l’export Prometheus (HTTP, circuits,
+  circuits privés, pool SQL et `JobQueue`, `tests/observability.py`).
+- **Tests de défaillance multi-instance et banc de charge reproductible** :
+  `tests/multi_instance_hardening.py` vérifie sur SQLite, PostgreSQL 17 et
+  Redis 8 la perte brutale d’instance (`SIGKILL`) sur circuits privés et publics
+  résumables, la concurrence multi-workers `JobQueue` (`FOR UPDATE SKIP LOCKED`),
+  la reprise des baux expirés et la saturation propre (`503`/`1011`).
+  `tests/load_benchmark.py` mesure de façon reproductible latence p50/p95,
+  débit HTTP, coût de verrou SQL et débit `JobQueue`.
+- **Audit VAPI et gouvernance pré-1.0** : nettoyage de `valareborn.vapi`
+  (suppression des constructeurs vides sur `Database`, `AccessPrincipal` et
+  `SchemaColumn`, exposition de `table_name` sur `Model` et `ManyToMany`),
+  matrice de compatibilité Debian 13, garanties de reprise, sauvegardes et
+  politique SemVer / dépréciation dans [COMPATIBILITY.md](COMPATIBILITY.md) et
+  les guides du site (`deploiement.md`, `depannage.md`, `validation.md`,
+  `api.md`, `configuration.md`).
+
+## Gel de la 1.0.0 (version stable)
+
+- **Gel officiel de `valareborn.vapi`** sous **SemVer 2.0.0** (voir
+  [COMPATIBILITY.md](COMPATIBILITY.md)) et notes consolidées dans
+  [RELEASE-NOTES.md](RELEASE-NOTES.md).
+- **Continuité de mise à niveau** : la démo fige sa migration 8 publiée en
+  0.14/0.15 et applique `AdminAudit.correlation_migration (11)` afin qu’une
+  base migrée depuis 0.4 ou 0.15 obtienne exactement le même schéma qu’une base
+  neuve.
+- **Extension `ValaReborn Pages 1.0.0`** : coloration, complétion et
+  diagnostics alignés sur la syntaxe `.vr` 1.0.0 (`@if`/`@else`/`@endif`,
+  `@foreach`, `@bind`/`@bind:input`/`@bind:after`).
+
+## Pistes post-1.0 (série 1.x)
+
+- **Cours vidéo** : après fusion sur `main`, validation CI complète (Chromium,
+  `.deb` Debian 13 vierge, Compose multi-instance) et publication du tag
+  `v1.0.0`, dégel et mise à jour du cours vidéo (0.10.0 → 1.0.0).
+- **Stabilisation en production des circuits privés SQL** : passage du statut
+  expérimental au statut stable après retour d’exploitation.
+- **Évolutions rétrocompatibles 1.x** : enrichissements additifs sans rupture
+  d’API ni de schéma obligatoire.
 
 ## Limites connues
 
@@ -78,9 +209,8 @@ bidirectionnelle ou de stabiliser le protocole privé.
   métriques SQL exposées sont celles de la démonstration.
 - Le rechargement automatique est prévu pour Linux et WSL 2 ; le code natif
   n’est pas remplacé à chaud.
-- Absents du périmètre actuel : i18n, tâches de fond, stockage de médias,
-  recherche plein texte, conteneur d’injection de dépendances et rendu en
-  streaming.
+- Absents du périmètre actuel : recherche plein texte, conteneur d’injection
+  de dépendances et rendu en streaming.
 
 ## Historique
 

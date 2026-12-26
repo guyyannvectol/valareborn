@@ -155,6 +155,96 @@ class PageTests(unittest.TestCase):
         output, _ = generate_page(literal, "page.vr")
         self.assertNotIn("foreach (", output)
 
+    def test_conditional_general_foreach_and_bind(self):
+        source = """@component ContactPage
+
+@if loading
+<p>Chargement…</p>
+@else
+<form @onsubmit="save">
+  <input type="text" @bind:input="title" @bind:after="check_title">
+  <input type="checkbox" @bind="urgent">
+  <select @bind="priority"><option value="normal">Normal</option></select>
+  <textarea @bind="note"></textarea>
+</form>
+<ul>
+@foreach tag in tags
+  <li>{{ tag }}</li>
+@endforeach
+</ul>
+@endif
+
+@code {
+    private bool loading;
+    private string title = "";
+    private bool urgent;
+    private string priority = "normal";
+    private string note = "";
+    private string[] tags = {};
+    private void check_title () {}
+    private void save (string _) {}
+}
+"""
+        generated, mappings = generate_page(source, "page.vr")
+        self.assertIn("if ((loading)) {", generated)
+        self.assertIn("} else {", generated)
+        self.assertIn("foreach (var tag in tags) {", generated)
+        self.assertIn('data-vr-bind=\\"input\\"', generated)
+        self.assertIn('data-vr-bind=\\"change\\"', generated)
+        self.assertIn('data-vr-value=\\""', generated)
+        self.assertIn("this.title = payload;", generated)
+        self.assertIn("this.check_title ();", generated)
+        self.assertIn('this.urgent = payload == "1";', generated)
+        mapped = [source[start:start + size] for start, _, size in mappings]
+        for symbol in ("loading", "title", "check_title", "urgent", "priority", "note", "tags", "tag", "save"):
+            self.assertIn(symbol, mapped)
+        self.assertEqual(analyze(source, vala_options())["diagnostics"], [])
+
+    def test_conditional_and_bind_diagnostics_and_completion_recovery(self):
+        prefix = "@component Exemple\n\n"
+        for body, needle, message in (
+            ("@if ok\n<p>Oui</p>\n", "@if ok", "@if non fermé"),
+            ("@else\n", "@else", "@else sans @if"),
+            ("@endif\n", "@endif", "@endif sans @if"),
+            ("@if ok\n@else\n  @else\n@endif\n", "  @else", "@else sans @if"),
+            ("@if\n<p>Vide</p>\n@endif\n", "@if", "@if condition"),
+            ('<div @bind="x"></div>', '@bind="x"', "sur <input>, <textarea> ou <select>"),
+            ('<input @bind="x" @bind:input="y">', '@bind="x"', "@bind est dupliqué"),
+            ('<input @bind:after="check">', '@bind:after="check"', "@bind:after exige"),
+            ('<input @bind="x" value="a">', 'value="a"', "gère déjà l’attribut value"),
+            ('<input type="checkbox" @bind="x" checked>', "checked", "gère déjà l’attribut checked"),
+            ('<textarea @bind="x">texte</textarea>', '@bind="x"', "doit être vide"),
+            ('<input @bind="x" data-vr-bind="change">', 'data-vr-bind="change"', "ou data-vr-event"),
+        ):
+            with self.subTest(body=body):
+                self.assert_diagnostic(prefix + body, needle, message)
+
+        # @if immediately following header directives must start markup, not the header.
+        immediate_if = (
+            "@component ImmediateIf\n"
+            "@if visible\n"
+            "<p>OK</p>\n"
+            "@endif\n"
+            "@code {\n    private bool visible;\n}\n"
+        )
+        immediate_result = analyze(immediate_if, vala_options())
+        self.assertEqual(immediate_result["diagnostics"], [])
+        self.assertIn("if ((visible)) {", immediate_result["generated"])
+
+        # Completion recovery during incomplete typing of @if, @foreach and @bind.
+        partial = (
+            "@component Exemple\n\n"
+            "@if load\n"
+            '<input @bind="tit" @bind:after="val">\n'
+            "@foreach item in it\n"
+            "<p>{{ item }}</p>\n"
+        )
+        result = analyze(partial, [])
+        self.assertIn("if ((load)) {", result["generated"])
+        self.assertIn("foreach (var item in it) {", result["generated"])
+        self.assertIn("this.tit = payload;", result["generated"])
+        self.assertIn("this.val ();", result["generated"])
+
     @unittest.skipUnless(vala_options(), "requires installed ValaReborn VAPI")
     def test_project_diagnostics(self):
         source = '@component Exemple\n\n<p>{{ helper (new Companion ()) + absent }}</p>\n'

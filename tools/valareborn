@@ -588,17 +588,21 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
     for table in sorted(new_tables | new_relations):
         if table.startswith("sqlite_"):
             raise RuntimeError(f"nom de table réservé par SQLite : {table}")
+    ordered_new_tables = order_new_tables(tables, new_tables)
     operations = [create_table_operation(table, tables[table])
-                  for table in order_new_tables(tables, new_tables)]
+                  for table in ordered_new_tables]
     for table in sorted(new_relations):
         source, target = relations[table]
         operations.append(f'        new SchemaOperation.create_many_to_many_table ("{table}", "{source}", "{target}")')
+    added_columns = []
+    reversed_renames = []
     for table in sorted(old_tables):
         if table in drop_tables:
             continue
         mapping = column_renames.get(table, {})
         for source, target in mapping.items():
             operations.append(f'        new SchemaOperation.rename_column ("{table}", "{source}", "{target}")')
+            reversed_renames.append((table, target, source))
         old_columns = {mapping.get(name, name): definition for name, definition in old_tables[table].items()}
         columns = tables[table]
         for column, definition in old_columns.items():
@@ -624,6 +628,7 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
                 if key in defaults_by_column:
                     operations.append(required_column_operation(
                         table, column, kind, parameters, defaults_by_column.pop(key)))
+                    added_columns.append((table, column))
                     continue
                 if check:
                     operations.append("")  # Report drift without needing a value for the new column.
@@ -635,6 +640,7 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
                 parameters = [f'"{parameters[0]}"']
             arguments = ", ".join([f'"{table}"', f'"{column}"', *parameters])
             operations.append(f"        new SchemaOperation.add_nullable_{kind}_column ({arguments})")
+            added_columns.append((table, column))
 
     if defaults_by_column:
         table, column = min(defaults_by_column)
@@ -665,7 +671,27 @@ def migration_operations(previous, current, renames, defaults, drop_columns, dro
         operations.append(f'        new SchemaOperation.drop_column ("{table}", "{column}")')
     for table in drop_table_order(drop_tables, old_tables, old_relations):
         operations.append(f'        new SchemaOperation.drop_table ("{table}")')
-    return operations
+
+    destructive = bool(drop_indexes or drop_columns or drop_tables)
+    rollback_operations = None
+    if not destructive and operations and not check:
+        rollback_operations = []
+        for name in sorted(new_indexes.keys(), reverse=True):
+            rollback_operations.append(f'        new SchemaOperation.drop_index ("{name}")')
+        for table, column in reversed(added_columns):
+            rollback_operations.append(f'        new SchemaOperation.drop_column ("{table}", "{column}")')
+        for table, current_name, old_name in reversed(reversed_renames):
+            rollback_operations.append(f'        new SchemaOperation.rename_column ("{table}", "{current_name}", "{old_name}")')
+        for name in sorted(change_uniqueness):
+            old_table, old_cols, old_unique = old_indexes[name]
+            arguments = ", ".join(f'"{column}"' for column in old_cols)
+            constructor = "create_unique_index" if old_unique else "create_index"
+            rollback_operations.append(f'        new SchemaOperation.{constructor} ("{old_table}", "{name}", {{ {arguments} }})')
+        for table in sorted(new_relations, reverse=True):
+            rollback_operations.append(f'        new SchemaOperation.drop_table ("{table}")')
+        for table in reversed(ordered_new_tables):
+            rollback_operations.append(f'        new SchemaOperation.drop_table ("{table}")')
+    return operations, rollback_operations, destructive
 
 def column_change(previous, current, version, table, column):
     old_tables, old_relations, old_indexes = previous
@@ -682,19 +708,64 @@ def column_change(previous, current, version, table, column):
             + column_definitions(old_fields) + f"\n    }}, {column_definition(column, new)})")
 
 
+def validate_depends_on(depends_on, version):
+    if len(set(depends_on)) != len(depends_on):
+        raise RuntimeError("dépendance --depends-on déclarée en double")
+    if version is not None:
+        for dep in depends_on:
+            if dep >= version:
+                raise RuntimeError(f"dépendance invalide : v{dep} doit être antérieure à v{version}")
+    return sorted(depends_on)
+
+
 def make_migration(previous, current, version, output, renames, defaults,
-                   drop_columns, drop_tables, drop_indexes, change_uniqueness, altered, *, check=False):
+                   drop_columns, drop_tables, drop_indexes, change_uniqueness, altered,
+                   depends_on=(), *, check=False, plan=False, reversible=False):
     snapshots = read_snapshot(previous), read_snapshot(current)
+    dependencies = validate_depends_on(depends_on, version)
     if altered is not None:
         if any((renames, defaults, drop_columns, drop_tables, drop_indexes, change_uniqueness)):
             raise RuntimeError("--change-column est incompatible avec les autres opérations explicites")
-        constructor = column_change(*snapshots, version, *altered)
+        if reversible:
+            raise RuntimeError("--reversible est incompatible avec --change-column ; utilisez une sauvegarde/restauration")
+        constructor = column_change(*snapshots, version or 1, *altered)
+        if plan:
+            print("Plan de migration : 1 opération (changement de colonne) | Destructive : potentielle | Réversible automatiquement : non")
+            if dependencies:
+                print("Dépendances : " + ", ".join(f"v{dep}" for dep in dependencies))
+            print(f"[1] change_column {altered[0]}.{altered[1]}")
+            print("Retour arrière automatique impossible : prévoir une sauvegarde/restauration.")
+            return
     else:
-        operations = migration_operations(*snapshots, renames, defaults, drop_columns, drop_tables, drop_indexes,
-                                          change_uniqueness, check=check)
+        operations, rollback_operations, destructive = migration_operations(
+            *snapshots, renames, defaults, drop_columns, drop_tables, drop_indexes,
+            change_uniqueness, check=check)
         if not operations:
+            if plan:
+                print("Aucune migration nécessaire.")
+            return
+        if reversible and rollback_operations is None:
+            raise RuntimeError("--reversible est incompatible avec les opérations destructives ; utilisez une sauvegarde/restauration")
+        if plan:
+            auto_rev = "oui" if rollback_operations is not None else "non"
+            print(f"Plan de migration : {len(operations)} opération(s) | Destructive : {'oui' if destructive else 'non'} | Réversible automatiquement : {auto_rev}")
+            if dependencies:
+                print("Dépendances : " + ", ".join(f"v{dep}" for dep in dependencies))
+            for idx, op in enumerate(operations, 1):
+                print(f"[{idx}] {op.strip()}")
+            if rollback_operations is not None:
+                print(f"Retour arrière automatique ({len(rollback_operations)} opération(s)) :")
+                for idx, op in enumerate(rollback_operations, 1):
+                    print(f"  [-{idx}] {op.strip()}")
+            else:
+                print("Retour arrière automatique impossible : prévoir une sauvegarde/restauration.")
             return
         constructor = f"new Migration.schema ({version}, {{\n" + ",\n".join(operations) + "\n    })"
+        if reversible and rollback_operations is not None:
+            constructor += ".with_rollback_schema ({\n" + ",\n".join(rollback_operations) + "\n    })"
+    if dependencies:
+        dep_list = ", ".join(str(dep) for dep in dependencies)
+        constructor += f".depends_on ({{ {dep_list} }})"
     if check:
         raise RuntimeError("écart entre les instantanés : une migration est nécessaire")
     if output.resolve() in (previous.resolve(), current.resolve()):
@@ -733,6 +804,13 @@ def main():
     migrations.add_argument("--output", metavar="FILE", type=Path,
                             help="fichier de la migration (requis hors --check)")
     migrations.add_argument("--check", action="store_true", help="signaler les écarts sans écrire de migration")
+    migrations.add_argument("--plan", action="store_true",
+                            help="afficher le plan d’opérations et sa réversibilité sans écrire de fichier")
+    migrations.add_argument("--reversible", action="store_true",
+                            help="générer également le plan de retour arrière (.with_rollback_schema)")
+    migrations.add_argument("--depends-on", metavar="N", type=migration_version,
+                            action="append", default=[],
+                            help="déclarer une version de migration préalable requise (répétable)")
     migrations.add_argument("--rename-column", metavar="TABLE.ANCIENNE:NOUVELLE", type=column_rename,
                             action="append", default=[], help="déclarer un renommage de colonne (répétable)")
     migrations.add_argument("--default", metavar="TABLE.COLONNE=VALEUR", type=column_default,
@@ -755,16 +833,24 @@ def main():
         elif args.command == "makemigrations":
             if len(args.change_column) > 1:
                 migrations.error("--change-column ne peut être utilisé qu’une fois par migration")
+            if args.check and args.plan:
+                migrations.error("--check et --plan sont mutuellement exclusifs")
             if args.check:
                 if args.version is not None or args.output is not None:
                     migrations.error("--check est incompatible avec --version et --output")
                 if args.default:
                     migrations.error("--check est incompatible avec --default")
+                if args.reversible:
+                    migrations.error("--check est incompatible avec --reversible")
+            elif args.plan:
+                if args.output is not None:
+                    migrations.error("--plan est incompatible avec --output")
             elif args.version is None or args.output is None:
-                migrations.error("--version et --output sont requis hors --check")
+                migrations.error("--version et --output sont requis hors --check et --plan")
             make_migration(args.previous, args.current, args.version, args.output, args.rename_column, args.default,
                            args.drop_column, args.drop_table, args.drop_index, args.change_index_uniqueness,
-                           args.change_column[0] if args.change_column else None, check=args.check)
+                           args.change_column[0] if args.change_column else None, args.depends_on,
+                           check=args.check, plan=args.plan, reversible=args.reversible)
         else:
             create_project(args.dossier.expanduser().absolute())
             print(f"Application créée dans {args.dossier}. Lancez valareborn run depuis ce dossier.")

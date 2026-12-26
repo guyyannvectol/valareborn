@@ -25,9 +25,9 @@ Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --v
 
 ### Pages ValaReborn (`.vr`)
 
-Avec ValaReborn 0.15.0, téléchargez
-[ValaReborn Pages 0.1.9 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.15.0/valareborn-pages-0.1.9.vsix)
-([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v0.15.0/valareborn-pages-0.1.9.vsix.sha256)).
+Avec ValaReborn 1.0.0, téléchargez
+[ValaReborn Pages 1.0.0 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.0.0/valareborn-pages-1.0.0.vsix)
+([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.0.0/valareborn-pages-1.0.0.vsix.sha256)).
 Pour une ancienne version, utilisez le VSIX fourni dans ses
 [fichiers de publication](https://github.com/guyyannvectol/valareborn/releases).
 Dans VSCodium, ouvrez la vue **Extensions** → **…** → **Installer à partir
@@ -35,19 +35,20 @@ de VSIX…**, puis sélectionnez le fichier téléchargé. Vous pouvez aussi
 l’installer depuis un terminal :
 
 ```sh
-codium --install-extension /chemin/vers/valareborn-pages-0.1.9.vsix
+codium --install-extension /chemin/vers/valareborn-pages-1.0.0.vsix
 valareborn new mon-app
 codium mon-app
 ```
 
 Ouvrez `pages/counter.vr`. L’extension **ValaReborn Pages** colore les
-directives, le HTML et le Vala. Elle propose les directives dans l’en-tête
-et le HTML dans le balisage. Par exemple, utilisez
+directives, les blocs (`@if`, `@else`, `@endif`, `@foreach`, `@endforeach`),
+le HTML et le Vala. Elle propose les directives dans l’en-tête (`@component`,
+`@page`, `@title`, `@rendermode`, `@prerender`, `@factory`, `@state`), les
+blocs et attributs déclaratifs (`@onclick`, `@onsubmit`, `@bind`, `@bind:input`,
+`@bind:after`) et le HTML dans le balisage. Par exemple, utilisez
 `Ctrl+Espace` après `@fa` pour `@factory`, après `@rendermode `,
 après `<sec` ou après `<button @on`. Dans le HTML,
 tapez `div` et choisissez la suggestion Emmet pour insérer `<div></div>`.
-Dans une [liste déclarative](/docs/webassembly/#essayer-la-liste-editable),
-`@state` est proposé dans l’en-tête et `@foreach` et `@endforeach` dans le balisage.
 Les diagnostics du
 compilateur de pages apparaissent dans le fichier et dans **Problèmes** au fil
 de la saisie. Le `.vsix` embarque ce compilateur et requiert Python 3 ; ni le
@@ -88,7 +89,7 @@ Pour fabriquer le `.vsix` depuis les sources, avec Node.js 22+ et Python 3 :
 cd editors/vscodium
 npm ci
 mkdir -p ../../dist
-npm run package -- --out ../../dist/valareborn-pages-0.1.9.vsix
+npm run package -- --out ../../dist/valareborn-pages-1.0.0.vsix
 ```
 
 ### Fichiers Vala (`.vala`)

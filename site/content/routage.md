@@ -138,6 +138,19 @@ Pour ajouter des métadonnées, `set_document_head` reçoit une fonction qui pro
 
 Une route déclarée `RenderMode.STATIC` ou un document exporté n’active pas cette navigation. Les changements d’URL faisant partie de l’historique du navigateur doivent être testés avec les boutons Précédent et Suivant si l’application utilise ce mode.
 
+## Internationalisation (i18n)
+
+Créez un `MessageCatalog ("fr")`, chargez vos locales avec `load_json` ou
+`add_plural`, puis attachez le middleware `I18n.locale_middleware (catalog)` à
+vos routes : il négocie la locale depuis `?lang=`, le cookie `vr_lang` ou
+l’en-tête `Accept-Language`, renseigne `request.locale` et ajoute
+`Content-Language` et `Vary: Accept-Language`. Passez `tr.locale` à
+`app.respond_page (..., tr.locale)` pour ajuster `<html lang="…">`. Dans les
+composants `.vr`, un `Translator` expose `tr.t (clé)`, `tr.format (clé, { … })`,
+`tr.n (clé, count)` (avec règles de pluriel français/anglais distinctes sur `0`)
+ainsi que `format_integer`, `format_decimal` et `format_date` (voir
+`examples/localized_notice.vr` sur `/i18n/`).
+
 ## WebSockets
 
 `add_websocket` accepte un chemin exact et un `Soup.ServerWebsocketCallback`. Les connexions doivent présenter l’origine attendue. Ne réutilisez pas `/_vr/socket`, réservé au moteur de rendu. Pour relier plusieurs clients, utilisez [un ChannelGroup](/docs/channels/).

@@ -74,8 +74,26 @@ Pour journaliser les mutations réussies du modèle dans la même transaction,
 ajoutez `AdminAudit.migration(n)` à votre historique et activez `audit`
 dans `AdminModelPolicy`. La table `vr_admin_audit` conserve le compte,
 l’action, le modèle, l’identifiant et l’heure UTC, sans les valeurs du
-formulaire. La démo combine ces deux options sur
-`/admin/etiquette-personnelle/`.
+formulaire (`AdminAudit.list` permet de relire ces entrées). La démo combine
+ces options sur `/admin/etiquette-personnelle/`.
+
+## Partager une politique d’autorisation et ajouter des actions groupées
+
+`AccessPolicy` centralise les règles d’accès (`allow`, `allow_scope`, refus par
+défaut) autour d’une identité unifiée `AccessPrincipal` (anonyme, compte admin
+ou compte public). Une même instance gouverne :
+
+- l’administration via `policy.for_admin (model, true)` (ou `mount_admin_with_relation_and_policy`) ;
+- les routes HTTP via le middleware `policy.guard_route (resolve, resource, action, id_param)` et `policy.can_access_record (...)` ;
+- les circuits privés via `app.add_authorized_private_circuit (...)`.
+
+Sur un `AdminModelPolicy`, `add_bulk_action` enregistre une `AdminBulkAction`
+(ou `new AdminBulkAction.delete ()`). L’administration affiche les actions
+autorisées et exécute la sélection dans une transaction unique : chaque ligne
+est verrouillée et contrôlée individuellement contre le périmètre de la
+politique ; un seul identifiant hors périmètre annule tout le lot avec `403`.
+Chaque ligne modifiée reçoit sa propre entrée `bulk:<nom>` dans `vr_admin_audit`.
+La démo expose cette intégration sur `/admin/taches-politique/` et `/api/politique/taches/`.
 
 ## Exécuter les lectures hors de la boucle serveur
 

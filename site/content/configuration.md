@@ -25,9 +25,15 @@ Les commandes ci-dessous appartiennent à `./build/valareborn-demo`. Une applica
 | `VR_DATABASE_URL` | DSN libpq non vide : sélectionne PostgreSQL au lieu de SQLite. |
 | `VR_REDIS_HOST` | Hôte Redis ; absent ou vide, la démo diffuse les messages localement. |
 | `VR_REDIS_PORT` | Port Redis (6379 par défaut). |
-| `VR_DB_WORKERS` | Nombre maximal de workers SQL et de connexions persistantes pour les listes et la connexion admin (4 par défaut, de 1 à 64, par processus de démo). |
-| `VR_DB_QUEUE` | Places dans la file FIFO des travaux SQL (64 par défaut, de 0 à 4 096). File pleine : `503` et `Retry-After: 1`. |
-| `VR_DB_METRICS` | `1` expose les compteurs agrégés du pool de la démo sur `/_demo/db-metrics` ; réserver l’accès à la supervision. |
+| `VR_DB_WORKERS` | Threads SQL et connexions persistantes au maximum pour les listes et la connexion admin (4 par défaut, de 1 à 64, par processus de démo). |
+| `VR_DB_QUEUE` | Places en attente des travaux SQL (64 par défaut, de 0 à 4 096). File pleine : `503` et `Retry-After: 1`. |
+| `VR_DB_METRICS` | `1` expose les métriques Prometheus de la démo : point unifié `/_demo/metrics` (HTTP, circuits, pool SQL et `JobQueue`), `/_demo/db-metrics` et `/_demo/job-metrics` ; réserver l’accès à la supervision. |
+| `VR_LOG_FILE` | Chemin d’un fichier recevant les journaux structurés JSON (`StructuredLogger`) corrélés par `X-Request-ID`. |
+| `VR_LOG_JSON` | `1` active l’écriture des journaux structurés JSON sur `stderr` quand `VR_LOG_FILE` n’est pas défini. |
+| `VR_LOG_LEVEL` | Niveau minimal des journaux structurés (`debug`, `info`, `warn`, `error` ; `info` par défaut). |
+| `VR_WORKER_ID` | Identifiant du travailleur `JobQueue` dans la démo (`VR_INSTANCE_ID` ou `demo-worker` par défaut). |
+| `VR_JOB_POLL_MS` | Intervalle de scrutation non bloquante en millisecondes (`>= 10`) pour activer le traitement en arrière-plan de `JobQueue` dans la démo. |
+| `VR_MEDIA_DIR` | Répertoire racine du stockage `LocalMediaBackend` dans la démo (`valareborn-media` à côté de la base par défaut). |
 
 ## Variables Docker Compose et option Meson
 

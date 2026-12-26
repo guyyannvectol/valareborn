@@ -30,8 +30,12 @@
     }
 
     public ValaReborn.Mount mount_order () {
+        var notebooks_mount = new ValaReborn.Mount (notebooks);
+        notebooks_mount.key = "notebooks";
+        var pens_mount = new ValaReborn.Mount (pens);
+        pens_mount.key = "pens";
         return new ValaReborn.Mount (this, ValaReborn.RenderMode.INTERACTIVE_SERVER, true, {
-            new ValaReborn.Mount (notebooks), new ValaReborn.Mount (pens)
+            notebooks_mount, pens_mount
         });
     }
 

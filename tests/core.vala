@@ -1165,12 +1165,1712 @@ private void redis_cache () {
     loop.run ();
 }
 
+private class LifecycleTracker : Object {
+    public int mounts;
+    public int unmounts;
+    public string log = "";
+}
+
+private class KeyedItem : Component {
+    public string label;
+    public int target;
+    public int count;
+    private LifecycleTracker tracker;
+    public signal void changed ();
+
+    public KeyedItem (string label, int target, LifecycleTracker tracker) {
+        this.label = label;
+        this.target = target;
+        this.tracker = tracker;
+    }
+
+    public override void on_mount () {
+        tracker.mounts++;
+        tracker.log += "+%s;".printf (label);
+    }
+
+    public override void on_unmount () {
+        tracker.unmounts++;
+        tracker.log += "-%s;".printf (label);
+    }
+
+    public void update_target (int next_target) {
+        if (target == next_target)
+            return;
+        target = next_target;
+        request_render ();
+    }
+
+    public override string render () {
+        return "<p>%s:%d/%d</p>".printf (label, count, target);
+    }
+
+    public override bool dispatch (int event_id) {
+        if (event_id == 1) {
+            count++;
+            changed ();
+            return true;
+        }
+        return false;
+    }
+}
+
+private class KeyedSpec : Object {
+    public string key;
+    public string label;
+    public int target;
+    public weak KeyedItem? mounted;
+
+    public KeyedSpec (string key, string label, int target) {
+        this.key = key;
+        this.label = label;
+        this.target = target;
+    }
+}
+
+private class KeyedContainer : Component {
+    public GenericArray<KeyedSpec> specs = new GenericArray<KeyedSpec> ();
+    private LifecycleTracker tracker;
+
+    public KeyedContainer (LifecycleTracker tracker) {
+        this.tracker = tracker;
+        specs.add (new KeyedSpec ("carnets", "Carnets", 3));
+        specs.add (new KeyedSpec ("stylos", "Stylos", 2));
+    }
+
+    public override void on_mount () {
+        tracker.mounts++;
+        tracker.log += "+parent;";
+    }
+
+    public override void on_unmount () {
+        tracker.unmounts++;
+        tracker.log += "-parent;";
+    }
+
+    public override string render () {
+        int sum = 0;
+        for (uint i = 0; i < specs.length; i++)
+            if (specs[i].mounted != null)
+                sum += specs[i].mounted.count;
+        return "<div>total:%d</div>".printf (sum);
+    }
+
+    public override ValaReborn.Mount[]? get_children () {
+        var result = new ValaReborn.Mount[specs.length];
+        for (uint i = 0; i < specs.length; i++) {
+            var spec = specs[i];
+            result[i] = new ValaReborn.Mount.keyed (spec.key, () => {
+                var item = new KeyedItem (spec.label, spec.target, tracker);
+                item.changed.connect (() => request_render ());
+                spec.mounted = item;
+                return item;
+            }, existing => {
+                var item = (KeyedItem) existing;
+                spec.mounted = item;
+                item.update_target (spec.target);
+            });
+        }
+        return result;
+    }
+
+    public override bool dispatch (int event_id) {
+        switch (event_id) {
+            case 1: // Insert at head
+                specs.insert (0, new KeyedSpec ("classeurs", "Classeurs", 4));
+                return true;
+            case 2: // Reverse order
+                for (uint i = 0; i < specs.length / 2; i++) {
+                    uint j = specs.length - 1 - i;
+                    var tmp = specs[i];
+                    specs[i] = specs[j];
+                    specs[j] = tmp;
+                }
+                return true;
+            case 3: // Remove first item
+                if (specs.length > 0)
+                    specs.remove_index (0);
+                return true;
+            case 4: // Update parameter of "stylos" without remounting
+                for (uint i = 0; i < specs.length; i++)
+                    if (specs[i].key == "stylos")
+                        specs[i].target += 2;
+                return true;
+            default:
+                return false;
+        }
+    }
+}
+
+private class InvalidDynamicContainer : Component {
+    private bool duplicate;
+
+    public InvalidDynamicContainer (bool duplicate) {
+        this.duplicate = duplicate;
+    }
+
+    public override string render () { return "<div/>"; }
+
+    public override ValaReborn.Mount[]? get_children () {
+        if (!duplicate)
+            return { new ValaReborn.Mount (new TestComponent ()) };
+        var a = new ValaReborn.Mount (new TestComponent ());
+        a.key = "same";
+        var b = new ValaReborn.Mount (new TestComponent ());
+        b.key = "same";
+        return { a, b };
+    }
+}
+
+private async void keyed_round_trip () throws Error {
+    var tracker = new LifecycleTracker ();
+    var app = new ValaReborn.Application ();
+    app.add_page ("/bad-key/", "Bad", () => {
+        var m = new ValaReborn.Mount (new TestComponent ());
+        m.key = "bad key!";
+        return m;
+    }, RenderMode.STATIC, true);
+    try {
+        app.export_static (".");
+        assert_not_reached ();
+    } catch (RenderError.INVALID_KEY expected) {}
+
+    app.add_page ("/bad-key/", "Missing", () => new ValaReborn.Mount (new InvalidDynamicContainer (false)),
+        RenderMode.STATIC, true);
+    try {
+        app.export_static (".");
+        assert_not_reached ();
+    } catch (RenderError.INVALID_KEY expected) {}
+
+    app.add_page ("/bad-key/", "Duplicate", () => new ValaReborn.Mount (new InvalidDynamicContainer (true)),
+        RenderMode.STATIC, true);
+    try {
+        app.export_static (".");
+        assert_not_reached ();
+    } catch (RenderError.INVALID_KEY expected) {}
+
+    var live = new ValaReborn.Application ();
+    live.add_page ("/keyed/", "Keyed", () =>
+        new ValaReborn.Mount (new KeyedContainer (tracker), RenderMode.INTERACTIVE_SERVER));
+    var listener = new SocketListener ();
+    uint16 port = listener.add_any_inet_port (null);
+    listener.close ();
+    live.listen (port);
+    string origin = "http://127.0.0.1:%u".printf (port);
+    var client = new Soup.Session ();
+    client.timeout = 3;
+
+    var get_msg = new Soup.Message ("GET", origin + "/keyed/");
+    var bytes = yield client.send_and_read_async (get_msg, Priority.DEFAULT, null);
+    assert_cmpuint (get_msg.status_code, CompareOperator.EQ, 200);
+    string html = (string) bytes.get_data ();
+    assert ("data-vr-key=\"carnets\"" in html && "data-vr-key=\"stylos\"" in html);
+    assert_cmpint (tracker.mounts, CompareOperator.EQ, 3);
+    assert_cmpint (tracker.unmounts, CompareOperator.EQ, 0);
+
+    MatchInfo match;
+    assert (new Regex ("data-vr-ticket=\"([^\"]+)\"").match (html, 0, out match));
+    string ticket = match.fetch (1);
+
+    var ws_msg = new Soup.Message ("GET", "ws://127.0.0.1:%u/_vr/socket?%s".printf (port, ticket));
+    ws_msg.request_headers.append ("Origin", origin);
+    var ws = yield client.websocket_connect_async (ws_msg, null, null, Priority.DEFAULT, null);
+    var frames = new Queue<string> ();
+    ws.message.connect ((type, data) => {
+        frames.push_tail (((string) data.get_data ()).substring (0, (long) data.get_size ()));
+    });
+
+    // Helper: wait until at least N frames arrive.
+    // Pack Carnets (id=2) twice and Stylos (id=3) once.
+    ws.send_text ("2:1");
+    ws.send_text ("2:1");
+    ws.send_text ("3:1");
+    int64 deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (frames.length < 6 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (frames.length, CompareOperator.EQ, 6);
+    frames.clear ();
+
+    // 1. Insert "classeurs" at index 0 (parent id=1, event=1).
+    ws.send_text ("1:1");
+    deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (frames.length < 2 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (frames.length, CompareOperator.EQ, 2);
+    string parent_view = frames.pop_head ();
+    string insert_patch = frames.pop_head ();
+    assert (parent_view == "1\n<div>total:3</div>");
+    assert (insert_patch.has_prefix ("children\n"));
+    assert ("\"order\":[4,2,3]" in insert_patch);
+    assert ("\"removed\":[]" in insert_patch);
+    assert ("data-vr-key=\\\"classeurs\\\"" in insert_patch);
+    assert_cmpint (tracker.mounts, CompareOperator.EQ, 4);
+    assert_cmpint (tracker.unmounts, CompareOperator.EQ, 0);
+
+    // 2. Permute / reverse order (parent id=1, event=2): zero mounts/unmounts!
+    ws.send_text ("1:2");
+    deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (frames.length < 2 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (frames.length, CompareOperator.EQ, 2);
+    frames.pop_head ();
+    string reverse_patch = frames.pop_head ();
+    assert ("\"order\":[3,2,4]" in reverse_patch);
+    assert ("\"added\":[]" in reverse_patch && "\"removed\":[]" in reverse_patch);
+    assert_cmpint (tracker.mounts, CompareOperator.EQ, 4);
+    assert_cmpint (tracker.unmounts, CompareOperator.EQ, 0);
+
+    // 3. Update "stylos" target via Mount.keyed updater (parent id=1, event=4): no remount, state preserved!
+    ws.send_text ("1:4");
+    deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (frames.length < 2 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (frames.length, CompareOperator.EQ, 2);
+    frames.pop_head ();
+    string updated_stylos = frames.pop_head ();
+    assert (updated_stylos == "3\n<p>Stylos:1/4</p>");
+    assert_cmpint (tracker.mounts, CompareOperator.EQ, 4);
+    assert_cmpint (tracker.unmounts, CompareOperator.EQ, 0);
+
+    // 4. Remove first item ("stylos", id=3) (parent id=1, event=3): only Stylos unmounted, Carnets keeps 2!
+    ws.send_text ("1:3");
+    deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (frames.length < 2 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (frames.length, CompareOperator.EQ, 2);
+    assert (frames.pop_head () == "1\n<div>total:2</div>");
+    string remove_patch = frames.pop_head ();
+    assert ("\"order\":[2,4]" in remove_patch && "\"removed\":[3]" in remove_patch);
+    assert_cmpint (tracker.unmounts, CompareOperator.EQ, 1);
+    assert ("-Stylos;" in tracker.log);
+
+    // Clicking removed id=3 must be ignored; clicking Carnets (id=2) increments 2 -> 3.
+    ws.send_text ("3:1");
+    ws.send_text ("2:1");
+    deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (frames.length < 2 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (frames.length, CompareOperator.EQ, 2);
+    assert (frames.pop_head () == "2\n<p>Carnets:3/3</p>");
+    assert (frames.pop_head () == "1\n<div>total:3</div>");
+
+    // 5. Close circuit: all remaining mounted components (parent, Carnets, Classeurs) unmount cleanly.
+    ws.close (Soup.WebsocketCloseCode.NORMAL, null);
+    deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (tracker.unmounts < 4 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpint (tracker.mounts, CompareOperator.EQ, 4);
+    assert_cmpint (tracker.unmounts, CompareOperator.EQ, 4);
+}
+
+private void keyed_reconciliation () {
+    var loop = new MainLoop ();
+    keyed_round_trip.begin ((source, result) => {
+        try { keyed_round_trip.end (result); }
+        catch (Error error) { Test.fail_printf ("%s", error.message); }
+        loop.quit ();
+    });
+    loop.run ();
+}
+
+private class AsyncChild : Component {
+    public string label;
+    public bool loaded;
+    public bool cancelled;
+
+    public AsyncChild (string label) {
+        this.label = label;
+    }
+
+    public override async void on_mount_async (Cancellable cancellable) {
+        Timeout.add (40, () => {
+            on_mount_async.callback ();
+            return Source.REMOVE;
+        });
+        yield;
+        if (cancellable.is_cancelled ()) {
+            cancelled = true;
+            return;
+        }
+        loaded = true;
+        request_render ();
+    }
+
+    public override string render () {
+        return "<p>%s:%s</p>".printf (label, loaded ? "ready" : "loading");
+    }
+}
+
+private class AsyncParent : Component {
+    public bool loaded;
+    public bool include_child;
+    public AsyncChild? child;
+    public bool cancelled;
+    private uint delay_ms;
+
+    public AsyncParent (uint delay_ms = 20) {
+        this.delay_ms = delay_ms;
+    }
+
+    public override async void on_mount_async (Cancellable cancellable) {
+        Timeout.add (delay_ms, () => {
+            on_mount_async.callback ();
+            return Source.REMOVE;
+        });
+        yield;
+        if (cancellable.is_cancelled ()) {
+            cancelled = true;
+            return;
+        }
+        loaded = true;
+        include_child = true;
+        request_render ();
+    }
+
+    public override ValaReborn.Mount[]? get_children () {
+        if (!include_child)
+            return new ValaReborn.Mount[0];
+        return {
+            new ValaReborn.Mount.keyed ("c1", () => {
+                child = new AsyncChild ("Enfant");
+                return child;
+            })
+        };
+    }
+
+    public override string render () {
+        return "<h1>%s</h1>".printf (loaded ? "Chargé" : "Attente");
+    }
+}
+
+private async void async_mount_round_trip () throws Error {
+    AsyncParent? live = null;
+    AsyncParent? aborted = null;
+    var app = new ValaReborn.Application ();
+    app.add_page ("/async/", "Async", () => {
+        live = new AsyncParent (15);
+        return new ValaReborn.Mount (live, RenderMode.INTERACTIVE_SERVER);
+    });
+    app.add_page ("/async-cancel/", "Cancel", () => {
+        aborted = new AsyncParent (60);
+        return new ValaReborn.Mount (aborted, RenderMode.INTERACTIVE_SERVER);
+    });
+    var listener = new SocketListener ();
+    uint16 port = listener.add_any_inet_port (null);
+    listener.close ();
+    app.listen (port);
+
+    var session = new Soup.Session ();
+    var get_msg = new Soup.Message ("GET", "http://127.0.0.1:%u/async/".printf (port));
+    var body = yield session.send_and_read_async (get_msg, Priority.DEFAULT, null);
+    string html = (string) body.get_data ();
+    assert ("<h1>Attente</h1>" in html);
+    MatchInfo match;
+    assert (new Regex ("data-vr-ticket=\"([^\"]+)\"").match (html, 0, out match));
+    string ticket = match.fetch (1);
+
+    var ws_msg = new Soup.Message ("GET", "http://127.0.0.1:%u/_vr/socket?%s".printf (port, ticket));
+    var ws = yield session.websocket_connect_async (ws_msg, "http://127.0.0.1:%u".printf (port), null, Priority.DEFAULT, null);
+    var frames = new Queue<string> ();
+    ws.message.connect ((type, data) => {
+        frames.push_tail (((string) data.get_data ()).substring (0, (long) data.get_size ()));
+    });
+
+    // Expect: parent updated view, dynamic child patch, then child's own async loaded view!
+    int64 deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (frames.length < 3 && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert_cmpuint (frames.length, CompareOperator.EQ, 3);
+    assert (frames.pop_head () == "1\n<h1>Chargé</h1>");
+    string patch = frames.pop_head ();
+    assert (patch.has_prefix ("children\n") && "Enfant:loading" in patch);
+    assert (frames.pop_head () == "2\n<p>Enfant:ready</p>");
+    assert (live.loaded && live.child != null && live.child.loaded && !live.cancelled);
+    ws.close (Soup.WebsocketCloseCode.NORMAL, null);
+
+    // Verify cancellation on early circuit close before on_mount_async completes.
+    var cancel_get = new Soup.Message ("GET", "http://127.0.0.1:%u/async-cancel/".printf (port));
+    var cancel_body = yield session.send_and_read_async (cancel_get, Priority.DEFAULT, null);
+    assert (new Regex ("data-vr-ticket=\"([^\"]+)\"").match ((string) cancel_body.get_data (), 0, out match));
+    var cancel_ws_msg = new Soup.Message ("GET", "http://127.0.0.1:%u/_vr/socket?%s".printf (port, match.fetch (1)));
+    var cancel_ws = yield session.websocket_connect_async (cancel_ws_msg, "http://127.0.0.1:%u".printf (port), null,
+        Priority.DEFAULT, null);
+    cancel_ws.close (Soup.WebsocketCloseCode.NORMAL, null);
+    deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+    while (!aborted.cancelled && get_monotonic_time () < deadline)
+        yield pool_tick ();
+    assert (aborted.cancelled && !aborted.loaded);
+}
+
+private void async_mount () {
+    var loop = new MainLoop ();
+    async_mount_round_trip.begin ((source, result) => {
+        try { async_mount_round_trip.end (result); }
+        catch (Error error) { Test.fail_printf ("%s", error.message); }
+        loop.quit ();
+    });
+    loop.run ();
+}
+
+private void forms_memory_and_field_validation () {
+    var schema = new FormSchema ();
+    schema.add_text ("title", "Titre", 10);
+    schema.add_integer ("qty", "Quantité");
+    schema.add_boolean ("urgent", "Suivi");
+    schema.add_text ("note", "Note", 20, true);
+
+    string? normalized;
+    assert (schema.validate_field ("title", "   ", out normalized) != null);
+    assert (normalized == null);
+    assert (schema.validate_field ("title", "  Carnet  ", out normalized) == null);
+    assert (normalized == "Carnet");
+    assert (schema.validate_field ("qty", "abc", out normalized) != null);
+    assert (schema.validate_field ("qty", " 42 ", out normalized) == null && normalized == "42");
+    assert (schema.validate_field ("note", "", out normalized) == null && normalized == null);
+
+    var data = new FormData.memory ();
+    data.set_value ("title", "Carnet");
+    data.set_value ("qty", "3");
+    data.set_value ("urgent", "1");
+    data.set_value ("note", "");
+    var result = schema.bind (data);
+    assert (result.valid);
+    assert (result.value ("title") == "Carnet");
+    assert (result.integer ("qty") == 3);
+    assert (result.boolean ("urgent") == true);
+    assert (result.value ("note") == null);
+}
+
+private void check_composable_orm (Database db, bool postgres) throws DatabaseError {
+    var projects = new Model.with_fields ("orm_projects", "Projets", {
+        new TextField ("name", "Nom"),
+        new IntegerField ("budget", "Budget"),
+        new IntegerField ("spent", "Dépensé"),
+        new IntegerField.optional ("tier", "Rang")
+    });
+    var tasks = new Model.with_fields ("orm_tasks", "Tâches", {
+        new TextField ("title", "Titre"),
+        new ForeignKey ("project_id", "Projet", projects, true),
+        new IntegerField ("priority", "Priorité"),
+        new BooleanField ("done", "Terminée")
+    });
+    var tags = new Model ("orm_tags", "Étiquettes", { new TextField ("name", "Nom") });
+    var links = new ManyToMany ("orm_task_tags", tasks, tags);
+    db.migrate ({
+        projects.create_table (1),
+        tasks.create_table (2),
+        tags.create_table (3),
+        links.create_table (4)
+    });
+
+    int64 alpha = projects.insert (db, { "Alpha", "100", "120", "2" });   // over budget
+    int64 beta = projects.insert (db, { "Beta", "200", "150", "1" });     // under budget
+    int64 gamma = projects.insert (db, { "Gamma", "50", "50", null });    // exact budget, null tier
+
+    int64 t1 = tasks.insert (db, { "Audit Sécurité", alpha.to_string (), "10", "0" });
+    int64 t2 = tasks.insert (db, { "Maquette UX", alpha.to_string (), "4", "1" });
+    int64 t3 = tasks.insert (db, { "API Paiement", beta.to_string (), "8", "0" });
+    int64 t4 = tasks.insert (db, { "Documentation", beta.to_string (), "2", "1" });
+    int64 t5 = tasks.insert (db, { "Veille libre", null, "6", "0" });
+    int64 urgent = tags.insert (db, { "Urgent" });
+    links.add (db, t1, urgent);
+    links.add (db, t3, urgent);
+
+    // 1. Immutable Query branching + count / exists / first / page.
+    var base_open = tasks.query ().filter (new Filter ("done", "0"));
+    var high_open = base_open.filter (new Filter.compare ("priority", FilterOperator.GREATER_OR_EQUAL, "8"));
+    assert (base_open.count (db) == 3);
+    assert (high_open.count (db) == 2);
+    assert (high_open.exists (db));
+    assert (!base_open.filter (new Filter.compare ("priority", FilterOperator.GREATER, "99")).exists (db));
+    var first_high = high_open.order ("priority", true).first (db);
+    assert (first_high != null && first_high.get_integer (0) == t1);
+
+    // 2. Column-to-column comparison (same table & cross-FK) + BETWEEN + ILIKE + NOT.
+    var over_budget = projects.query ()
+        .filter (new Filter.compare_columns ("spent", FilterOperator.GREATER, "budget"))
+        .list (db);
+    assert (over_budget.length == 1 && over_budget[0].get_integer (0) == alpha);
+
+    var under_or_equal = projects.query ()
+        .filter (new Filter.not (new Filter.compare_columns ("spent", FilterOperator.GREATER, "budget")))
+        .order ("id", false)
+        .list (db);
+    assert (under_or_equal.length == 2 && under_or_equal[0].get_integer (0) == beta
+        && under_or_equal[1].get_integer (0) == gamma);
+
+    var mid_priority = tasks.query ()
+        .filter (new Filter.between ("priority", "4", "8"))
+        .order ("priority", false)
+        .list (db);
+    assert (mid_priority.length == 3 && mid_priority[0].get_integer (0) == t2
+        && mid_priority[1].get_integer (0) == t5 && mid_priority[2].get_integer (0) == t3);
+
+    var ci_match = tasks.query ()
+        .filter (new Filter.ilike ("title", "%paiement%"))
+        .list (db);
+    assert (ci_match.length == 1 && ci_match[0].get_integer (0) == t3);
+
+    // Cross-FK column comparison: tasks whose priority > project_id.tier (10>2, 4>2, 8>1, 2>1).
+    var above_tier = tasks.query ()
+        .filter (new Filter.compare_columns ("priority", FilterOperator.GREATER, "project_id.tier"))
+        .order ("id", false)
+        .list (db);
+    assert (above_tier.length == 4);
+
+    // 3. Controlled subqueries: IN subquery & correlated EXISTS (plus NOT EXISTS).
+    var over_budget_query = projects.query ()
+        .filter (new Filter.compare_columns ("spent", FilterOperator.GREATER, "budget"));
+    var tasks_in_over_budget = tasks.query ()
+        .filter (new Filter.in_subquery ("project_id", over_budget_query, "id"))
+        .order ("id", false)
+        .list (db);
+    assert (tasks_in_over_budget.length == 2
+        && tasks_in_over_budget[0].get_integer (0) == t1
+        && tasks_in_over_budget[1].get_integer (0) == t2);
+
+    var urgent_open_tasks = tasks.query ()
+        .filter (new Filter ("done", "0"))
+        .with_membership (links, urgent);
+    var projects_with_urgent_open = projects.query ()
+        .filter (new Filter.exists_subquery (urgent_open_tasks, "id", "project_id"))
+        .order ("id", false)
+        .list (db);
+    assert (projects_with_urgent_open.length == 2
+        && projects_with_urgent_open[0].get_integer (0) == alpha
+        && projects_with_urgent_open[1].get_integer (0) == beta);
+
+    var projects_without_urgent_open = projects.query ()
+        .filter (new Filter.not (new Filter.exists_subquery (urgent_open_tasks, "id", "project_id")))
+        .list (db);
+    assert (projects_without_urgent_open.length == 1
+        && projects_without_urgent_open[0].get_integer (0) == gamma);
+
+    // 4. Compound multi-column sorting (with explicit NULLS FIRST vs NULLS LAST) & pagination.
+    var sorted_nulls_first = projects.query ()
+        .order_by ({ new SortOrder.asc ("tier", true), new SortOrder.asc ("name") })
+        .list (db);
+    assert (sorted_nulls_first.length == 3
+        && sorted_nulls_first[0].get_integer (0) == gamma
+        && sorted_nulls_first[1].get_integer (0) == beta
+        && sorted_nulls_first[2].get_integer (0) == alpha);
+
+    var page1 = tasks.query ().order_by ({ new SortOrder.asc ("done"), new SortOrder.desc ("priority") })
+        .page (1, 2).list (db);
+    var page2 = tasks.query ().order_by ({ new SortOrder.asc ("done"), new SortOrder.desc ("priority") })
+        .page (2, 2).list (db);
+    var page3 = tasks.query ().order_by ({ new SortOrder.asc ("done"), new SortOrder.desc ("priority") })
+        .page (3, 2).list (db);
+    assert (page1.length == 2 && page1[0].get_integer (0) == t1 && page1[1].get_integer (0) == t3);
+    assert (page2.length == 2 && page2[0].get_integer (0) == t5 && page2[1].get_integer (0) == t2);
+    assert (page3.length == 1 && page3[0].get_integer (0) == t4);
+
+    // 5. Aggregates with HAVING, ORDER BY, LIMIT.
+    var sum_priority = new Aggregate (AggregateFunction.SUM, "priority");
+    var count_all = new Aggregate (AggregateFunction.COUNT);
+    var agg = tasks.query ()
+        .filter (new Filter.compare ("project_id", FilterOperator.NOT_EQUAL, null))
+        .order ("project_id.name", false)
+        .aggregate (db, { count_all, sum_priority }, { "project_id.name" }, {
+            new HavingFilter (sum_priority, FilterOperator.GREATER, "12")
+        });
+    assert (agg.length == 1 && agg[0].get (0) == "Alpha"
+        && agg[0].get_integer (1) == 2 && agg[0].get_integer (2) == 14);
+
+    var avg_priority = new Aggregate (AggregateFunction.AVG, "priority");
+    var agg_avg = tasks.query ()
+        .filter (new Filter.compare ("project_id", FilterOperator.NOT_EQUAL, null))
+        .order ("project_id.name", false)
+        .aggregate (db, { count_all, avg_priority }, { "project_id.name" }, {
+            new HavingFilter (avg_priority, FilterOperator.GREATER_OR_EQUAL, "6.5")
+        });
+    assert (agg_avg.length == 1 && agg_avg[0].get (0) == "Alpha");
+
+    // 6. Negative validation tests.
+    try {
+        tasks.query ().filter (new Filter.compare_columns ("title", FilterOperator.EQUAL, "priority")).list (db);
+        Test.fail ();
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+    try {
+        tasks.query ().filter (new Filter.in_subquery ("title", projects.query (), "id")).list (db);
+        Test.fail ();
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+    try {
+        tasks.query ().page (0, 10);
+        Test.fail ();
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+    try {
+        tasks.query ().aggregate (db, { count_all }, { "done" }, {
+            new HavingFilter (count_all, FilterOperator.LIKE, "1%")
+        });
+        Test.fail ();
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+}
+
+private void check_migration_plans_and_backup (Database db, bool postgres) throws Error {
+    var projects = new Model ("mp_projects", "Projets", { new TextField ("name", "Nom") });
+    var tasks = new Model.with_fields ("mp_tasks", "Tâches", {
+        new TextField ("title", "Titre"),
+        new ForeignKey ("project_id", "Projet", projects)
+    });
+    var tags = new Model ("mp_tags", "Étiquettes", { new TextField ("name", "Nom") });
+    var links = new ManyToMany ("mp_task_tags", tasks, tags);
+
+    var m1 = projects.create_table (1).with_name ("create_projects")
+        .with_rollback_schema ({ new SchemaOperation.drop_table ("mp_projects") });
+    var m2 = tasks.create_table (2).with_name ("create_tasks").depends_on ({ 1 })
+        .with_rollback_schema ({ new SchemaOperation.drop_table ("mp_tasks") });
+    var m3 = new Migration.schema (3, {
+        new SchemaOperation.create_table ("mp_tags", { new SchemaColumn.text ("name", 200) }),
+        new SchemaOperation.create_many_to_many_table ("mp_task_tags", "mp_tasks", "mp_tags"),
+        new SchemaOperation.add_nullable_text_column ("mp_tasks", "notes", 120)
+    }).with_name ("add_tags_and_notes").depends_on ({ 2 }).with_rollback_schema ({
+        new SchemaOperation.drop_column ("mp_tasks", "notes"),
+        new SchemaOperation.drop_table ("mp_task_tags"),
+        new SchemaOperation.drop_table ("mp_tags")
+    });
+    var m4 = new Migration.data (4, conn => {
+        conn.query ("UPDATE mp_tasks SET notes = 'migré' WHERE notes IS NULL");
+    }).with_name ("backfill_notes").depends_on ({ 3 }).with_rollback_data (conn => {
+        conn.query ("UPDATE mp_tasks SET notes = NULL WHERE notes = 'migré'");
+    });
+
+    // Dependency topological sorting & cycle/missing rejection.
+    Migration[] ordered = Migration.order_by_dependencies ({ m4, m2, m1, m3 });
+    assert (ordered.length == 4 && ordered[0].version == 1 && ordered[1].version == 2
+        && ordered[2].version == 3 && ordered[3].version == 4);
+    try {
+        var cyc_a = new Migration (1, {}).depends_on ({ 2 });
+        var cyc_b = new Migration (2, {}).depends_on ({ 1 });
+        Migration.order_by_dependencies ({ cyc_a, cyc_b });
+        Test.fail ();
+    } catch (DatabaseError.MIGRATION expected) {}
+    try {
+        Migration.order_by_dependencies ({ m2 });
+        Test.fail ();
+    } catch (DatabaseError.MIGRATION expected) {}
+
+    Migration[] history = { m1, m2, m3, m4 };
+
+    // Read-only plan on fresh DB: does not create vr_migrations!
+    var fresh_plan = db.plan_migrations (history);
+    assert (fresh_plan.current_version == 0 && fresh_plan.target_version == 4);
+    assert (fresh_plan.pending_steps ().length == 4);
+    string sql_preview = fresh_plan.format_sql ();
+    assert ("-- Migration v1 (create_projects) [pending, réversible]" in sql_preview);
+    assert ("-- Dépendances : v2" in sql_preview);
+    assert ("-- [callback de reprise de données]" in sql_preview);
+    assert (fresh_plan.is_postgres == postgres);
+    assert (postgres ? ("GENERATED BY DEFAULT AS IDENTITY" in sql_preview)
+                     : ("INTEGER PRIMARY KEY" in sql_preview));
+    assert ("EN ATTENTE" in fresh_plan.format_summary ());
+
+    // Apply v1..v3 and populate data.
+    db.migrate ({ m1, m2, m3 });
+    int64 p1 = projects.insert (db, { "Refonte" });
+    int64 p2 = projects.insert (db, { "Mobile" });
+    int64 k1 = tasks.insert (db, { "Plan", p1.to_string () });
+    tasks.insert (db, { "Tests", p2.to_string () });
+    int64 tag1 = tags.insert (db, { "Critique" });
+    links.add (db, k1, tag1);
+
+    // Capture logical backup (and SQLite binary backup via VACUUM INTO when on SQLite).
+    var tasks_v3 = new Model.with_fields ("mp_tasks", "Tâches", {
+        new TextField ("title", "Titre"),
+        new ForeignKey ("project_id", "Projet", projects),
+        new TextField.optional ("notes", "Notes", 120)
+    });
+    var links_v3 = new ManyToMany ("mp_task_tags", tasks_v3, tags);
+    string backup_json = DatabaseBackup.capture (db, { tasks_v3, projects, tags }, { links_v3 });
+    assert ("\"format\" : 1" in backup_json || "\"format\":1" in backup_json);
+
+    if (!postgres) {
+        string tmp_dir = DirUtils.make_tmp ("vr-backup-XXXXXX");
+        string backup_path = Path.build_filename (tmp_dir, "snapshot.sqlite");
+        try {
+            db.backup_sqlite (backup_path);
+            var copy_db = new Database.sqlite (backup_path);
+            assert (copy_db.query ("SELECT name FROM mp_projects ORDER BY id").length == 2);
+            try {
+                db.backup_sqlite (backup_path);
+                Test.fail ();
+            } catch (DatabaseError.MIGRATION expected) {}
+        } finally {
+            FileUtils.unlink (backup_path);
+            DirUtils.remove (tmp_dir);
+        }
+    }
+
+    // Upgrade populated DB to v4.
+    var partial_plan = db.plan_migrations (history);
+    assert (partial_plan.current_version == 3 && partial_plan.pending_steps ().length == 1);
+    db.migrate (history);
+    assert (db.query ("SELECT notes FROM mp_tasks WHERE id = $1", { k1.to_string () })[0].get (0) == "migré");
+
+    // Plan and execute rollback from v4 -> v2 (data rollback + schema drops).
+    var rb_plan = db.plan_rollback (history, 2);
+    assert (rb_plan.current_version == 4 && rb_plan.target_version == 2);
+    assert (rb_plan.steps.length == 2 && rb_plan.steps[0].version == 4 && rb_plan.steps[1].version == 3);
+    assert ("-- [callback de retour arrière de données]" in rb_plan.format_sql ());
+    assert ("DROP TABLE" in rb_plan.format_sql ());
+
+    // Verify failing rollback leaves database untouched atomically.
+    var bad_m4 = new Migration.data (4, conn => {}).with_rollback_data (conn => {
+        conn.query ("UPDATE mp_tasks SET notes = 'temp'");
+        throw new DatabaseError.MIGRATION ("Échec simulé du retour arrière");
+    });
+    try {
+        db.rollback_to ({ m1, m2, m3, bad_m4 }, 2);
+        Test.fail ();
+    } catch (DatabaseError.MIGRATION expected) {}
+    assert (db.query ("SELECT notes FROM mp_tasks WHERE id = $1", { k1.to_string () })[0].get (0) == "migré");
+    assert (db.query ("SELECT version FROM vr_migrations ORDER BY version").length == 4);
+
+    // Execute clean rollback v4 -> v2.
+    db.rollback_to (history, 2);
+    assert (db.query ("SELECT version FROM vr_migrations ORDER BY version").length == 2);
+    assert (db.query ("SELECT title FROM mp_tasks ORDER BY id").length == 2);
+    try {
+        db.query ("SELECT notes FROM mp_tasks");
+        Test.fail ();
+    } catch (DatabaseError.QUERY expected) {}
+
+    // Re-apply v3 and verify irreversible migration blocks rollback.
+    var m4_irrev = new Migration.schema (4, {
+        new SchemaOperation.drop_column ("mp_tasks", "notes")
+    }).with_name ("drop_notes");
+    db.migrate ({ m1, m2, m3, m4_irrev });
+    try {
+        db.plan_rollback ({ m1, m2, m3, m4_irrev }, 3);
+        Test.fail ();
+    } catch (DatabaseError.MIGRATION expected) {}
+
+    // Re-create clean v3 schema (drop/recreate in this isolated schema/db) and restore from JSON backup!
+    var m5_restore_col = new Migration.schema (5, {
+        new SchemaOperation.add_nullable_text_column ("mp_tasks", "notes", 120)
+    });
+    db.migrate ({ m1, m2, m3, m4_irrev, m5_restore_col });
+    // Corrupt/wipe live data, then restore from captured backup!
+    db.query ("DELETE FROM mp_task_tags");
+    db.query ("DELETE FROM mp_tasks");
+    db.query ("DELETE FROM mp_projects");
+    db.query ("DELETE FROM mp_tags");
+    DatabaseBackup.restore (db, { tasks_v3, projects, tags }, { links_v3 }, backup_json);
+    assert (projects.query ().count (db) == 2);
+    assert (tasks_v3.query ().count (db) == 2);
+    assert (tags.query ().count (db) == 1);
+    assert (links.list (db, k1).length == 1 && links.list (db, k1)[0].get_integer (0) == tag1);
+    // Verify sequence sync on PostgreSQL & SQLite: new insert gets ID > max restored ID.
+    int64 p3 = projects.insert (db, { "Post-restauration" });
+    assert (p3 > p2);
+}
+
+private class AuthzOrderComponent : Component {
+    public int count;
+    public signal void bumped ();
+
+    public AuthzOrderComponent (int initial) {
+        count = initial;
+    }
+
+    public override string render () {
+        return "<output>%d</output>".printf (count);
+    }
+
+    public override bool dispatch (int event_id) {
+        if (event_id != 1)
+            return false;
+        count++;
+        bumped ();
+        return true;
+    }
+}
+
+private async void check_transversal_authz_async (Database db, bool postgres) throws Error {
+    db.migrate ({
+        AuthStore.migration (1),
+        PublicAccountStore.migration (2),
+        AdminAudit.migration (3),
+        new Migration (4,
+            { "CREATE TABLE az_docs (id INTEGER PRIMARY KEY, owner TEXT NOT NULL, title TEXT NOT NULL, revision BIGINT NOT NULL DEFAULT 1)" },
+            { "CREATE TABLE az_docs (id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, owner TEXT NOT NULL, title TEXT NOT NULL, revision BIGINT NOT NULL DEFAULT 1)" })
+    });
+    var docs = new Model.with_fields ("az_docs", "Documents", {
+        new TextField ("owner", "Propriétaire"),
+        new TextField ("title", "Titre"),
+        new IntegerField ("revision", "Révision")
+    });
+    int64 doc_alice = docs.insert (db, { "alice@example.test", "Dossier Alice", "1" });
+    int64 doc_bob = docs.insert (db, { "bob@example.test", "Dossier Bob", "1" });
+
+    // Shared AccessPolicy governing HTTP routes, authorized private circuits, and Admin!
+    var policy = new AccessPolicy ();
+    policy.allow ("az_docs", "view", (principal, res, act, id) => {
+        if (principal.kind == PrincipalKind.ADMIN)
+            return principal.allows_permission ("az_docs.view");
+        if (principal.kind == PrincipalKind.PUBLIC)
+            return principal.verified && principal.identifier != "blocked@example.test";
+        return false;
+    });
+    policy.allow ("az_docs", "edit", (principal, res, act, id) => {
+        if (principal.kind == PrincipalKind.ADMIN)
+            return principal.allows_permission ("az_docs.update");
+        if (principal.kind == PrincipalKind.PUBLIC)
+            return principal.verified && principal.identifier == "alice@example.test";
+        return false;
+    });
+    policy.allow_scope ("az_docs", (principal, res, act) => {
+        if (principal.kind == PrincipalKind.ANONYMOUS)
+            return null;
+        if (principal.kind == PrincipalKind.ADMIN && principal.allows_permission ("az_docs.all"))
+            return new Filter[0];
+        if (principal.kind == PrincipalKind.PUBLIC && !principal.verified)
+            return null;
+        return new Filter[] { new Filter ("owner", principal.identifier) };
+    });
+
+    // 1. Direct AccessPolicy checks & default-deny.
+    var anon = new AccessPrincipal.anonymous ();
+    assert (!policy.can (anon, "az_docs", "view"));
+    assert (!policy.can (anon, "unknown_resource", "view"));
+
+    var pub = new PublicAccountStore (db);
+    assert (pub.register ("alice@example.test", "MotDePasseValide123!"));
+    assert (pub.register ("bob@example.test", "MotDePasseValide123!"));
+    assert (pub.register ("blocked@example.test", "MotDePasseValide123!"));
+    string tok_alice = pub.sign_in ("alice@example.test", "MotDePasseValide123!");
+    string tok_bob = pub.sign_in ("bob@example.test", "MotDePasseValide123!");
+    string tok_blocked = pub.sign_in ("blocked@example.test", "MotDePasseValide123!");
+    foreach (string tok in new string[] { tok_alice, tok_bob, tok_blocked }) {
+        string code = pub.issue_verification (tok);
+        assert (pub.verify_email (tok, code));
+    }
+    var p_alice = new AccessPrincipal.from_public (pub.find_session (tok_alice));
+    var p_bob = new AccessPrincipal.from_public (pub.find_session (tok_bob));
+    var p_blocked = new AccessPrincipal.from_public (pub.find_session (tok_blocked));
+    assert (policy.can_access_record (db, p_alice, docs, "view", doc_alice));
+    assert (!policy.can_access_record (db, p_alice, docs, "view", doc_bob));
+    assert (policy.can (p_alice, "az_docs", "edit"));
+    assert (!policy.can (p_bob, "az_docs", "edit"));
+    assert (!policy.can (p_blocked, "az_docs", "view"));
+
+    // 2. AdminModelPolicy bridge + AdminBulkAction validation.
+    var admin_policy = policy.for_admin (docs, true);
+    admin_policy.add_bulk_action (new AdminBulkAction.delete ());
+    try {
+        admin_policy.add_bulk_action (new AdminBulkAction.delete ());
+        Test.fail ();
+    } catch (DatabaseError.INVALID_VALUE expected) {}
+
+    // 3. HTTP route middleware + Authorized Private Circuit over live HTTP/WS!
+    // Use a file-backed SQLite DB for DatabaseExecutor when not on PostgreSQL.
+    string? tmp_dir = null;
+    Database exec_db = db;
+    if (!postgres) {
+        tmp_dir = DirUtils.make_tmp ("vr-authz-XXXXXX");
+        string sqlite_path = Path.build_filename (tmp_dir, "authz.sqlite");
+        db.backup_sqlite (sqlite_path);
+        exec_db = new Database.sqlite (sqlite_path);
+    }
+    try {
+        var executor = new DatabaseExecutor (1, 4);
+        var app = new ValaReborn.Application ();
+        app.add_route ("/docs/{id}/", { "GET" }, req => {
+            try {
+                int64 id;
+                if (!int64.try_parse (req.param ("id") ?? "", out id)
+                    || !policy.can_access_record (exec_db, req.principal, docs, "view", id)) {
+                    req.respond (403, "text/plain", "Refusé");
+                    return;
+                }
+                req.respond (200, "text/plain", "OK:" + req.principal.identifier);
+            } catch (DatabaseError e) {
+                req.respond (500, "text/plain", e.message);
+            }
+        }).use (policy.guard_route (req => {
+            try {
+                var token = PublicAccountHttp.session_token (req.message);
+                var sess = new PublicAccountStore (exec_db).find_session (token);
+                return sess == null ? null : new AccessPrincipal.from_public (sess);
+            } catch (DatabaseError e) {
+                return null;
+            }
+        }, "az_docs", "view", "id"));
+
+        app.add_authorized_private_circuit ("docs-v1", exec_db, executor, policy, "az_docs", "view", "edit",
+            (conn, account) => {
+                var rows = conn.query ("SELECT id, revision FROM az_docs WHERE owner = $1", { account.email });
+                int rev = rows.length == 0 ? 1 : (int) (rows[0].get_integer (1) ?? 1);
+                var comp = new AuthzOrderComponent (rev);
+                return new PrivateView (new ValaReborn.Mount (comp, RenderMode.INTERACTIVE_SERVER),
+                    rev.to_string (), () => {
+                        conn.query ("UPDATE az_docs SET revision = $1 WHERE owner = $2",
+                            { comp.count.to_string (), account.email });
+                    });
+            });
+        app.add_route ("/private-page/", { "GET" }, req => {
+            try {
+                app.respond_private_page (req.message, "Docs",
+                    new ValaReborn.Mount (new AuthzOrderComponent (1), RenderMode.INTERACTIVE_SERVER), "docs-v1");
+            } catch (Error e) {
+                req.respond (500, "text/plain", e.message);
+            }
+        });
+
+        var listener = new SocketListener ();
+        uint16 port = listener.add_any_inet_port (null);
+        listener.close ();
+        app.listen (port);
+        string origin = "http://127.0.0.1:%u".printf (port);
+        var client = new Soup.Session ();
+        client.timeout = 3;
+
+        // HTTP: anonymous -> 401, blocked -> 403, alice on bob's doc -> 403, alice on own doc -> 200.
+        var m_anon = new Soup.Message ("GET", "%s/docs/%s/".printf (origin, doc_alice.to_string ()));
+        yield client.send_and_read_async (m_anon, Priority.DEFAULT, null);
+        assert_cmpuint (m_anon.status_code, CompareOperator.EQ, 401);
+
+        var m_blocked = new Soup.Message ("GET", "%s/docs/%s/".printf (origin, doc_alice.to_string ()));
+        m_blocked.request_headers.append ("Cookie", "vr_public_session=" + tok_blocked);
+        yield client.send_and_read_async (m_blocked, Priority.DEFAULT, null);
+        assert_cmpuint (m_blocked.status_code, CompareOperator.EQ, 403);
+
+        var m_cross = new Soup.Message ("GET", "%s/docs/%s/".printf (origin, doc_bob.to_string ()));
+        m_cross.request_headers.append ("Cookie", "vr_public_session=" + tok_alice);
+        yield client.send_and_read_async (m_cross, Priority.DEFAULT, null);
+        assert_cmpuint (m_cross.status_code, CompareOperator.EQ, 403);
+
+        var m_ok = new Soup.Message ("GET", "%s/docs/%s/".printf (origin, doc_alice.to_string ()));
+        m_ok.request_headers.append ("Cookie", "vr_public_session=" + tok_alice);
+        var ok_body = yield client.send_and_read_async (m_ok, Priority.DEFAULT, null);
+        assert_cmpuint (m_ok.status_code, CompareOperator.EQ, 200);
+        assert (((string) ok_body.get_data ()).has_prefix ("OK:alice@example.test"));
+
+        // Private circuit: Alice (view + edit) succeeds and bumps revision 1 -> 2.
+        var page_alice = new Soup.Message ("GET", origin + "/private-page/");
+        page_alice.request_headers.append ("Cookie", "vr_public_session=" + tok_alice);
+        var pa_body = yield client.send_and_read_async (page_alice, Priority.DEFAULT, null);
+        MatchInfo match;
+        assert (new Regex ("data-vr-ticket=\"([^\"]+)\"").match ((string) pa_body.get_data (), 0, out match));
+        var ws_alice_msg = new Soup.Message ("GET", "ws://127.0.0.1:%u/_vr/socket?%s".printf (port, match.fetch (1)));
+        ws_alice_msg.request_headers.append ("Origin", origin);
+        ws_alice_msg.request_headers.append ("Cookie", "vr_public_session=" + tok_alice);
+        var ws_alice = yield client.websocket_connect_async (ws_alice_msg, null, null, Priority.DEFAULT, null);
+        var frames_a = new Queue<string> ();
+        ws_alice.message.connect ((t, d) => {
+            frames_a.push_tail (((string) d.get_data ()).substring (0, (long) d.get_size ()));
+        });
+        int64 deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+        while (frames_a.length < 2 && get_monotonic_time () < deadline)
+            yield pool_tick ();
+        assert_cmpuint (frames_a.length, CompareOperator.EQ, 2);
+        assert (frames_a.pop_head () == "1\n<output>1</output>");
+        string ready_a = frames_a.pop_head ();
+        assert (ready_a.has_prefix ("ready\n"));
+        string challenge_a = ready_a.split ("\n")[1];
+        ws_alice.send_text (challenge_a + ":1:1");
+        deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+        while (frames_a.length < 2 && get_monotonic_time () < deadline)
+            yield pool_tick ();
+        assert (frames_a.pop_head () == "1\n<output>2</output>");
+        ws_alice.close (Soup.WebsocketCloseCode.NORMAL, null);
+        assert (exec_db.query ("SELECT revision FROM az_docs WHERE owner = 'alice@example.test'")[0].get_integer (0) == 2);
+
+        // Private circuit: Bob (view allowed, edit denied) connects, then event closes with 1008 & zero DB mutation!
+        var page_bob = new Soup.Message ("GET", origin + "/private-page/");
+        page_bob.request_headers.append ("Cookie", "vr_public_session=" + tok_bob);
+        var pb_body = yield client.send_and_read_async (page_bob, Priority.DEFAULT, null);
+        assert (new Regex ("data-vr-ticket=\"([^\"]+)\"").match ((string) pb_body.get_data (), 0, out match));
+        var ws_bob_msg = new Soup.Message ("GET", "ws://127.0.0.1:%u/_vr/socket?%s".printf (port, match.fetch (1)));
+        ws_bob_msg.request_headers.append ("Origin", origin);
+        ws_bob_msg.request_headers.append ("Cookie", "vr_public_session=" + tok_bob);
+        var ws_bob = yield client.websocket_connect_async (ws_bob_msg, null, null, Priority.DEFAULT, null);
+        var frames_b = new Queue<string> ();
+        bool bob_closed = false;
+        ws_bob.message.connect ((t, d) => {
+            frames_b.push_tail (((string) d.get_data ()).substring (0, (long) d.get_size ()));
+        });
+        ws_bob.closed.connect (() => { bob_closed = true; });
+        deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+        while (frames_b.length < 2 && get_monotonic_time () < deadline)
+            yield pool_tick ();
+        frames_b.pop_head ();
+        string challenge_b = frames_b.pop_head ().split ("\n")[1];
+        ws_bob.send_text (challenge_b + ":1:1");
+        deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+        while (!bob_closed && get_monotonic_time () < deadline)
+            yield pool_tick ();
+        assert (bob_closed);
+        assert_cmpuint (ws_bob.get_close_code (), CompareOperator.EQ, 1008);
+        assert (exec_db.query ("SELECT revision FROM az_docs WHERE owner = 'bob@example.test'")[0].get_integer (0) == 1);
+
+        // Private circuit: Blocked (view denied) closes immediately with 1008!
+        var page_blk = new Soup.Message ("GET", origin + "/private-page/");
+        page_blk.request_headers.append ("Cookie", "vr_public_session=" + tok_blocked);
+        var pblk_body = yield client.send_and_read_async (page_blk, Priority.DEFAULT, null);
+        assert (new Regex ("data-vr-ticket=\"([^\"]+)\"").match ((string) pblk_body.get_data (), 0, out match));
+        var ws_blk_msg = new Soup.Message ("GET", "ws://127.0.0.1:%u/_vr/socket?%s".printf (port, match.fetch (1)));
+        ws_blk_msg.request_headers.append ("Origin", origin);
+        ws_blk_msg.request_headers.append ("Cookie", "vr_public_session=" + tok_blocked);
+        var ws_blk = yield client.websocket_connect_async (ws_blk_msg, null, null, Priority.DEFAULT, null);
+        bool blk_closed = false;
+        ws_blk.closed.connect (() => { blk_closed = true; });
+        deadline = get_monotonic_time () + 2 * TimeSpan.SECOND;
+        while (!blk_closed && get_monotonic_time () < deadline)
+            yield pool_tick ();
+        assert (blk_closed);
+        assert_cmpuint (ws_blk.get_close_code (), CompareOperator.EQ, 1008);
+    } finally {
+        if (tmp_dir != null) {
+            FileUtils.unlink (Path.build_filename (tmp_dir, "authz.sqlite"));
+            DirUtils.remove (tmp_dir);
+        }
+    }
+}
+
+private void transversal_authz () {
+    try {
+        string? uri = Environment.get_variable ("VR_TEST_POSTGRES");
+        if (uri == null) {
+            var loop = new MainLoop ();
+            Error? failure = null;
+            check_transversal_authz_async.begin (new Database.sqlite (":memory:"), false, (source, res) => {
+                try { check_transversal_authz_async.end (res); }
+                catch (Error error) { failure = error; }
+                loop.quit ();
+            });
+            loop.run ();
+            if (failure != null)
+                throw failure;
+            return;
+        }
+        var admin_db = new Database.postgres (uri);
+        string schema = "core_authz_" + Uuid.string_random ().replace ("-", "");
+        admin_db.query ("CREATE SCHEMA " + schema);
+        try {
+            string sep = uri.contains ("?") ? "&" : "?";
+            var scoped_db = new Database.postgres (uri + sep + "options=-c%20search_path%3D" + schema);
+            var loop = new MainLoop ();
+            Error? failure = null;
+            check_transversal_authz_async.begin (scoped_db, true, (source, res) => {
+                try { check_transversal_authz_async.end (res); }
+                catch (Error error) { failure = error; }
+                loop.quit ();
+            });
+            loop.run ();
+            if (failure != null)
+                throw failure;
+        } finally {
+            try { admin_db.query ("DROP SCHEMA " + schema + " CASCADE"); }
+            catch (DatabaseError error) { Test.fail_printf ("%s", error.message); }
+        }
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+}
+
+private void check_jobs_queue (Database db) throws Error {
+    var orders = new Model.with_fields ("job_orders", "Commandes", {
+        new TextField ("reference", "Référence"),
+        new BooleanField ("confirmed", "Confirmée")
+    });
+    db.migrate ({
+        orders.create_table (1),
+        JobQueue.migration (2)
+    });
+
+    // 1. After-commit durability: rollback discards both business row and enqueued job.
+    bool rolled_back = false;
+    try {
+        db.transaction (conn => {
+            orders.insert (conn, { "CMD-ROLLBACK", "0" });
+            try {
+                JobQueue.enqueue (conn, "confirm_order", "CMD-ROLLBACK",
+                    new JobOptions ("confirm:CMD-ROLLBACK", 3), 1000);
+            } catch (JobError error) {
+                throw new DatabaseError.INVALID_VALUE (error.message);
+            }
+            throw new DatabaseError.CONSTRAINT ("Annulation simulée");
+        });
+    } catch (DatabaseError error) {
+        rolled_back = true;
+    }
+    assert (rolled_back);
+    assert (orders.query ().count (db) == 0);
+    assert (JobQueue.find_by_key (db, "confirm_order", "confirm:CMD-ROLLBACK") == null);
+
+    // 2. Successful transaction persists both business row and job, with idempotency deduplication.
+    int64? job1_id = null;
+    int64 order_id = 0;
+    db.transaction (conn => {
+        order_id = orders.insert (conn, { "CMD-1", "0" });
+        try {
+            job1_id = JobQueue.enqueue (conn, "confirm_order", order_id.to_string (),
+                new JobOptions ("confirm:CMD-1", 3), 1000);
+        } catch (JobError error) {
+            throw new DatabaseError.INVALID_VALUE (error.message);
+        }
+    });
+    assert (job1_id != null && job1_id > 0);
+    // Duplicate (kind, idempotency_key) is silently deduplicated.
+    assert (JobQueue.enqueue (db, "confirm_order", order_id.to_string (),
+        new JobOptions ("confirm:CMD-1", 3), 1000) == null);
+    // Same idempotency key under a different kind is allowed.
+    int64? job2_id = JobQueue.enqueue (db, "audit_order", order_id.to_string (),
+        new JobOptions ("confirm:CMD-1", 2), 1000);
+    assert (job2_id != null && job2_id != job1_id);
+    assert (JobQueue.find_by_key (db, "confirm_order", "confirm:CMD-1").id == job1_id);
+
+    // 3. Multi-worker claiming: Worker A and Worker B claim distinct jobs without overlap.
+    var worker_a = new JobQueue ("worker-a", 5, 20, 60);
+    var worker_b = new JobQueue ("worker-b", 5, 20, 60);
+    var claimed_a = worker_a.claim_next (db, 1000);
+    var claimed_b = worker_b.claim_next (db, 1000);
+    assert (claimed_a != null && claimed_b != null);
+    assert (claimed_a.id != claimed_b.id);
+    assert (claimed_a.status == JobStatus.RUNNING && claimed_a.locked_by == "worker-a" && claimed_a.attempts == 1);
+    assert (claimed_b.status == JobStatus.RUNNING && claimed_b.locked_by == "worker-b" && claimed_b.attempts == 1);
+    assert (worker_b.claim_next (db, 1000) == null);
+
+    // 4. Stale lease reclamation after lease_until expires.
+    var reclaimed = worker_b.claim_next (db, 1060);
+    assert (reclaimed != null && reclaimed.id == claimed_a.id);
+    assert (reclaimed.locked_by == "worker-b" && reclaimed.attempts == 2);
+
+    // Put both back cleanly by letting worker_b finish via another expired lease or fresh jobs.
+    // Reap expired job when attempts == max_attempts:
+    int64? max_one = JobQueue.enqueue (db, "one_shot", "x", new JobOptions ("one-shot-1", 1), 2000);
+    assert (max_one != null);
+    var locked_one = worker_a.claim_next (db, 2000);
+    // Claimed_a (attempts=2 < 3) and claimed_b (attempts=1 < 2) are also expired at 2000;
+    // drain them cleanly by setting up handlers on worker_c.
+    assert (locked_one != null);
+    var one_shot_check = JobQueue.find (db, max_one);
+    if (one_shot_check.status == JobStatus.PENDING) {
+        // Force claim max_one directly via SQL running state at max_attempts to test reap_expired.
+        db.query ("UPDATE vr_jobs SET status = 'running', attempts = 1, locked_by = 'crashed', locked_until = 2050 WHERE id = $1",
+            { max_one.to_string () });
+    }
+    assert (worker_a.reap_expired (db, 2100) >= 1);
+    var reaped_row = JobQueue.find (db, max_one);
+    assert (reaped_row.status == JobStatus.DEAD);
+    assert (reaped_row.completed_at != null);
+
+    // 5. Backoff bounds (no overflow) and retry -> dead-letter -> manual retry_dead -> succeeded.
+    assert (JobQueue.compute_backoff (1, 5, 20) == 5);
+    assert (JobQueue.compute_backoff (2, 5, 20) == 10);
+    assert (JobQueue.compute_backoff (3, 5, 20) == 20);
+    assert (JobQueue.compute_backoff (4, 5, 20) == 20);
+    assert (JobQueue.compute_backoff (100, 5, 20) == 20);
+
+    // Clear earlier jobs so retry test has clean queue.
+    db.query ("DELETE FROM vr_jobs");
+    int64? flaky_id = JobQueue.enqueue (db, "flaky_confirm", order_id.to_string (),
+        new JobOptions ("flaky-1", 3), 3000);
+    assert (flaky_id != null);
+    int call_count = 0;
+    bool should_fail = true;
+    var runner = new JobQueue ("runner-1", 5, 12, 60);
+    runner.register ("flaky_confirm", (conn, job) => {
+        call_count++;
+        if (should_fail)
+            throw new JobError.EXECUTION ("Relais temporairement indisponible #%d", call_count);
+        conn.query ("UPDATE job_orders SET confirmed = 1 WHERE id = $1", { job.payload });
+    });
+
+    // Attempt 1 fails -> backoff = 5s (run_after = 3005).
+    assert (runner.process_next (db, 3000));
+    var after1 = JobQueue.find (db, flaky_id);
+    assert (after1.status == JobStatus.PENDING && after1.attempts == 1 && after1.run_after == 3005);
+    assert (after1.last_error != null && after1.last_error.contains ("#1"));
+    assert (!runner.process_next (db, 3004));
+
+    // Attempt 2 fails -> backoff = 10s (run_after = 3015).
+    assert (runner.process_next (db, 3005));
+    var after2 = JobQueue.find (db, flaky_id);
+    assert (after2.status == JobStatus.PENDING && after2.attempts == 2 && after2.run_after == 3015);
+
+    // Attempt 3 fails -> max_attempts reached -> DEAD.
+    assert (runner.process_next (db, 3015));
+    var after3 = JobQueue.find (db, flaky_id);
+    assert (after3.status == JobStatus.DEAD && after3.attempts == 3 && after3.completed_at == 3015);
+    assert (JobQueue.list (db, JobStatus.DEAD, "flaky_confirm").length == 1);
+
+    // Replay dead-letter job -> succeeds!
+    should_fail = false;
+    assert (JobQueue.retry_dead (db, flaky_id, 4000));
+    assert (!JobQueue.retry_dead (db, flaky_id, 4000));
+    assert (runner.process_next (db, 4000));
+    var done = JobQueue.find (db, flaky_id);
+    assert (done.status == JobStatus.SUCCEEDED && done.completed_at == 4000 && done.last_error == null);
+    assert (orders.query ().filter (new Filter ("id", order_id.to_string ())).first (db).get_boolean (2) == true);
+
+    // Unknown kind fails gracefully to dead-letter.
+    int64? unknown_id = JobQueue.enqueue (db, "missing_handler", "{}", new JobOptions (null, 1), 4000);
+    assert (runner.process_next (db, 4000));
+    assert (JobQueue.find (db, unknown_id).status == JobStatus.DEAD);
+
+    // Prometheus metrics & purge_completed.
+    string metrics = runner.format_metrics (db);
+    assert (metrics.contains ("vr_jobs_claimed_total{worker=\"runner-1\"} 5"));
+    assert (metrics.contains ("vr_jobs_succeeded_total{worker=\"runner-1\"} 1"));
+    assert (metrics.contains ("vr_jobs_retried_total{worker=\"runner-1\"} 2"));
+    assert (metrics.contains ("vr_jobs_dead_total{worker=\"runner-1\"} 2"));
+    assert (metrics.contains ("vr_jobs_duration_microseconds_count{worker=\"runner-1\"} 5"));
+    assert (metrics.contains ("vr_jobs_queue_size{status=\"succeeded\"} 1"));
+    assert (metrics.contains ("vr_jobs_queue_size{status=\"dead\"} 1"));
+
+    assert (JobQueue.purge_completed (db, 3600, 5000) == 0);
+    assert (JobQueue.purge_completed (db, 600, 5000) == 1);
+    assert (JobQueue.find (db, flaky_id) == null);
+    assert (JobQueue.find (db, unknown_id) != null);
+}
+
+private void delete_tree (string path) {
+    try {
+        var dir = Dir.open (path);
+        string? name;
+        while ((name = dir.read_name ()) != null) {
+            string child = Path.build_filename (path, name);
+            if (FileUtils.test (child, FileTest.IS_DIR) && !FileUtils.test (child, FileTest.IS_SYMLINK))
+                delete_tree (child);
+            else
+                FileUtils.unlink (child);
+        }
+    } catch (FileError error) {
+        return;
+    }
+    DirUtils.remove (path);
+}
+
+private void check_jobs_background_polling () {
+    string dir = "";
+    try {
+        dir = DirUtils.make_tmp ("vr-jobs-bg-XXXXXX");
+        var db = new Database.sqlite (Path.build_filename (dir, "jobs.sqlite"));
+        db.migrate ({ JobQueue.migration (1) });
+        int64? job_id = JobQueue.enqueue (db, "bg_ping", "ok", new JobOptions ("bg-1", 2));
+        assert (job_id != null);
+
+        var executor = new DatabaseExecutor (2, 8);
+        var queue = new JobQueue ("bg-worker");
+        var loop = new MainLoop ();
+        bool handled = false;
+        queue.register ("bg_ping", (conn, job) => {
+            handled = (job.payload == "ok");
+        });
+        queue.start (db, executor, 20);
+        uint checks = 0;
+        Timeout.add (25, () => {
+            checks++;
+            try {
+                var rec = JobQueue.find (db, job_id);
+                if (rec != null && rec.status == JobStatus.SUCCEEDED) {
+                    queue.stop ();
+                    executor.close ();
+                    loop.quit ();
+                    return Source.REMOVE;
+                }
+            } catch (DatabaseError error) {
+                Test.fail_printf ("%s", error.message);
+                queue.stop ();
+                executor.close ();
+                loop.quit ();
+                return Source.REMOVE;
+            }
+            if (checks > 80) {
+                queue.stop ();
+                executor.close ();
+                loop.quit ();
+                return Source.REMOVE;
+            }
+            return Source.CONTINUE;
+        });
+        loop.run ();
+        assert (handled);
+        assert (JobQueue.find (db, job_id).status == JobStatus.SUCCEEDED);
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    } finally {
+        if (dir != "")
+            delete_tree (dir);
+    }
+}
+
+private void check_media_storage (Database db) throws Error {
+    db.migrate ({ AuthStore.migration (1), MediaStore.migration (2) });
+    string dir = DirUtils.make_tmp ("vr-media-test-XXXXXX");
+    try {
+        var auth = new AuthStore (db);
+        auth.create_account ("alice", "ValaReborn media test 1");
+        auth.create_account ("bob", "ValaReborn media test 2");
+        var alice_session = auth.find_session (auth.sign_in ("alice", "ValaReborn media test 1"));
+        var bob_session = auth.find_session (auth.sign_in ("bob", "ValaReborn media test 2"));
+        var backend = new LocalMediaBackend (dir);
+        var store = new MediaStore (backend, 4096);
+
+        // 1. Safe opaque storage & filename sanitization.
+        Bytes pdf_bytes = new Bytes ("%PDF-1.4\n1 0 obj <<>> endobj\n".data);
+        var alice_pdf = store.save (db, "receipts", "alice",
+            "../../../etc/justificatif \"2026\".pdf", "application/pdf", pdf_bytes);
+        assert (alice_pdf.id > 0);
+        assert (MediaStore.is_valid_storage_key (alice_pdf.storage_key));
+        assert (!alice_pdf.original_name.contains ("/") && !alice_pdf.original_name.contains (".."));
+        assert (alice_pdf.original_name == "justificatif 2026.pdf");
+        assert (alice_pdf.content_type == "application/pdf");
+        assert (alice_pdf.size_bytes == (int64) pdf_bytes.get_size ());
+        assert (store.read_data (alice_pdf).compare (pdf_bytes) == 0);
+
+        // PNG signature detection even without declared MIME.
+        uint8[] png_raw = { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d };
+        var bob_png = store.save_upload (db, "receipts", "bob",
+            new FormFile ("recu.png", null, new Bytes (png_raw)));
+        assert (bob_png.content_type == "image/png");
+
+        // 2. Reject spoofed MIME, disallowed HTML, empty and oversized uploads.
+        bool rejected = false;
+        try {
+            store.save (db, "receipts", "alice", "xss.pdf", "application/pdf",
+                new Bytes ("<script>alert(1)</script>".data));
+        } catch (MediaError.UNSUPPORTED_TYPE error) {
+            rejected = true;
+        }
+        assert (rejected);
+
+        rejected = false;
+        try {
+            store.save (db, "receipts", "alice", "page.html", "text/html",
+                new Bytes ("<html>ok</html>".data));
+        } catch (MediaError.UNSUPPORTED_TYPE error) {
+            rejected = true;
+        }
+        assert (rejected);
+
+        rejected = false;
+        try {
+            var big = new uint8[5000];
+            for (int i = 0; i < big.length; i++)
+                big[i] = 'a';
+            store.save (db, "receipts", "alice", "big.txt", "text/plain", new Bytes (big));
+        } catch (MediaError.TOO_LARGE error) {
+            rejected = true;
+        }
+        assert (rejected);
+
+        // Reject path traversal directly on LocalMediaBackend.
+        rejected = false;
+        try {
+            backend.read_bytes ("../etc/passwd");
+        } catch (MediaError.INVALID_VALUE error) {
+            rejected = true;
+        }
+        assert (rejected);
+
+        // 3. Shared AccessPolicy row-level enforcement.
+        var policy = new AccessPolicy ();
+        policy.allow_scope (MediaStore.RESOURCE_NAME, (principal, resource, action) => {
+            if (principal.kind != PrincipalKind.ADMIN || principal.admin_session == null)
+                return null;
+            return new Filter[] {
+                new Filter ("scope", "receipts"),
+                new Filter ("owner_identifier", principal.identifier)
+            };
+        });
+        var alice_principal = new AccessPrincipal.from_admin (alice_session);
+        var bob_principal = new AccessPrincipal.from_admin (bob_session);
+
+        var alice_list = store.list_authorized (db, policy, alice_principal);
+        assert (alice_list.length == 1 && alice_list[0].id == alice_pdf.id);
+        var bob_list = store.list_authorized (db, policy, bob_principal);
+        assert (bob_list.length == 1 && bob_list[0].id == bob_png.id);
+        assert (policy.can_access_record (db, alice_principal, MediaStore.model (), "download", alice_pdf.id));
+        assert (!policy.can_access_record (db, alice_principal, MediaStore.model (), "download", bob_png.id));
+        assert (!policy.can_access_record (db, bob_principal, MediaStore.model (), "download", alice_pdf.id));
+
+        // Cross-owner delete denied.
+        bool denied = false;
+        try {
+            store.remove_authorized (db, policy, alice_principal, bob_png.id);
+        } catch (MediaError.ACCESS_DENIED error) {
+            denied = true;
+        }
+        assert (denied);
+        assert (store.find (db, bob_png.id) != null);
+
+        // 4. Atomic deletion removes SQL row and disk file.
+        assert (store.remove_authorized (db, policy, alice_principal, alice_pdf.id));
+        assert (store.find (db, alice_pdf.id) == null);
+        bool missing_file = false;
+        try {
+            backend.read_bytes (alice_pdf.storage_key);
+        } catch (MediaError.NOT_FOUND error) {
+            missing_file = true;
+        }
+        assert (missing_file);
+
+        // 5. Orphan cleanup removes unreferenced files and stale .tmp files while preserving Bob's PNG.
+        string orphan_key = "ab/" + string.nfill (64, 'a');
+        backend.write_bytes (orphan_key, new Bytes ("orphelin".data));
+        FileUtils.set_contents (Path.build_filename (dir, "ab", ".tmp-stale"), "tmp");
+        assert (store.cleanup_orphans (db) == 2);
+        assert (backend.list_keys ().length == 1);
+        assert (store.read_data (bob_png).compare (new Bytes (png_raw)) == 0);
+    } finally {
+        delete_tree (dir);
+    }
+}
+
+private void check_i18n () {
+    try {
+        assert (I18n.normalize_locale ("fr_FR") == "fr-fr");
+        assert (I18n.normalize_locale ("EN-us") == "en-us");
+        assert (I18n.normalize_locale ("../fr") == null);
+        assert (I18n.normalize_locale ("") == null);
+
+        string[] supported = { "fr", "en" };
+        assert (I18n.negotiate ("en-US;q=0.8, fr-CA;q=0.9", supported, "fr") == "fr");
+        assert (I18n.negotiate ("de-DE, en-GB;q=0.7", supported, "fr") == "en");
+        assert (I18n.negotiate ("fr;q=0, en;q=0.4", supported, "fr") == "en");
+        assert (I18n.negotiate ("fr-FR", supported, "fr", "en-US") == "en");
+        assert (I18n.negotiate ("ja-JP", supported, "fr") == "fr");
+
+        var catalog = new MessageCatalog ("fr");
+        catalog.load_json ("fr", """{
+            "hello": "Bonjour {name}",
+            "only_fr": "Texte français",
+            "items": { "one": "{count} article", "other": "{count} articles" },
+            "messages": { "zero": "Aucun message", "one": "1 message", "other": "{count_formatted} messages" }
+        }""");
+        catalog.load_json ("en", """{
+            "hello": "Hello {name}",
+            "items": { "one": "{count} item", "other": "{count} items" },
+            "messages": { "zero": "No messages", "one": "1 message", "other": "{count_formatted} messages" }
+        }""");
+
+        var fr = catalog.translator ("fr-CA");
+        var en = catalog.translator ("en-US");
+        assert (fr.locale == "fr");
+        assert (en.locale == "en");
+
+        // French cardinal plural: 0 and 1 are ONE ("0 article", "1 article"), 2 is OTHER ("2 articles").
+        assert (fr.n ("items", 0) == "0 article");
+        assert (fr.n ("items", 1) == "1 article");
+        assert (fr.n ("items", 2) == "2 articles");
+        // English cardinal plural: 0 is OTHER ("0 items"), 1 is ONE ("1 item"), 2 is OTHER ("2 items").
+        assert (en.n ("items", 0) == "0 items");
+        assert (en.n ("items", 1) == "1 item");
+        assert (en.n ("items", 2) == "2 items");
+
+        // Explicit zero form + count_formatted interpolation.
+        assert (fr.n ("messages", 0) == "Aucun message");
+        assert (fr.n ("messages", 1234) == "1\u202f234 messages");
+        assert (en.n ("messages", 0) == "No messages");
+        assert (en.n ("messages", 1234) == "1,234 messages");
+
+        // Placeholder formatting & fallback to default locale / raw key.
+        assert (fr.format ("hello", { "name", "Camille" }) == "Bonjour Camille");
+        assert (en.format ("hello", { "name", "Camille" }) == "Hello Camille");
+        assert (en.t ("only_fr") == "Texte français");
+        assert (en.t ("missing.key") == "missing.key");
+
+        // Basic locale-aware number & date formatting.
+        assert (fr.format_integer (1234567) == "1\u202f234\u202f567");
+        assert (en.format_integer (1234567) == "1,234,567");
+        assert (fr.format_decimal (1250.5, 2) == "1\u202f250,50");
+        assert (en.format_decimal (1250.5, 2) == "1,250.50");
+        var dt = new DateTime.utc (2026, 12, 26, 9, 5, 0);
+        assert (fr.format_date (dt) == "26/12/2026");
+        assert (en.format_date (dt) == "2026-12-26");
+        assert (I18n.format_date ("en-US", dt) == "12/26/2026");
+        assert (I18n.format_date ("en-GB", dt) == "26/12/2026");
+        assert (fr.format_datetime (dt) == "26/12/2026 09:05");
+
+        // Custom plural rule (e.g. Polish-like few form).
+        catalog.add_plural_form ("pl", "files", PluralForm.ONE, "{count} plik");
+        catalog.add_plural_form ("pl", "files", PluralForm.FEW, "{count} pliki");
+        catalog.add_plural_form ("pl", "files", PluralForm.OTHER, "{count} plików");
+        catalog.set_plural_rule ("pl", n => {
+            if (n == 1)
+                return PluralForm.ONE;
+            int64 mod10 = n % 10;
+            int64 mod100 = n % 100;
+            if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14))
+                return PluralForm.FEW;
+            return PluralForm.OTHER;
+        });
+        var pl = catalog.translator ("pl");
+        assert (pl.n ("files", 1) == "1 plik");
+        assert (pl.n ("files", 3) == "3 pliki");
+        assert (pl.n ("files", 5) == "5 plików");
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+}
+
+private void check_observability (Database db) throws Error {
+    // 1. Correlation ID validation & thread-local scoping.
+    assert (Observability.is_valid_correlation_id ("req-2026_01.a:b"));
+    assert (!Observability.is_valid_correlation_id (""));
+    assert (!Observability.is_valid_correlation_id ("bad\nid"));
+    assert (!Observability.is_valid_correlation_id ("bad space"));
+    assert (!Observability.is_valid_correlation_id ("bad\"quote"));
+    assert (!Observability.is_valid_correlation_id (string.nfill (129, 'a')));
+    string generated = Observability.generate_correlation_id ();
+    assert (Observability.is_valid_correlation_id (generated));
+
+    assert (Observability.current_correlation_id () == null);
+    Observability.set_current_correlation_id ("trace-core-1");
+    assert (Observability.current_correlation_id () == "trace-core-1");
+
+    // 2. StructuredLogger JSON formatting, level filtering, escaping & correlation attachment.
+    var logged = new GenericArray<string> ();
+    var logger = new StructuredLogger (LogLevel.INFO, line => {
+        logged.add (line);
+    });
+    logger.debug ("core", "ignored_debug", { "k", "v" });
+    assert (logged.length == 0);
+    logger.info ("http", "request_completed", { "path", "/test", "msg", "a\"b\nc" });
+    assert (logged.length == 1);
+    assert ("\"level\":\"info\"" in logged[0]);
+    assert ("\"component\":\"http\"" in logged[0]);
+    assert ("\"event\":\"request_completed\"" in logged[0]);
+    assert ("\"correlation_id\":\"trace-core-1\"" in logged[0]);
+    assert ("\"msg\":\"a\\\"b\\nc\"" in logged[0]);
+    assert (logged[0].has_prefix ("{\"ts\":\"") && logged[0].has_suffix ("}"));
+
+    // 3. JobQueue correlation propagation + find_by_correlation + worker structured logging.
+    var items = new Model ("obs_items", "Articles", { new TextField ("title", "Titre") });
+    db.migrate ({
+        items.create_table (1),
+        AuthStore.migration (2),
+        AdminAudit.migration (3),
+        JobQueue.migration (4)
+    });
+    assert (items.table_name == "obs_items");
+
+    // Reject invalid explicit correlation_id.
+    bool invalid_cid = false;
+    try {
+        JobQueue.enqueue (db, "notify", "payload", new JobOptions (null, 3, 0, null, "bad\nid"));
+    } catch (JobError.INVALID_VALUE error) {
+        invalid_cid = true;
+    }
+    assert (invalid_cid);
+
+    // Enqueue inherits thread-local correlation_id ("trace-core-1").
+    int64? job_id = JobQueue.enqueue (db, "notify", "hello", new JobOptions ("obs-key-1", 3));
+    assert (job_id != null);
+    var found_job = JobQueue.find (db, job_id);
+    assert (found_job != null && found_job.correlation_id == "trace-core-1");
+    var by_cid = JobQueue.find_by_correlation (db, "trace-core-1");
+    assert (by_cid.length == 1 && by_cid[0].id == job_id);
+
+    Observability.set_current_correlation_id (null);
+    assert (Observability.current_correlation_id () == null);
+
+    // Processing a job restores job.correlation_id inside handler & emits correlated logs.
+    var queue = new JobQueue ("obs-worker");
+    queue.logger = logger;
+    string? seen_inside_handler = null;
+    queue.register ("notify", (conn, job) => {
+        seen_inside_handler = Observability.current_correlation_id ();
+        // Nested job enqueued inside handler automatically inherits the same correlation_id.
+        JobQueue.enqueue (conn, "followup", "nested");
+    });
+    queue.register ("followup", (conn, job) => {
+        assert (Observability.current_correlation_id () == "trace-core-1");
+    });
+    assert (queue.drain (db) == 2);
+    assert (seen_inside_handler == "trace-core-1");
+    assert (Observability.current_correlation_id () == null);
+    assert (JobQueue.find_by_correlation (db, "trace-core-1").length == 2);
+    assert (logged.length >= 3);
+    bool saw_job_log = false;
+    for (uint i = 0; i < logged.length; i++) {
+        if ("\"component\":\"job_queue\"" in logged[i]
+            && "\"event\":\"succeeded\"" in logged[i]
+            && "\"correlation_id\":\"trace-core-1\"" in logged[i])
+            saw_job_log = true;
+    }
+    assert (saw_job_log);
+
+    // 4. AdminAudit correlation storage + filtering.
+    var auth = new AuthStore (db);
+    auth.bootstrap_admin ("admin", "MotDePasseValide123");
+    string? token = auth.sign_in ("admin", "MotDePasseValide123");
+    var session = auth.find_session (token);
+    assert (session != null);
+    Observability.set_current_correlation_id ("trace-audit-42");
+    AdminAudit.record (db, session.username, items.table_name, "create", 99);
+    Observability.set_current_correlation_id (null);
+    var audit_rows = AdminAudit.list (db, items.table_name, "admin", 10, 0, "trace-audit-42");
+    assert (audit_rows.length == 1);
+    assert (audit_rows[0].get (1) == "admin");
+    assert (audit_rows[0].get (2) == "obs_items");
+    assert (audit_rows[0].get (3) == "create");
+    assert (audit_rows[0].get_integer (4) == 99);
+    assert (audit_rows[0].get (6) == "trace-audit-42");
+    assert (AdminAudit.list (db, items.table_name, null, 10, 0, "other-trace").length == 0);
+
+    // 5. Upgrade migration helpers for legacy 0.19 vr_admin_audit and vr_jobs tables.
+    var legacy_sql_audit = "CREATE TABLE vr_admin_audit (id INTEGER PRIMARY KEY, actor TEXT NOT NULL, "
+        + "model TEXT NOT NULL, action TEXT NOT NULL, record_id BIGINT NOT NULL, occurred_at BIGINT NOT NULL)";
+    var legacy_pg_audit = "CREATE TABLE vr_admin_audit (id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, "
+        + "actor TEXT NOT NULL, model TEXT NOT NULL, action TEXT NOT NULL, record_id BIGINT NOT NULL, occurred_at BIGINT NOT NULL)";
+    var legacy_dir = DirUtils.make_tmp ("vr-obs-upgrade-XXXXXX");
+    try {
+        var upgrade_db = new Database.sqlite (Path.build_filename (legacy_dir, "legacy.sqlite"));
+        upgrade_db.migrate ({
+            new Migration (1, { legacy_sql_audit }, { legacy_pg_audit }),
+            AdminAudit.correlation_migration (2)
+        });
+        AdminAudit.record (upgrade_db, session.username, items.table_name, "update", 7, "trace-upgraded");
+        var upgraded = AdminAudit.list (upgrade_db, null, null, 10, 0, "trace-upgraded");
+        assert (upgraded.length == 1 && upgraded[0].get (6) == "trace-upgraded");
+    } finally {
+        delete_tree (legacy_dir);
+    }
+
+    // 6. Unified MetricsRegistry Prometheus export.
+    var ctx = MainContext.default ();
+    assert (ctx.acquire ());
+    try {
+        var app = new ValaReborn.Application ();
+        var executor = new DatabaseExecutor (1, 4);
+        var registry = new MetricsRegistry (app);
+        registry.set_executor (executor);
+        registry.set_job_queue (queue, db);
+        string prom = registry.format_prometheus ();
+        assert ("vr_http_requests_total" in prom);
+        assert ("vr_circuits_active 0" in prom);
+        assert ("vr_db_queue_depth 0" in prom);
+        assert ("vr_jobs_succeeded_total{worker=\"obs-worker\"} 2" in prom);
+        assert ("vr_jobs_queue_size{status=\"succeeded\"} 2" in prom);
+        executor.close ();
+    } finally {
+        ctx.release ();
+    }
+}
+
 public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/render/modes", render_modes);
+    Test.add_func ("/render/keyed-reconciliation", keyed_reconciliation);
+    Test.add_func ("/render/async-mount", async_mount);
+    Test.add_func ("/forms/memory-and-field-validation", forms_memory_and_field_validation);
     Test.add_func ("/render/local-list", local_list);
     Test.add_func ("/http/router", http_router);
     Test.add_func ("/database/crud-and-migrations", database);
+    Test.add_func ("/database/composable-orm", () => check_database_in_isolation (check_composable_orm));
+    Test.add_func ("/database/migration-plans-and-backup",
+        () => check_database_in_isolation (check_migration_plans_and_backup));
+    Test.add_func ("/authorization/transversal-policy", transversal_authz);
+    Test.add_func ("/jobs/durable-queue", () => check_database_in_isolation (check_jobs_queue));
+    Test.add_func ("/jobs/background-polling", check_jobs_background_polling);
+    Test.add_func ("/media/storage-and-policy", () => check_database_in_isolation (check_media_storage));
+    Test.add_func ("/i18n/catalog-plurals-negotiation", check_i18n);
+    Test.add_func ("/observability/correlation-logs-metrics",
+        () => check_database_in_isolation (check_observability));
     Test.add_func ("/database/nested-relations", () => check_database_in_isolation ((db) => check_nested_relations (db)));
     Test.add_func ("/database/schema-migrations/fresh", () => schema_migrations (false));
     Test.add_func ("/database/schema-migrations/upgrade", () => schema_migrations (true));

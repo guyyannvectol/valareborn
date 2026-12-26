@@ -1,6 +1,6 @@
 ## Qu’est-ce que ValaReborn ?
 
-ValaReborn est un framework web en développement, écrit en Vala. Une application enregistre des routes et produit des arbres de composants. Pour chaque arbre, le framework sert du HTML, garde l’état interactif sur le serveur ou exécute un module WebAssembly dans le navigateur.
+ValaReborn est un framework web complet écrit en Vala (API publique stable **SemVer 2.0.0** à partir de la **1.0.0**). Une application enregistre des routes et produit des arbres de composants `.vr` ou Vala. Pour chaque arbre, le framework sert du HTML, garde l’état interactif sur le serveur ou exécute un module WebAssembly dans le navigateur.
 
 Vala est compilé en C par `valac`. Le serveur utilise GLib et libsoup. Le navigateur charge le runtime JavaScript fourni par le framework pour gérer le DOM, les WebSockets et WebAssembly. Le compteur de démonstration n’a pas de JavaScript applicatif à écrire.
 
@@ -14,10 +14,11 @@ Pour une application avec des données, continuer avec [les modèles SQL et les 
 
 ## Périmètre du framework
 
-- **Vues :** HTML renvoyé par les composants, prérendu, navigation assistée et export. Les composants sont assemblés en Vala.
-- **Interactivité :** circuits serveur en mémoire, ou modules WebAssembly compilés pour une interface d’exécution dédiée. Les objets GObject du serveur ne sont pas compilés automatiquement vers le navigateur.
-- **Données :** CRUD, filtres d’égalité, de comparaison et de motif, clés étrangères directes, relations plusieurs-à-plusieurs et migrations sur SQLite ou PostgreSQL.
-- **Administration :** formulaires générés, comptes, permissions par modèle et sessions. Un exécuteur peut déplacer les lectures et la vérification des mots de passe sur des threads de travail.
-- **Temps réel :** groupes WebSocket locaux ou reliés par Redis Pub/Sub. Redis ne partage pas les circuits de rendu entre les processus.
+- **Vues et composants `.vr` :** HTML déclaratif, `@if`/`@else`/`@endif`, `@foreach`, liaison bidirectionnelle `@bind` validée par `FormSchema`, layouts à slots, clés stables (`Mount.keyed`), cycle de vie synchrone et asynchrone (`on_mount`, `on_mount_async`, `on_unmount`), prérendu, navigation assistée, export statique et PWA.
+- **Interactivité :** circuits serveur (avec reprise Redis optionnelle pour les pages publiques), ou modules WebAssembly compilés pour une interface d’exécution dédiée. Les objets GObject du serveur ne sont pas compilés automatiquement vers le navigateur.
+- **Données et migrations :** ORM composable (`Query`, filtres `OR`/`NOT`/`IN`/`BETWEEN`/`ILIKE`/sous-requêtes, tri multi-colonnes `SortOrder`, agrégats avec `HavingFilter`), relations multi-niveaux et `ManyToMany`, migrations planifiables et réversibles (`plan_migrations`, `rollback_to`, `DatabaseBackup`) sur SQLite ou PostgreSQL.
+- **Administration, comptes et autorisation :** back-office généré, actions groupées atomiques (`AdminBulkAction`), journal corrélé (`AdminAudit`), comptes admin et publics séparés, politique transversale `AccessPolicy` partagée entre HTTP, circuits privés, médias et administration, exécuteur SQL hors boucle (`DatabaseExecutor`).
+- **Tâches, médias, i18n et observabilité :** file durable `JobQueue`, stockage de médias privés `MediaStore`, internationalisation `MessageCatalog`/`I18n`, corrélation `X-Request-ID`, journaux JSON `StructuredLogger` et export Prometheus unifié `MetricsRegistry`.
+- **Temps réel :** groupes WebSocket locaux ou reliés par Redis Pub/Sub (`ChannelGroup`), cache Redis (`RedisClient`) et reprise Redis des circuits publics (`enable_circuit_recovery`).
 
 Ce site utilise ValaReborn : ses composants Vala, disponibles dans le [code source du site](https://github.com/guyyannvectol/valareborn/tree/feat/release-candidate/site), sont exportés en pages statiques. Le projet fournit une bibliothèque statique Meson, un générateur de projet et une démonstration. La [référence API](/docs/api/) expose les signatures de la révision utilisée pour construire ce site.

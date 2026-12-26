@@ -272,3 +272,48 @@ Pour plusieurs processus qui écrivent dans une base commune, privilégiez
 PostgreSQL. Le pool ne coordonne pas les écritures SQLite entre processus.
 Budgétez les connexions de chaque processus : jusqu’à `VR_DB_WORKERS` pour
 la démo, plus sa connexion synchrone et les tâches de maintenance.
+
+## Dépendances facultatives
+
+ValaReborn distingue son socle serveur minimal des services optionnels activés selon l’architecture visée :
+
+| Dépendance facultative | Quand l’activer | Comportement si absente |
+| --- | --- | --- |
+| **PostgreSQL (`libpq`, ≥ 15, testé 17.12)** | Multi-instance, concurrence d’écriture SQL, `JobQueue` multi-workers (`FOR UPDATE SKIP LOCKED`), gros volumes. | SQLite intégré (`sqlite3`) assure le stockage local mono-instance. |
+| **Redis (≥ 7.0, testé 7 et 8.0.2)** | Cache partagé (`RedisClient`), diffusion `ChannelGroup` entre processus, reprise des circuits publics (`enable_circuit_recovery`). | `ChannelGroup` reste local au processus ; pas de reprise Redis inter-instances. |
+| **Relais e-mail (`PublicAccountMailer`)** | Envoi des codes de vérification et réinitialisation de mot de passe des comptes publics via un binaire compatible `sendmail -i -t`. | L’application choisit un autre canal de remise (file `JobQueue`, API tierce ou sortie locale en test). |
+| **WebAssembly / WASI (`clang`, `wasm-ld`, `wasi-libc`)** | Pages ou composants `InteractiveWebAssembly` / `InteractiveAuto`. | Non requis pour installer le `.deb`, compiler une application SSR ou exécuter des circuits serveur interactifs. |
+
+## Observabilité, corrélation et supervision
+
+Chaque requête HTTP reçue par `Application` résout un identifiant de corrélation `X-Request-ID` (repris s’il est valide sur 1 à 128 caractères sûrs, sinon généré par UUID) et le renvoie en en-tête de réponse. Cet identifiant se propage automatiquement :
+
+- sur `HttpRequest.correlation_id` et dans le contexte du thread courant (`Observability.current_correlation_id()`) ;
+- sur les travaux asynchrones `DatabaseExecutor` exécutés dans les threads SQL ;
+- dans les entrées `AdminAudit` (`vr_admin_audit.correlation_id`, filtrables via `AdminAudit.list(..., correlation_id)`) ;
+- dans les tâches `JobQueue` (`vr_jobs.correlation_id`, filtrables via `JobQueue.find_by_correlation`) et jusqu’aux tâches enchaînées exécutées par les travailleurs ;
+- sur les événements des circuits interactifs publics, résumables et privés sous la forme `<id>:e<n>`.
+
+Activez la journalisation JSON structurée avec `StructuredLogger` (`app.enable_observability(logger)`, `executor.logger = logger`, `job_queue.logger = logger`) et exposez un point Prometheus unique avec `MetricsRegistry` ou `app.format_metrics(executor, job_queue, database)`. Réservez ce point à un réseau privé ou protégez-le par `AccessPolicy` (ou par le proxy Nginx).
+
+## Sauvegarde et restauration
+
+Effectuez une sauvegarde vérifiée **avant toute mise à niveau de schéma ou de version** :
+
+1. **Base SQLite** : utilisez la sauvegarde en ligne cohérente `db.backup_sqlite("/chemin/sauvegarde.sqlite")` (qui s’appuie sur `VACUUM INTO` et évite les copies partielles en cours d’écriture). Restaurez après arrêt du processus applicatif en remplaçant le fichier SQLite, puis vérifiez l’intégrité avec `sqlite3 base.sqlite "PRAGMA integrity_check;"`.
+2. **Base PostgreSQL** : utilisez `pg_dump --format=custom --no-owner --file=app-$(date +%F).dump "$VR_DATABASE_URL"`. Restaurez sur une base vierge avec `pg_restore --clean --if-exists --no-owner --dbname="$VR_DATABASE_URL" app.dump`, puis contrôlez `SELECT version FROM vr_migrations ORDER BY version;`.
+3. **Sauvegarde logique portable (`DatabaseBackup`)** : `DatabaseBackup.capture(db, models, relations)` produit un instantané JSON portable entre SQLite et PostgreSQL. `DatabaseBackup.restore(db, models, relations, json)` restaure les tables dans une transaction et resynchronise automatiquement les séquences d’identité PostgreSQL (`setval`).
+4. **Stockage de médias (`MediaStore` / `LocalMediaBackend`)** : sauvegardez le répertoire `root_directory` (clés shardées `<2 hex>/<64 hex>`) conjointement avec la base contenant `vr_media` (`rsync -a --delete` ou snapshot de volume). Après restauration, exécutez `media_store.cleanup_orphans(db)` pour éliminer d’éventuels fichiers `.tmp-*` ou orphelins non référencés en base.
+
+Testez régulièrement la procédure de restauration sur un environnement isolé avant de la considérer valide.
+
+## Matrice de compatibilité et garanties de reprise
+
+Plateforme de référence vérifiée en 1.0.0 : **Debian 13 (trixie) `amd64`** avec Vala `0.56.18`, Meson `1.7.0`, GLib `2.84.4`, libsoup `3.6.5`, SQLite `3.46.1`, PostgreSQL `17.12`, OpenSSL `3.5.10`, JSON-GLib `1.10.6`, Redis `7` / `8.0.2` et Clang/LLD `19.1.7` (facultatif).
+
+- **Circuit serveur ordinaire** : état en mémoire uniquement ; perte d’instance → nouvel état au rechargement ; saturation (256 circuits actifs) → HTTP `503`.
+- **Circuit public résumable Redis (`r.v1.*`)** : instantané ≤ 64 Kio, TTL 30 min renouvelé à chaque mutation ; perte d’instance (`SIGKILL`) → reconnexion transparente sur une autre instance sans rechargement ; perte Redis → `503`/`1011` ; expiration → `1008`.
+- **Circuit privé SQL (`p.v1.*`, expérimental)** : session vérifiée et révision optimiste SQL ; perte d’instance → relecture SQL sur une autre instance ; conflit concurrent → notification `conflict` sans écrasement silencieux ; saturation → `1011`.
+- **File `JobQueue` (`vr_jobs`)** : durabilité transactionnelle après commit, idempotence par clé, verrouillage `FOR UPDATE SKIP LOCKED` (PostgreSQL) / `BEGIN IMMEDIATE` (SQLite), reprise automatique des baux expirés et passage en `dead` après épuisement des tentatives.
+
+Pour les détails complets de versionnement SemVer 2.0.0 et de dépréciation en série `1.x`, consultez `COMPATIBILITY.md` à la racine du dépôt.

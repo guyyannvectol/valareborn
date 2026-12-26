@@ -1,0 +1,146 @@
+@component InteractiveForm
+@page "/formulaire-interactif/"
+@title "Formulaire interactif"
+@rendermode InteractiveServer
+
+<h1>Demande interactive</h1>
+@if loading
+<p role="status" data-vr-loading="1">Chargement des préférences…</p>
+@else
+<form @onsubmit="submit_form" novalidate>
+  <label>
+    Titre
+    <input type="text" name="title" @bind:input="title" @bind:after="validate_title">
+  </label>
+  @if title_error != null
+  <p role="alert" data-vr-error="title">{{ title_error }}</p>
+  @endif
+
+  <label>
+    Quantité
+    <input type="text" name="quantity" @bind="quantity" @bind:after="validate_quantity">
+  </label>
+  @if quantity_error != null
+  <p role="alert" data-vr-error="quantity">{{ quantity_error }}</p>
+  @endif
+
+  <label>
+    Priorité
+    <select name="priority" @bind="priority">
+      <option value="standard">Standard</option>
+      <option value="express">Express</option>
+    </select>
+  </label>
+
+  <label>
+    <input type="checkbox" name="urgent" @bind="urgent">
+    Suivi prioritaire
+  </label>
+
+  <label>
+    Note
+    <textarea name="note" @bind="note" @bind:after="validate_note"></textarea>
+  </label>
+  @if note_error != null
+  <p role="alert" data-vr-error="note">{{ note_error }}</p>
+  @endif
+
+  <button type="submit">Enregistrer</button>
+</form>
+
+@if submitted_summary != null
+<output role="status" data-vr-summary="1">{{ submitted_summary }}</output>
+@endif
+
+@if history.length > 0
+<h2>Historique</h2>
+<ul>
+@foreach entry in history
+  <li>{{ entry }}</li>
+@endforeach
+</ul>
+@endif
+@endif
+
+@code {
+    private bool loading = true;
+    private string title = "";
+    private string quantity = "1";
+    private string priority = "standard";
+    private bool urgent = false;
+    private string note = "";
+    private string? title_error;
+    private string? quantity_error;
+    private string? note_error;
+    private string? submitted_summary;
+    private string[] history = {};
+    private ValaReborn.FormSchema schema;
+
+    construct {
+        schema = new ValaReborn.FormSchema ();
+        schema.add_text ("title", "Titre", 80);
+        schema.add_integer ("quantity", "Quantité");
+        schema.add_text ("priority", "Priorité", 20);
+        schema.add_boolean ("urgent", "Suivi");
+        schema.add_text ("note", "Note", 120, true);
+    }
+
+    public override async void on_mount_async (GLib.Cancellable cancellable) {
+        Timeout.add (20, () => {
+            on_mount_async.callback ();
+            return Source.REMOVE;
+        });
+        yield;
+        if (cancellable.is_cancelled ())
+            return;
+        priority = "express";
+        loading = false;
+        request_render ();
+    }
+
+    private void validate_title () {
+        string? normalized;
+        title_error = schema.validate_field ("title", title, out normalized);
+    }
+
+    private void validate_quantity () {
+        string? normalized;
+        quantity_error = schema.validate_field ("quantity", quantity, out normalized);
+        if (quantity_error == null && normalized != null && int64.parse (normalized) <= 0)
+            quantity_error = "La quantité doit être positive.";
+    }
+
+    private void validate_note () {
+        string? normalized;
+        note_error = schema.validate_field ("note", note, out normalized);
+    }
+
+    private void submit_form (string _) {
+        var data = new ValaReborn.FormData.memory ();
+        data.set_value ("title", title);
+        data.set_value ("quantity", quantity);
+        data.set_value ("priority", priority);
+        data.set_value ("urgent", urgent ? "1" : "0");
+        data.set_value ("note", note);
+        var result = schema.bind (data);
+        var parsed_quantity = result.integer ("quantity");
+        if (parsed_quantity != null && parsed_quantity <= 0)
+            result.set_field_error ("quantity", "La quantité doit être positive.");
+
+        title_error = result.field_error ("title");
+        quantity_error = result.field_error ("quantity");
+        note_error = result.field_error ("note");
+        if (!result.valid) {
+            submitted_summary = null;
+            return;
+        }
+        string line = "%s (%s, %s%s)".printf (
+            result.value ("title"),
+            result.value ("quantity"),
+            result.value ("priority"),
+            result.boolean ("urgent") == true ? ", suivi" : ""
+        );
+        submitted_summary = "Enregistré : " + line;
+        history += line;
+    }
+}
