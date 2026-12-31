@@ -258,12 +258,66 @@ def discover_vala_options(root_dir: Path | None = None, extra_packages: list[str
     return options
 
 
+def discover_project_sources(
+    root_dir: Path | None,
+    active_path: Path | None,
+    explicit_sources: list[str] | None = None,
+    *,
+    auto_discover: bool = True,
+    max_files: int = 32,
+) -> list[Path]:
+    if root_dir is None or not root_dir.is_dir():
+        return []
+    root = root_dir.resolve()
+    active = active_path.resolve() if active_path is not None else None
+
+    if explicit_sources:
+        found: list[Path] = []
+        seen: set[Path] = set()
+        for rel in explicit_sources:
+            candidate = (root / rel).resolve()
+            if (
+                candidate != active
+                and candidate not in seen
+                and candidate.is_relative_to(root)
+                and candidate.suffix in (".vala", ".vr")
+                and candidate.is_file()
+            ):
+                seen.add(candidate)
+                found.append(candidate)
+        return found
+
+    if not auto_discover:
+        return []
+
+    # Skip auto-discovery inside the ValaReborn framework repository itself.
+    if (root / "src" / "application.vala").is_file() and (root / "tools" / "pages.py").is_file():
+        return []
+
+    skip_dirs = {".git", "build", "subprojects", "tests", "dist", "node_modules", "site", "editors"}
+    found = []
+    for current, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in skip_dirs and not d.startswith("."))
+        for name in sorted(files):
+            if not name.endswith((".vala", ".vr")):
+                continue
+            candidate = (Path(current) / name).resolve()
+            if candidate == active:
+                continue
+            found.append(candidate)
+            if len(found) >= max_files:
+                return found
+    return found
+
+
 def compute_diagnostics(
     source: str,
     filename: str,
     vala_opts: list[str],
     *,
     run_valac: bool = True,
+    companion_sources: list[Path] | None = None,
+    open_documents: dict[Path, str] | None = None,
 ) -> list[dict[str, Any]]:
     try:
         generated, mappings = generate_page(source, filename, for_completion=False, build_browser=False)
@@ -282,11 +336,29 @@ def compute_diagnostics(
     with tempfile.TemporaryDirectory(prefix="valareborn-vrlsp-diag-") as directory:
         path = Path(directory) / "page.vala"
         path.write_text(generated, encoding="utf-8")
+        inputs = [str(path)]
+        for idx, dep in enumerate(companion_sources or ()):
+            if dep.suffix == ".vr":
+                try:
+                    raw = (
+                        open_documents[dep]
+                        if open_documents and dep in open_documents
+                        else dep.read_text(encoding="utf-8")
+                    )
+                    companion_vala, _ = generate_page(raw, str(dep), for_completion=False, build_browser=False)
+                except (OSError, UnicodeError, PageError):
+                    continue
+                comp_path = Path(directory) / f"companion-{idx}.vala"
+                comp_path.write_text(companion_vala, encoding="utf-8")
+                inputs.append(str(comp_path))
+            elif dep.suffix == ".vala" and dep.is_file():
+                inputs.append(str(dep))
         try:
             result = subprocess.run(
                 [
                     "valac", "--ccode", "--library=vr_editor", "--no-color",
-                    f"--directory={directory}", *vala_opts, str(path),
+                    "-D", "VR_TEST_BUILD",
+                    f"--directory={directory}", *vala_opts, *inputs,
                 ],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
             )
@@ -999,6 +1071,8 @@ class VrLspServer:
         enable_valac: bool = True,
         light_diagnostics: bool = False,
         extra_packages: list[str] | None = None,
+        explicit_sources: list[str] | None = None,
+        auto_project_sources: bool = True,
     ):
         self.documents: dict[str, str] = {}
         self.root_dir: Path | None = None
@@ -1008,6 +1082,8 @@ class VrLspServer:
         self.enable_valac = enable_valac
         self.light_diagnostics = light_diagnostics
         self.extra_packages = extra_packages or []
+        self.explicit_sources = explicit_sources or []
+        self.auto_project_sources = auto_project_sources
         self.vls = VlsBridge(vls_cmd or ["vala-language-server"]) if enable_vls else None
         self._vala_opts_cache: list[str] | None = None
 
@@ -1016,12 +1092,30 @@ class VrLspServer:
             self._vala_opts_cache = discover_vala_options(self.root_dir, self.extra_packages)
         return self._vala_opts_cache
 
+    def _open_doc_map(self) -> dict[Path, str]:
+        mapped: dict[Path, str] = {}
+        for doc_uri, text in self.documents.items():
+            p = uri_to_path(doc_uri)
+            if p is not None:
+                mapped[p.resolve()] = text
+        return mapped
+
     def _publish_diagnostics(self, uri: str, text: str, *, run_valac: bool) -> dict[str, Any]:
         path = uri_to_path(uri)
         filename = str(path) if path else "page.vr"
+        companions = (
+            discover_project_sources(
+                self.root_dir, path, self.explicit_sources,
+                auto_discover=self.auto_project_sources,
+            )
+            if (run_valac and self.enable_valac)
+            else []
+        )
         diags = compute_diagnostics(
             text, filename, self.vala_opts(),
             run_valac=run_valac and self.enable_valac,
+            companion_sources=companions,
+            open_documents=self._open_doc_map(),
         )
         return {
             "jsonrpc": "2.0",
@@ -1269,6 +1363,10 @@ def main() -> int:
                         help="n’exécuter valac qu’à l’ouverture et à la sauvegarde (pages.py au fil de la saisie)")
     parser.add_argument("--pkg", action="append", default=[],
                         help="paquet Vala supplémentaire à inclure (répétable)")
+    parser.add_argument("--source", action="append", default=[],
+                        help="fichier compagnon (.vala ou .vr) relatif à la racine du projet (répétable)")
+    parser.add_argument("--no-project-sources", action="store_true",
+                        help="ne pas découvrir automatiquement les fichiers compagnons du projet")
     args = parser.parse_args()
 
     server = VrLspServer(
@@ -1277,6 +1375,8 @@ def main() -> int:
         enable_valac=not args.no_valac,
         light_diagnostics=args.light_diagnostics,
         extra_packages=args.pkg,
+        explicit_sources=args.source,
+        auto_project_sources=not args.no_project_sources,
     )
     stdin = sys.stdin.buffer
     stdout = sys.stdout.buffer

@@ -125,7 +125,7 @@ proposés jusqu’à la 1.0.
   (`guard_route`), circuits privés (`Application.add_authorized_private_circuit`)
   et administration (`for_admin`). `AdminBulkAction` ajoute des actions groupées
   atomiques avec contrôle individuel par enregistrement et journalisation dans
-  `AdminAudit` (`tests/core.vala`, `tests/authz_bulk.py`).
+  `AdminAudit` (`tests/core.vala`, `tests/authz_bulk.vala`).
 
 ## Ajouts de la 0.19.0 : tâches différées durables, stockage de médias et internationalisation
 
@@ -148,7 +148,7 @@ proposés jusqu’à la 1.0.
   et règles personnalisées, la négociation (`Accept-Language` et choix
   explicite via `I18n.locale_middleware`) et le formatage des nombres et dates
   dans les routes HTTP et les composants `.vr` (`examples/localized_notice.vr`,
-  `/i18n/`, `tests/core.vala`, `tests/jobs_media_i18n.py`).
+  `/i18n/`, `tests/core.vala`, `tests/jobs_media_i18n.vala`).
 
 ## Ajouts de la 0.20.0 : durcissement pré-1.0
 
@@ -159,7 +159,7 @@ proposés jusqu’à la 1.0.
   (`JobOptions.correlation_id`, `find_by_correlation`, `correlation_migration`).
   `StructuredLogger` produit des journaux JSON corrélés et `MetricsRegistry` /
   `Application.format_metrics` unifient l’export Prometheus (HTTP, circuits,
-  circuits privés, pool SQL et `JobQueue`, `tests/observability.py`).
+  circuits privés, pool SQL et `JobQueue`, `tests/observability.vala`).
 - **Tests de défaillance multi-instance et banc de charge reproductible** :
   `tests/multi_instance_hardening.py` vérifie sur SQLite, PostgreSQL 17 et
   Redis 8 la perte brutale d’instance (`SIGKILL`) sur circuits privés et publics
@@ -188,7 +188,26 @@ proposés jusqu’à la 1.0.
   diagnostics alignés sur la syntaxe `.vr` 1.0.0 (`@if`/`@else`/`@endif`,
   `@foreach`, `@bind`/`@bind:input`/`@bind:after`).
 
-## Pistes post-1.0 (série 1.x)
+## Évolutions de la série stable `1.x`
+
+### 1.1.0 — ARM64 natif, `ValaReborn.Testing` et Vim/Neovim
+- Support **Debian 13 `arm64` (`aarch64`)** natif (CI `ubuntu-24.04-arm`, paquet `.deb` `arm64`, `tools/measure-platform.py`, mesures natives sur ARM Neoverse-N1).
+- Espace public **`ValaReborn.Testing`** (`TestServer`, `TestClient`, `TestResponse`, `TempSqliteDatabase`, `TestPostgresDatabase`) et génération de `tests/app_test.vala` par `valareborn new`.
+- Intégration légère **Vim et Neovim** dans `editors/vim/` sans Node.js ni CoC.
+
+### 1.2.0 — `valareborn test`, LSP `.vr` partagé et ARM64 PostgreSQL 17
+- Commande **`valareborn test [nom] [-j N]`**, **`valareborn vim-path`** et installation du plugin Vim/Neovim dans `/usr/share/valareborn/vim` par le `.deb`.
+- Serveur LSP léger partagé **`tools/vr-lsp.py`** (`/usr/share/valareborn/vr-lsp.py`) pour Vim (`vim-lsp`) et Neovim (`vim.lsp.start`) : complétion directives/HTML/attributs/`@code`/`{{ … }}` même incomplet, définition, survol et diagnostics stricts `pages.py` + `valac`.
+- Guide francophone complet (`/docs/vim-neovim/`) et tutoriels reproductibles (`editors/vim/tutorials/`).
+- Extensions `ValaReborn.Testing` (`TestMultipartFile`, `TestWebSocket`) et migration en pur Vala de `forms-http`, `authz-bulk`, `jobs-media-i18n` et `observability`.
+- Zéro avertissement `valac` dans `src/` et mesures natives **ARM64 Debian 13 (ARM Neoverse-V3, SQLite 3.46.1 vs PostgreSQL 17.12)**.
+
+### 1.3.0 — `valareborn check` / `add-page`, LSP multi-fichiers et tests Vala étendus
+- Nouvelles commandes CLI **`valareborn check [fichiers ...]`** (validation rapide des `.vr` sans build) et **`valareborn add-page <nom>`** (génération de page déclarative et mise à jour de `meson.build`).
+- Résolution automatique multi-fichiers du projet dans **`tools/vr-lsp.py`** (`*.vala` et autres `pages/*.vr` du projet, désactivable avec `--no-project-sources`).
+- Migration en pur Vala de **`async-binding`** et **`keyed-lines`** (`tests/async_binding.vala`, `tests/keyed_lines.vala`).
+
+## Pistes suivantes (série 1.x)
 
 - **Cours vidéo** : après fusion sur `main`, validation CI complète (Chromium,
   `.deb` Debian 13 vierge, Compose multi-instance) et publication du tag
