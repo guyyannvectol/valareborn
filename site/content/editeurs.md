@@ -150,15 +150,18 @@ Node.js ni CoC), utilisable en local comme en SSH sur `x86_64` et `ARM64` :
 
 ### Installer le plugin Vim / Neovim
 
-```sh
-# Vim classique (paquet natif)
-mkdir -p ~/.vim/pack/valareborn/start
-ln -s /chemin/vers/valareborn/editors/vim ~/.vim/pack/valareborn/start/valareborn
+Sur **Debian 13** avec le paquet `.deb` installé, le plugin est directement
+fourni dans `/usr/share/valareborn/vim` (aucun clone Git requis) :
 
-# Neovim (paquet natif)
-mkdir -p ~/.local/share/nvim/site/pack/valareborn/start
-ln -s /chemin/vers/valareborn/editors/vim ~/.local/share/nvim/site/pack/valareborn/start/valareborn
+```sh
+# Vim classique (activation en une commande)
+mkdir -p ~/.vim/pack/valareborn/start && ln -sfn "$(valareborn vim-path)" ~/.vim/pack/valareborn/start/valareborn
+
+# Neovim (activation en une commande)
+mkdir -p ~/.local/share/nvim/site/pack/valareborn/start && ln -sfn "$(valareborn vim-path)" ~/.local/share/nvim/site/pack/valareborn/start/valareborn
 ```
+
+Depuis un checkout source, remplacez `"$(valareborn vim-path)"` par `/chemin/vers/valareborn/editors/vim`.
 
 Dans `init.lua` (Neovim) :
 

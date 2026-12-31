@@ -25,27 +25,38 @@ y compris en terminal SSH).
 
 ## Installation
 
-### 1. Sans gestionnaire de plugins (paquet natif Vim 8+/9+ ou Neovim)
+### 1. Depuis le paquet Debian 13 (recommandé, sans clone Git)
 
-Depuis un checkout du dépôt ValaReborn :
+Le paquet Debian `valareborn` installe le plugin dans `/usr/share/valareborn/vim`
+(chemin retourné par `valareborn vim-path`). Pour l’activer en une commande :
+
+```sh
+# Vim classique (paquet natif Vim 8+/9+)
+mkdir -p ~/.vim/pack/valareborn/start && ln -sfn "$(valareborn vim-path)" ~/.vim/pack/valareborn/start/valareborn
+
+# Neovim (paquet natif)
+mkdir -p ~/.local/share/nvim/site/pack/valareborn/start && ln -sfn "$(valareborn vim-path)" ~/.local/share/nvim/site/pack/valareborn/start/valareborn
+```
+
+Ou ajoutez simplement `/usr/share/valareborn/vim` au `runtimepath` dans `~/.vimrc` / `init.vim` :
+
+```vim
+set runtimepath+=/usr/share/valareborn/vim
+```
+
+### 2. Depuis un checkout du dépôt source
 
 ```sh
 # Vim classique
 mkdir -p ~/.vim/pack/valareborn/start
-ln -s /chemin/vers/valareborn/editors/vim ~/.vim/pack/valareborn/start/valareborn
+ln -sfn /chemin/vers/valareborn/editors/vim ~/.vim/pack/valareborn/start/valareborn
 
 # Neovim
 mkdir -p ~/.local/share/nvim/site/pack/valareborn/start
-ln -s /chemin/vers/valareborn/editors/vim ~/.local/share/nvim/site/pack/valareborn/start/valareborn
+ln -sfn /chemin/vers/valareborn/editors/vim ~/.local/share/nvim/site/pack/valareborn/start/valareborn
 ```
 
-Ou ajoutez simplement le dossier au `runtimepath` dans `~/.vimrc` / `init.vim` :
-
-```vim
-set runtimepath+=/chemin/vers/valareborn/editors/vim
-```
-
-### 2. Configuration Neovim (`init.lua`)
+### 3. Configuration Neovim (`init.lua`)
 
 ```lua
 require("valareborn").setup({
@@ -58,7 +69,7 @@ require("valareborn").setup({
 })
 ```
 
-### 3. Configuration Vim classique (`~/.vimrc`) avec `vim-lsp` (facultatif)
+### 4. Configuration Vim classique (`~/.vimrc`) avec `vim-lsp` (facultatif)
 
 Si vous souhaitez le LSP dans Vim classique (sans Node.js ni CoC), installez
 `prabirshrestha/vim-lsp`. Le plugin ValaReborn s’enregistre automatiquement sur

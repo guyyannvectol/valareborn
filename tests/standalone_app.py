@@ -452,13 +452,19 @@ def run(source, meson, directory, node=None):
     shutil.copytree(source / "src", framework / "src")
 
     add_factory_page(app)
-    subprocess.run([meson, "setup", "build", "--wrap-mode=nodownload",
-                     "-Dvalareborn:wasi_sysroot=/nonexistent"], cwd=app, check=True)
-    subprocess.run([meson, "compile", "-C", "build"], cwd=app, check=True)
-    subprocess.run([meson, "test", "-C", "build", "--print-errorlogs"], cwd=app, check=True)
-    check_http(app, cli=source / "tools" / "valareborn", reload=True, node=node, factory=True)
+    cli = source / "tools" / "valareborn"
+    vim_path = subprocess.run([cli, "vim-path"], capture_output=True, text=True, check=True).stdout.strip()
+    assert Path(vim_path).resolve() == (source / "editors" / "vim").resolve(), vim_path
+
+    # valareborn test prepares build/ if absent, compiles and runs Meson tests.
+    subprocess.run([cli, "test", "-j", "1"], cwd=app, check=True)
+    subprocess.run([meson, "configure", "build", "-Dvalareborn:wasi_sysroot=/nonexistent"], cwd=app, check=True)
+    subprocess.run([cli, "test", "app", "-j", "1"], cwd=app, check=True)
+    bad_jobs = subprocess.run([cli, "test", "-j", "0"], cwd=app, capture_output=True, text=True)
+    assert bad_jobs.returncode != 0
+    check_http(app, cli=cli, reload=True, node=node, factory=True)
     if sys.platform.startswith("linux"):
-        check_recreated_project(app, source / "tools" / "valareborn")
+        check_recreated_project(app, cli)
 
 
 if __name__ == "__main__":

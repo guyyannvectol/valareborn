@@ -128,12 +128,18 @@ if not meson.is_subproject()
     variables: {
       'vapidir': '${datadir}/vala/vapi',
       'pagecompiler': '${datadir}/valareborn/pages.py',
+      'vimdir': '${datadir}/valareborn/vim',
     },
   )
   install_data('src/valareborn.deps', install_dir: get_option('datadir') / 'vala/vapi')
 
   tools_dir = get_option('prefix') / get_option('datadir') / 'valareborn'
   install_data('tools/dev.py', 'tools/pages.py', install_dir: tools_dir)
+  install_subdir('editors/vim',
+    install_dir: tools_dir,
+    exclude_files: ['test_vim_plugin.py'],
+    exclude_directories: ['__pycache__'],
+  )
   configure_file(
     input: 'tools/valareborn',
     output: 'valareborn',
