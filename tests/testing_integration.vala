@@ -512,13 +512,14 @@ private void test_multipart_and_websocket_helpers () {
         // 2. InteractiveServer circuit over TestWebSocket.
         var page = client.get ("/compteur/");
         assert_cmpuint (page.status, CompareOperator.EQ, 200);
-        assert_true (page.contains ("<output>0</output>"));
+        string page_body = page.body;
+        assert_true ("<output>0</output>" in page_body);
         MatchInfo match;
         var ticket_re = new Regex ("data-vr-ticket=\"([^\"]+)\"");
-        assert_true (ticket_re.match (page.body, 0, out match));
+        assert_true (ticket_re.match (page_body, 0, out match));
         string ticket = match.fetch (1);
         var comp_re = new Regex ("data-vr-component=\"(\\d+)\"");
-        assert_true (comp_re.match (page.body, 0, out match));
+        assert_true (comp_re.match (page_body, 0, out match));
         string comp_id = match.fetch (1);
 
         var circuit_ws = client.connect_websocket ("/_vr/socket?" + ticket);
