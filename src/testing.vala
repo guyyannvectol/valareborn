@@ -1,0 +1,611 @@
+namespace ValaReborn.Testing {
+    public errordomain TestError {
+        INVALID_ARGUMENT,
+        UNSAFE_DATABASE,
+        TIMEOUT,
+        INVALID_JSON
+    }
+
+    /**
+     * Snapshot of an HTTP response returned by TestClient.
+     */
+    public class TestResponse : Object {
+        private class HeaderEntry : Object {
+            public string name;
+            public string value;
+
+            public HeaderEntry (string name, string value) {
+                this.name = name;
+                this.value = value;
+            }
+        }
+
+        public uint status { get; private set; }
+        public string reason { get; private set; }
+        public Bytes raw_body { get; private set; }
+        private GenericArray<HeaderEntry> headers_list = new GenericArray<HeaderEntry> ();
+
+        public string body {
+            owned get {
+                unowned uint8[] data = raw_body.get_data ();
+                if (data.length == 0)
+                    return "";
+                var copy = new uint8[data.length + 1];
+                Memory.copy (copy, data, data.length);
+                copy[data.length] = 0;
+                return (string) copy;
+            }
+        }
+
+        internal TestResponse (uint status, string? reason, Soup.MessageHeaders response_headers, Bytes raw_body) {
+            this.status = status;
+            this.reason = reason ?? "";
+            this.raw_body = raw_body;
+            response_headers.foreach ((name, value) => {
+                headers_list.add (new HeaderEntry (name, value));
+            });
+        }
+
+        /** Return the first header value matching name (case-insensitive), or null if absent. */
+        public string? header (string name) {
+            for (uint i = 0; i < headers_list.length; i++) {
+                if (headers_list[i].name.ascii_casecmp (name) == 0)
+                    return headers_list[i].value;
+            }
+            return null;
+        }
+
+        /** Return all header values matching name (case-insensitive), e.g. Set-Cookie. */
+        public string[] header_values (string name) {
+            string[] values = {};
+            for (uint i = 0; i < headers_list.length; i++) {
+                if (headers_list[i].name.ascii_casecmp (name) == 0)
+                    values += headers_list[i].value;
+            }
+            return values;
+        }
+
+        public string? content_type () {
+            return header ("Content-Type");
+        }
+
+        public string? location () {
+            return header ("Location");
+        }
+
+        /** Extract the value of a cookie from Set-Cookie response headers, or null if absent. */
+        public string? cookie (string name) {
+            string prefix = name + "=";
+            foreach (string raw in header_values ("Set-Cookie")) {
+                string first = raw.split (";", 2)[0].strip ();
+                if (first.has_prefix (prefix))
+                    return first.substring (prefix.length);
+            }
+            return null;
+        }
+
+        public bool is_success () {
+            return status >= 200 && status < 300;
+        }
+
+        public bool is_redirect () {
+            return status >= 300 && status < 400;
+        }
+
+        public bool contains (string text) {
+            return text in body;
+        }
+
+        /** Return true when the response body parses as valid JSON. */
+        public bool is_valid_json () {
+            return parse_json_root () != null;
+        }
+
+        /** Read a string member from a JSON object response body, or null if absent/not a string. */
+        public string? json_string (string member) {
+            var obj = json_root_object ();
+            if (obj == null || !obj.has_member (member))
+                return null;
+            unowned Json.Node? node = obj.get_member (member);
+            if (node == null || node.get_node_type () != Json.NodeType.VALUE)
+                return null;
+            return node.get_value_type () == typeof (string) ? node.get_string () : null;
+        }
+
+        /** Read an integer member from a JSON object response body, or null if absent/not an int. */
+        public int64? json_int (string member) {
+            var obj = json_root_object ();
+            if (obj == null || !obj.has_member (member))
+                return null;
+            unowned Json.Node? node = obj.get_member (member);
+            if (node == null || node.get_node_type () != Json.NodeType.VALUE)
+                return null;
+            var value_type = node.get_value_type ();
+            if (value_type == typeof (int64) || value_type == typeof (int))
+                return node.get_int ();
+            return null;
+        }
+
+        /** Read a boolean member from a JSON object response body, or null if absent/not a bool. */
+        public bool? json_bool (string member) {
+            var obj = json_root_object ();
+            if (obj == null || !obj.has_member (member))
+                return null;
+            unowned Json.Node? node = obj.get_member (member);
+            if (node == null || node.get_node_type () != Json.NodeType.VALUE)
+                return null;
+            if (node.get_value_type () == typeof (bool))
+                return node.get_boolean ();
+            return null;
+        }
+
+        /**
+         * Return the length of a JSON array (root array when member is null, or object[member]),
+         * or -1 if the JSON body is invalid or the target is not an array.
+         */
+        public int json_array_length (string? member = null) {
+            var root = parse_json_root ();
+            if (root == null)
+                return -1;
+            if (member == null) {
+                if (root.get_node_type () != Json.NodeType.ARRAY)
+                    return -1;
+                return (int) root.get_array ().get_length ();
+            }
+            if (root.get_node_type () != Json.NodeType.OBJECT)
+                return -1;
+            var obj = root.get_object ();
+            if (!obj.has_member (member))
+                return -1;
+            unowned Json.Node? child = obj.get_member (member);
+            if (child == null || child.get_node_type () != Json.NodeType.ARRAY)
+                return -1;
+            return (int) child.get_array ().get_length ();
+        }
+
+        private Json.Node? parse_json_root () {
+            string text = body;
+            if (text == "")
+                return null;
+            var parser = new Json.Parser ();
+            try {
+                if (!parser.load_from_data (text, (ssize_t) text.length))
+                    return null;
+                return parser.get_root ();
+            } catch (Error error) {
+                return null;
+            }
+        }
+
+        private Json.Object? json_root_object () {
+            var root = parse_json_root ();
+            if (root == null || root.get_node_type () != Json.NodeType.OBJECT)
+                return null;
+            return root.get_object ();
+        }
+    }
+
+    /**
+     * In-process HTTP test client for ValaReborn applications.
+     * Drives the thread-default GLib.MainContext cleanly so requests never deadlock
+     * a Soup.Server running on the same thread (including async DatabaseExecutor handlers).
+     */
+    public class TestClient : Object {
+        public string base_url { get; private set; }
+        public bool follow_redirects { get; set; default = false; }
+        public uint timeout_seconds { get; set; default = 10; }
+        public bool send_origin_header { get; set; default = true; }
+
+        private Soup.Session session;
+        private Soup.CookieJar cookie_jar;
+        private HashTable<string, string> default_headers =
+            new HashTable<string, string> (str_hash, str_equal);
+
+        public TestClient (string base_url) {
+            this.base_url = base_url.has_suffix ("/")
+                ? base_url.substring (0, base_url.length - 1) : base_url;
+            session = new Soup.Session ();
+            cookie_jar = new Soup.CookieJar ();
+            session.add_feature (cookie_jar);
+        }
+
+        public TestClient.for_server (TestServer server) {
+            this (server.url);
+        }
+
+        public void set_header (string name, string value) {
+            default_headers.insert (name, value);
+        }
+
+        public void remove_header (string name) {
+            default_headers.remove (name);
+        }
+
+        public void set_bearer_token (string token) {
+            set_header ("Authorization", "Bearer " + token);
+        }
+
+        public void clear_headers () {
+            default_headers.remove_all ();
+        }
+
+        public void set_cookie (string name, string value, string path = "/") {
+            string host = "127.0.0.1";
+            try {
+                var uri = Uri.parse (base_url, UriFlags.NONE);
+                if (uri.get_host () != null && uri.get_host () != "")
+                    host = uri.get_host ();
+            } catch (UriError error) {
+            }
+            var cookie = new Soup.Cookie (name, value, host, path, -1);
+            cookie_jar.add_cookie ((owned) cookie);
+        }
+
+        public string? get_cookie (string name) {
+            var cookies = cookie_jar.all_cookies ();
+            string? found = null;
+            foreach (unowned Soup.Cookie cookie in cookies) {
+                if (cookie.get_name () == name) {
+                    found = cookie.get_value ();
+                    break;
+                }
+            }
+            return found;
+        }
+
+        public void clear_cookies () {
+            var cookies = cookie_jar.all_cookies ();
+            foreach (unowned Soup.Cookie cookie in cookies)
+                cookie_jar.delete_cookie (cookie);
+        }
+
+        /** Encode alternating {"key", "value", ...} pairs as application/x-www-form-urlencoded. */
+        public static string encode_form (string[] fields) throws TestError {
+            if (fields.length % 2 != 0)
+                throw new TestError.INVALID_ARGUMENT ("Les champs de formulaire doivent être fournis par paires clé/valeur");
+            var encoded = new StringBuilder ();
+            for (int i = 0; i < fields.length; i += 2) {
+                if (i > 0)
+                    encoded.append_c ('&');
+                encoded.append (Uri.escape_string (fields[i], null, false));
+                encoded.append_c ('=');
+                encoded.append (Uri.escape_string (fields[i + 1], null, false));
+            }
+            return encoded.str;
+        }
+
+        public TestResponse request (string method, string path, string? content_type = null,
+                                     Bytes? body = null, string[] headers = {}) throws Error {
+            if (headers.length % 2 != 0)
+                throw new TestError.INVALID_ARGUMENT ("Les en-têtes doivent être fournis par paires nom/valeur");
+            string full_url = path.has_prefix ("http://") || path.has_prefix ("https://")
+                ? path : base_url + (path.has_prefix ("/") ? path : "/" + path);
+
+            var message = new Soup.Message (method, full_url);
+            if (!follow_redirects)
+                message.add_flags (Soup.MessageFlags.NO_REDIRECT);
+
+            var req_headers = message.get_request_headers ();
+            if (send_origin_header && is_state_changing (method))
+                req_headers.replace ("Origin", base_url);
+
+            default_headers.foreach ((k, v) => {
+                req_headers.replace (k, v);
+            });
+            for (int i = 0; i < headers.length; i += 2)
+                req_headers.replace (headers[i], headers[i + 1]);
+
+            if (body != null)
+                message.set_request_body_from_bytes (content_type ?? "application/octet-stream", body);
+            else if (content_type != null)
+                message.set_request_body_from_bytes (content_type, new Bytes ({}));
+
+            session.timeout = timeout_seconds;
+            var context = MainContext.ref_thread_default ();
+            var cancellable = new Cancellable ();
+            bool done = false;
+            bool timed_out = false;
+            Bytes? response_bytes = null;
+            Error? failure = null;
+
+            uint timeout_id = 0;
+            if (timeout_seconds > 0) {
+                var timeout_source = new TimeoutSource.seconds (timeout_seconds);
+                timeout_source.set_callback (() => {
+                    timed_out = true;
+                    cancellable.cancel ();
+                    return Source.REMOVE;
+                });
+                timeout_id = timeout_source.attach (context);
+            }
+
+            session.send_and_read_async.begin (message, Priority.DEFAULT, cancellable, (obj, res) => {
+                try {
+                    response_bytes = session.send_and_read_async.end (res);
+                } catch (Error error) {
+                    failure = error;
+                }
+                done = true;
+                context.wakeup ();
+            });
+
+            while (!done)
+                context.iteration (true);
+
+            if (timeout_id != 0) {
+                unowned Source? src = context.find_source_by_id (timeout_id);
+                if (src != null)
+                    src.destroy ();
+            }
+
+            if (timed_out)
+                throw new TestError.TIMEOUT ("Délai dépassé (%u s) pour %s %s".printf (timeout_seconds, method, path));
+            if (failure != null)
+                throw failure;
+
+            return new TestResponse (
+                message.get_status (),
+                message.get_reason_phrase (),
+                message.get_response_headers (),
+                response_bytes ?? new Bytes ({})
+            );
+        }
+
+        public new TestResponse get (string path, string[] headers = {}) throws Error {
+            return request ("GET", path, null, null, headers);
+        }
+
+        public TestResponse head (string path, string[] headers = {}) throws Error {
+            return request ("HEAD", path, null, null, headers);
+        }
+
+        public TestResponse delete (string path, string[] headers = {}) throws Error {
+            return request ("DELETE", path, null, null, headers);
+        }
+
+        public TestResponse post_raw (string path, string content_type, Bytes body,
+                                      string[] headers = {}) throws Error {
+            return request ("POST", path, content_type, body, headers);
+        }
+
+        public TestResponse post_text (string path, string body,
+                                       string content_type = "text/plain; charset=utf-8",
+                                       string[] headers = {}) throws Error {
+            return request ("POST", path, content_type, new Bytes (body.data), headers);
+        }
+
+        public TestResponse post_json (string path, string json_body,
+                                       string[] headers = {}) throws Error {
+            return request ("POST", path, "application/json; charset=utf-8",
+                new Bytes (json_body.data), headers);
+        }
+
+        public TestResponse post_form (string path, string[] fields,
+                                       string[] headers = {}) throws Error {
+            string encoded = encode_form (fields);
+            return request ("POST", path, "application/x-www-form-urlencoded",
+                new Bytes (encoded.data), headers);
+        }
+
+        public TestResponse put_json (string path, string json_body,
+                                      string[] headers = {}) throws Error {
+            return request ("PUT", path, "application/json; charset=utf-8",
+                new Bytes (json_body.data), headers);
+        }
+
+        public TestResponse patch_json (string path, string json_body,
+                                        string[] headers = {}) throws Error {
+            return request ("PATCH", path, "application/json; charset=utf-8",
+                new Bytes (json_body.data), headers);
+        }
+
+        private static bool is_state_changing (string method) {
+            return method != "GET" && method != "HEAD" && method != "OPTIONS";
+        }
+    }
+
+    /**
+     * Manages an Application listening on 127.0.0.1 with an ephemeral port for tests.
+     */
+    public class TestServer : Object {
+        public ValaReborn.Application app { get; private set; }
+        public uint port { get; private set; }
+        public string url { get; private set; }
+        public bool running { get; private set; }
+
+        public TestServer (ValaReborn.Application app, string? public_origin = null) throws Error {
+            this.app = app;
+            this.port = app.listen_ephemeral (public_origin);
+            this.url = app.local_url ?? "http://127.0.0.1:%u".printf (this.port);
+            this.running = true;
+        }
+
+        public TestClient client () {
+            return new TestClient (url);
+        }
+
+        public void stop () {
+            if (!running)
+                return;
+            running = false;
+            app.stop ();
+            // Drain any pending disconnect/close callbacks on the current context.
+            var context = MainContext.ref_thread_default ();
+            for (int i = 0; i < 16 && context.pending (); i++)
+                context.iteration (false);
+        }
+
+        ~TestServer () {
+            stop ();
+        }
+    }
+
+    /**
+     * Isolated temporary SQLite database that removes its files and temp directory on cleanup.
+     */
+    public class TempSqliteDatabase : Object {
+        public Database database { get; private set; }
+        public string path { get; private set; }
+        public string directory { get; private set; }
+        private bool cleaned;
+
+        public TempSqliteDatabase (string prefix = "vr-test-db") throws Error {
+            directory = DirUtils.make_tmp (prefix + "-XXXXXX");
+            path = Path.build_filename (directory, "test.sqlite");
+            database = new Database.sqlite (path);
+        }
+
+        public void migrate (Migration[] changes) throws DatabaseError {
+            database.migrate (changes);
+        }
+
+        public void cleanup () {
+            if (cleaned)
+                return;
+            cleaned = true;
+            database = null;
+            if (path != null) {
+                string[] suffixes = { "", "-wal", "-shm", "-journal" };
+                foreach (string suffix in suffixes) {
+                    string candidate = path + suffix;
+                    if (FileUtils.test (candidate, FileTest.EXISTS))
+                        FileUtils.unlink (candidate);
+                }
+            }
+            if (directory != null && FileUtils.test (directory, FileTest.IS_DIR))
+                DirUtils.remove (directory);
+        }
+
+        ~TempSqliteDatabase () {
+            cleanup ();
+        }
+    }
+
+    /**
+     * Safe PostgreSQL test database fixture backed by an isolated per-test schema.
+     * Refuses remote or non-test database names unless explicitly allowed, and drops only
+     * its own generated schema on cleanup so production tables can never be touched.
+     */
+    public class TestPostgresDatabase : Object {
+        public Database database { get; private set; }
+        public string schema_name { get; private set; }
+        public string connection_string { get; private set; }
+        private string base_dsn;
+        private bool cleaned;
+
+        public static bool is_configured (string env_var = "VR_TEST_POSTGRES") {
+            string? dsn = Environment.get_variable (env_var);
+            return dsn != null && dsn.strip () != "";
+        }
+
+        public static TestPostgresDatabase? from_environment (string env_var = "VR_TEST_POSTGRES",
+                                                              bool allow_remote = false) throws Error {
+            string? dsn = Environment.get_variable (env_var);
+            if (dsn == null || dsn.strip () == "")
+                return null;
+            return new TestPostgresDatabase (dsn.strip (), allow_remote);
+        }
+
+        public TestPostgresDatabase (string dsn, bool allow_remote = false) throws Error {
+            validate_safe_dsn (dsn, allow_remote);
+            base_dsn = dsn;
+            schema_name = "vr_test_" + Uuid.string_random ().replace ("-", "").substring (0, 16);
+            var admin_conn = new Database.postgres (base_dsn);
+            admin_conn.query ("CREATE SCHEMA \"" + schema_name + "\"");
+            connection_string = append_search_path (base_dsn, schema_name);
+            database = new Database.postgres (connection_string);
+        }
+
+        public void migrate (Migration[] changes) throws DatabaseError {
+            database.migrate (changes);
+        }
+
+        public void cleanup () {
+            if (cleaned)
+                return;
+            cleaned = true;
+            database = null;
+            if (base_dsn == null || schema_name == null)
+                return;
+            try {
+                var admin_conn = new Database.postgres (base_dsn);
+                admin_conn.query ("DROP SCHEMA IF EXISTS \"" + schema_name + "\" CASCADE");
+            } catch (DatabaseError error) {
+                warning ("Nettoyage du schéma de test PostgreSQL %s : %s", schema_name, error.message);
+            }
+        }
+
+        ~TestPostgresDatabase () {
+            cleanup ();
+        }
+
+        internal static void validate_safe_dsn (string dsn, bool allow_remote) throws TestError {
+            if (dsn.strip () == "")
+                throw new TestError.INVALID_ARGUMENT ("Chaîne de connexion PostgreSQL vide");
+
+            string? host = null;
+            string? dbname = null;
+            if (dsn.has_prefix ("postgresql://") || dsn.has_prefix ("postgres://")) {
+                try {
+                    var uri = Uri.parse (dsn, UriFlags.NONE);
+                    host = uri.get_host ();
+                    string path = uri.get_path ();
+                    if (path.has_prefix ("/"))
+                        dbname = path.substring (1);
+                    string? query = uri.get_query ();
+                    if (query != null && query != "") {
+                        var params = Uri.parse_params (query, -1, "&", UriParamsFlags.NONE);
+                        if (params.contains ("host"))
+                            host = params.lookup ("host");
+                        if (params.contains ("dbname"))
+                            dbname = params.lookup ("dbname");
+                    }
+                } catch (UriError error) {
+                    throw new TestError.INVALID_ARGUMENT ("URI PostgreSQL invalide : " + error.message);
+                }
+            } else {
+                foreach (string token in dsn.split (" ")) {
+                    if (token.has_prefix ("host="))
+                        host = token.substring (5).replace ("'", "");
+                    else if (token.has_prefix ("dbname="))
+                        dbname = token.substring (7).replace ("'", "");
+                }
+            }
+
+            if (!allow_remote && host != null && host != ""
+                && host != "localhost" && host != "127.0.0.1" && host != "::1"
+                && !host.has_prefix ("/")) {
+                throw new TestError.UNSAFE_DATABASE (
+                    "Refus de connexion PostgreSQL distante en test (%s). Définissez allow_remote=true si souhaité."
+                    .printf (host)
+                );
+            }
+
+            bool allow_unsafe = Environment.get_variable ("VR_ALLOW_UNSAFE_TEST_DB") == "1";
+            if (!allow_unsafe && dbname != null && dbname != "") {
+                string lower = dbname.ascii_down ();
+                bool looks_safe = lower == "postgres"
+                    || ("test" in lower) || ("tmp" in lower) || ("bench" in lower)
+                    || ("ci" in lower) || ("dev" in lower) || ("local" in lower)
+                    || ("core" in lower) || ("hardening" in lower) || ("admin" in lower)
+                    || ("accounts" in lower) || ("pilot" in lower) || ("authz" in lower)
+                    || ("jobs" in lower) || ("observability" in lower);
+                if (!looks_safe) {
+                    throw new TestError.UNSAFE_DATABASE (
+                        ("Refus de cible PostgreSQL potentiellement de production (dbname=%s). " +
+                         "Utilisez une base contenant 'test' ou définissez VR_ALLOW_UNSAFE_TEST_DB=1.")
+                        .printf (dbname)
+                    );
+                }
+            }
+        }
+
+        private static string append_search_path (string dsn, string schema) {
+            if (dsn.has_prefix ("postgresql://") || dsn.has_prefix ("postgres://")) {
+                string sep = ("?" in dsn) ? "&" : "?";
+                return dsn + sep + "options=-csearch_path%3D" + schema;
+            }
+            return dsn + " options='-csearch_path=" + schema + "'";
+        }
+    }
+}

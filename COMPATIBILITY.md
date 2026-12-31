@@ -1,13 +1,27 @@
-# Compatibilité, garanties de reprise et politique de stabilité (v1.0.0)
+# Compatibilité, garanties de reprise et politique de stabilité (v1.1.0)
 
 Ce document fixe la matrice de compatibilité vérifiée, les garanties explicites
 de reprise et de mise à niveau ainsi que la politique de versionnement
-sémantique et de dépréciation en vigueur pour **ValaReborn 1.0.0** et la série
+sémantique et de dépréciation en vigueur pour **ValaReborn 1.1.0** et la série
 `1.x`.
 
 ## Matrice de compatibilité (Debian 13 / Trixie)
 
-Plateforme de référence testée en continu : **Debian 13 (trixie) `amd64`**.
+Architectures ciblées :
+
+- **Debian 13 (trixie) `amd64`** : plateforme de référence publiée et testée nativement en continu.
+- **Debian 13 (trixie) `arm64` (`aarch64`)** : plateforme de référence publiée à partir de `1.1.0`, validée nativement en CI (`ubuntu-24.04-arm`, SQLite, PostgreSQL, Redis, Chromium et paquet `.deb` sans sources) ainsi que sur matériel ARM Neoverse-N1 (`-j1`, 1 CPU / 900 Mio RAM).
+- **Émulation QEMU (`linux/arm64`)** : disponible uniquement comme vérification fonctionnelle de secours (`workflow_dispatch` explicite) et jamais comptabilisée comme mesure native.
+- **32 bits (`armhf`)** : hors périmètre.
+
+### Matériel modeste
+
+ValaReborn reste utilisable sur des machines à CPU/RAM limités (`x86_64` ou `arm64`) :
+
+- SQLite par défaut (aucun Docker, PostgreSQL ou Redis requis pour démarrer) ;
+- aucune chaîne WebAssembly/Clang requise pour les projets SSR ;
+- build de développement sobre sans LTO, avec parallélisme borné (`meson compile -C build -j 1` ou `-j 2`, `VR_BUILD_JOBS=1 bash tools/package-deb.sh dist`) ;
+- éditeur terminal léger (`editors/vim/`) avec LSP `vala-language-server` facultatif et désactivable, et tests ciblés (`meson test -C build <nom>`).
 
 | Composant | Exigence minimale | Version vérifiée (1.0.0) | Statut |
 | --- | --- | --- | --- |

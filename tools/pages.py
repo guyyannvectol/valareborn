@@ -1116,8 +1116,25 @@ def compile_page(path, output):
     output.write_text(generated, encoding="utf-8")
 
 
+def check_page(path):
+    """Validate a .vr page without compiling Wasm or writing generated files (for editor quickfix)."""
+    source = path.read_text(encoding="utf-8")
+    try:
+        generate_page(source, str(path), build_browser=False)
+    except PageError as error:
+        line = source.count("\n", 0, error.start) + 1
+        last_nl = source.rfind("\n", 0, error.start)
+        col = error.start - last_nl
+        raise ValueError(f"{path}:{line}:{col}: error: {error}") from None
+
+
 if __name__ == "__main__":
     try:
-        compile_page(Path(sys.argv[1]), Path(sys.argv[2]))
+        if len(sys.argv) == 3 and sys.argv[1] == "--check":
+            check_page(Path(sys.argv[2]))
+        elif len(sys.argv) == 3:
+            compile_page(Path(sys.argv[1]), Path(sys.argv[2]))
+        else:
+            raise SystemExit("Usage : pages.py <entree.vr> <sortie.vala> | pages.py --check <entree.vr>")
     except (OSError, ValueError) as error:
         raise SystemExit(str(error)) from None

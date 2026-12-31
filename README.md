@@ -13,15 +13,16 @@ pont JavaScript pour le DOM, WebAssembly et les WebSockets.
 Voir [COMPATIBILITY.md](COMPATIBILITY.md) pour la matrice Debian 13 et la
 politique de stabilité **SemVer 2.0.0** de la version **1.0.0**.
 
-## Premier projet sur Debian 13
+## Premier projet sur Debian 13 (`amd64` et `arm64`)
 
 Dans les [versions GitHub](https://github.com/guyyannvectol/valareborn/releases),
-téléchargez le paquet `.deb` pour Debian 13 amd64. Dans un dossier qui ne
-contient que ce paquet ValaReborn, installez-le ainsi :
+téléchargez le paquet `.deb` correspondant à votre architecture (`amd64` ou
+`arm64`). Dans un dossier qui ne contient que ce paquet ValaReborn,
+installez-le ainsi :
 
 ```sh
 sudo apt update
-sudo apt install ./valareborn_*_amd64.deb
+sudo apt install "./valareborn_*_$(dpkg --print-architecture).deb"
 ```
 
 Dans votre dossier de travail :
@@ -30,6 +31,14 @@ Dans votre dossier de travail :
 valareborn new mon-app
 cd mon-app
 valareborn run
+```
+
+Pour lancer les tests d’intégration en Vala générés dans `tests/app_test.vala`
+(`ValaReborn.Testing`) :
+
+```sh
+meson setup build --wrap-mode=nodownload # si build/ n’existe pas encore
+meson test -C build --print-errorlogs
 ```
 
 Ouvrez l’adresse affichée (par défaut <http://127.0.0.1:8080/>), puis essayez

@@ -116,13 +116,30 @@ Le résultat est une bibliothèque statique (`libvalareborn.a` sur les systèmes
 
 ## Construire le paquet Debian
 
-Sur Debian 13, installez les [dépendances de compilation](#debian-13-ubuntu-24-04-et-distributions-derivees) du serveur. Depuis une révision qui contient le script d’empaquetage :
+Sur Debian 13 (`amd64` ou `arm64`), installez les [dépendances de compilation](#debian-13-ubuntu-24-04-et-distributions-derivees) du serveur. Depuis une révision qui contient le script d’empaquetage :
 
 ```sh
 bash tools/package-deb.sh dist
 ```
 
-Utilisez le `.deb` créé dans `dist/` pour suivre le [guide du premier projet](/docs/application/).
+Sur une machine à RAM limitée (par exemple un petit VPS ARM64), limitez le parallélisme Ninja :
+
+```sh
+VR_BUILD_JOBS=1 bash tools/package-deb.sh dist
+```
+
+Le script détecte automatiquement l’architecture (`amd64` ou `arm64`) et produit `dist/valareborn_<version>_<arch>.deb` avec sa somme SHA-256. Utilisez le `.deb` créé dans `dist/` pour suivre le [guide du premier projet](/docs/application/).
+
+## Matériel modeste et compilation sobre
+
+Pour développer confortablement sur une machine peu puissante (`x86_64` ou `ARM64`) :
+
+- **SSR sans WebAssembly** : n’installez ni `clang`, ni `lld`, ni `wasi-libc` si vos pages restent en `Static` ou `InteractiveServer`.
+- **SQLite par défaut** : aucun conteneur Docker, serveur PostgreSQL ou Redis n’est nécessaire pour démarrer et exécuter les tests applicatifs.
+- **Compilation sobre** : évitez les builds LTO en développement et limitez le parallélisme Ninja avec `meson compile -C build -j 1` (ou `-j 2`).
+- **Tests ciblés** : lancez uniquement le test concerné (`meson test -C build app --print-errorlogs`) plutôt que la suite complète après chaque modification.
+- **Éditeur léger** : utilisez `editors/vim/` avec le LSP désactivé ou lancé à la demande (`:ValaRebornLspStart` / `:ValaRebornLspStop`).
+- **Rechargement honnête** : modifier du CSS (mode `dev` de la démo) met à jour la feuille sans perdre l’état ; modifier une page `.vr` ou du code Vala recompile le binaire natif et redémarre le serveur (pas de remplacement à chaud du code natif).
 
 ## Installer depuis l’archive source
 

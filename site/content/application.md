@@ -1,18 +1,22 @@
 ## Créer mon premier projet
 
-### Installer ValaReborn sur Debian 13 (amd64)
+### Installer ValaReborn sur Debian 13 (`amd64` et `arm64`)
 
-[Télécharger ValaReborn 1.0.0 pour Debian 13 amd64 (.deb)](https://github.com/guyyannvectol/valareborn/releases/download/v1.0.0/valareborn_1.0.0_amd64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.0.0/valareborn_1.0.0_amd64.deb.sha256)).
+Téléchargez le paquet `.deb` pour Debian 13 (`amd64` ou `arm64`) depuis la
+[page des versions GitHub](https://github.com/guyyannvectol/valareborn/releases) :
+
+- [ValaReborn 1.1.0 pour Debian 13 `amd64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.1.0/valareborn_1.1.0_amd64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.1.0/valareborn_1.1.0_amd64.deb.sha256))
+- [ValaReborn 1.1.0 pour Debian 13 `arm64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.1.0/valareborn_1.1.0_arm64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.1.0/valareborn_1.1.0_arm64.deb.sha256))
 
 Dans le dossier qui contient le paquet téléchargé :
 
 ```sh
 sudo apt update
-sudo apt install ./valareborn_1.0.0_amd64.deb
+sudo apt install "./valareborn_1.1.0_$(dpkg --print-architecture).deb"
 ```
 
-La même commande met à niveau le paquet 0.15.0. Les projets existants ne
-nécessitent pas de migration de données pour continuer à fonctionner.
+La même commande met à niveau les paquets 0.15.0 et 1.0.0. Les projets existants
+ne nécessitent pas de migration de données pour continuer à fonctionner.
 
 APT installe aussi les outils Vala et les bibliothèques nécessaires. Vous pouvez
 créer votre projet dans le dossier de votre choix.
@@ -87,7 +91,15 @@ compteur, est réinitialisé à chaque redémarrage.
 | `pages/home.vr` | HTML de l’accueil, rendu côté serveur. |
 | `pages/counter.vr` | Compteur interactif : le bouton `@onclick="incrementer"` appelle une méthode Vala. |
 | `pages/form.vr` | HTML et logique Vala pour afficher le formulaire et ses résultats. |
-| `main.vala` | Démarrage, déclaration des routes et validation du formulaire. |
+| `main.vala` | Démarrage, fabrique `create_app ()`, déclaration des routes et validation du formulaire. |
+| `tests/app_test.vala` | Tests d’intégration HTTP en Vala avec `ValaReborn.Testing.TestServer` et `TestClient`. |
+
+Exécutez les tests Vala de l’application sans modifier `meson.build` :
+
+```sh
+meson setup build --wrap-mode=nodownload # si build/ n’existe pas encore
+meson test -C build --print-errorlogs
+```
 
 Dans une page `.vr`, le bloc facultatif `@code` contient le Vala et se place
 après le HTML. `{{ expression }}` insère une chaîne Vala échappée dans le texte

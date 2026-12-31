@@ -51,10 +51,13 @@ async function addListPages(sourcePath) {
     const meson = await readFile("meson.build", "utf8");
     const main = await readFile("main.vala", "utf8");
     assert(meson.includes("'counter', 'form'"));
-    assert(main.includes("        CounterPage.register (app);\n"));
+    const match = main.match(/^([ \t]*)CounterPage\.register \(app\);\n/m);
+    assert(match, "CounterPage.register (app); introuvable dans main.vala");
+    const indent = match[1];
+    const indented = registrations.map(line => indent + line.trimStart());
     await writeFile("meson.build", meson.replace("'counter', 'form'", `'counter', 'form', ${pages.join(", ")}`));
-    await writeFile("main.vala", main.replace("        CounterPage.register (app);\n", line =>
-        line + registrations.join("\n") + "\n"));
+    await writeFile("main.vala", main.replace(match[0], line =>
+        line + indented.join("\n") + "\n"));
 }
 
 async function validateLists(browser) {

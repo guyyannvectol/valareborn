@@ -25,6 +25,16 @@ PR_SET_PDEATHSIG = 1
 
 try:
     _LIBC = ctypes.CDLL(None, use_errno=True)
+    if hasattr(_LIBC, "prctl"):
+        # Explicit signature for variadic prctl(int, unsigned long, ...) — critical on AArch64 ABI.
+        _LIBC.prctl.argtypes = (
+            ctypes.c_int,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+        )
+        _LIBC.prctl.restype = ctypes.c_int
 except OSError:
     _LIBC = None
 
@@ -35,9 +45,9 @@ def _worker_preexec(parent):
     The session is detached from the terminal, so it would otherwise survive a
     closed terminal or a killed supervisor and keep the development port bound.
     """
-    if _LIBC is None or not sys.platform.startswith("linux"):
+    if _LIBC is None or not hasattr(_LIBC, "prctl") or not sys.platform.startswith("linux"):
         return
-    if _LIBC.prctl(PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0) != 0:
+    if _LIBC.prctl(PR_SET_PDEATHSIG, int(signal.SIGTERM), 0, 0, 0) != 0:
         return
     # prctl only applies to the next parent death: the supervisor may already
     # have vanished between fork() and this call.

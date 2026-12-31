@@ -41,6 +41,7 @@ namespace ValaReborn {
         private uint circuit_creations;
         private GenericSet<string> resumable_pages = new GenericSet<string> (str_hash, str_equal);
         private HttpMetrics http_metrics = new HttpMetrics ();
+        private uint listening_port = 0;
 
         public RenderMode render_mode { get; set; default = RenderMode.STATIC; }
         public bool enhanced_navigation { get; set; default = true; }
@@ -50,6 +51,12 @@ namespace ValaReborn {
         public string default_language { get; set; default = "fr"; }
         public StructuredLogger? logger { get; set; }
         public bool accept_incoming_request_id { get; set; default = true; }
+        public uint bound_port { get { return listening_port; } }
+        public string? local_url {
+            owned get {
+                return listening_port == 0 ? null : "http://127.0.0.1:%u".printf (listening_port);
+            }
+        }
 
         private class RequestTiming : Object {
             public int64 started_at;
@@ -216,6 +223,49 @@ namespace ValaReborn {
                 server.listen_all (port, 0);
             else
                 server.listen_local (port, 0);
+            listening_port = resolve_bound_port (port);
+        }
+
+        /**
+         * Bind exclusively on 127.0.0.1 with an OS-assigned ephemeral port and return the bound port.
+         * Ideal for isolated in-process tests without port conflicts.
+         */
+        public uint listen_ephemeral (string? public_origin = null) throws Error {
+            origin = public_origin == "" ? null : public_origin;
+            var address = new InetSocketAddress.from_string ("127.0.0.1", 0);
+            server.listen (address, 0);
+            listening_port = resolve_bound_port (0);
+            if (listening_port == 0)
+                throw new IOError.FAILED ("Impossible de déterminer le port éphémère attribué");
+            return listening_port;
+        }
+
+        /** Stop listening and release active circuits and pending tickets. Safe to call repeatedly. */
+        public void stop () {
+            server.disconnect ();
+            listening_port = 0;
+            pending.foreach_remove ((key, page) => {
+                page.dispose_page ();
+                return true;
+            });
+            var sockets = new GenericArray<Soup.WebsocketConnection> ();
+            active_circuits.foreach (socket => sockets.add (socket));
+            for (uint i = 0; i < sockets.length; i++) {
+                var socket = sockets[i];
+                if (socket.get_state () == Soup.WebsocketState.OPEN)
+                    socket.close (Soup.WebsocketCloseCode.GOING_AWAY, "Serveur arrêté");
+            }
+            active_circuits.remove_all ();
+        }
+
+        private uint resolve_bound_port (uint requested) {
+            var uris = server.get_uris ();
+            foreach (unowned Uri uri in uris) {
+                int p = uri.get_port ();
+                if (p > 0)
+                    return (uint) p;
+            }
+            return requested;
         }
 
         public void export_static (string directory) throws Error {
