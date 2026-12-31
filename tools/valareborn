@@ -343,6 +343,123 @@ def positive_jobs(value):
     return int(value)
 
 
+def check_pages(files):
+    tools = tools_root()
+    sys.path.insert(0, str(tools))
+    from pages import check_page
+
+    if files:
+        targets = [path for path in files]
+    else:
+        skip = {".git", "build", "subprojects", "node_modules", "dist"}
+        targets = []
+        for root, dirs, names in os.walk(Path.cwd()):
+            dirs[:] = sorted(d for d in dirs if d not in skip and not d.startswith("."))
+            for name in sorted(names):
+                if name.endswith(".vr"):
+                    targets.append(Path(root) / name)
+        if not targets:
+            raise RuntimeError("aucune page .vr trouvée dans ce dossier")
+
+    errors = 0
+    for target in targets:
+        try:
+            check_page(target)
+        except (OSError, ValueError) as error:
+            print(error, file=sys.stderr)
+            errors += 1
+    if errors:
+        raise RuntimeError(f"{errors} page(s) .vr en erreur sur {len(targets)}")
+    print(f"OK : {len(targets)} page(s) .vr valide(s).")
+
+
+PAGE_NAME = re.compile(r"[a-z][a-z0-9_-]{0,62}")
+RENDER_MODES = ("Static", "InteractiveServer", "InteractiveWebAssembly", "InteractiveAuto")
+
+
+def component_name_for(page_name):
+    parts = [part for part in re.split(r"[_-]+", page_name) if part]
+    pascal = "".join(part.capitalize() for part in parts)
+    if not pascal.endswith("Page"):
+        pascal += "Page"
+    return pascal
+
+
+def add_page(name, route, mode, title):
+    if not PAGE_NAME.fullmatch(name):
+        raise RuntimeError("nom de page invalide (attendu : minuscules, chiffres, _ ou -, ex. a_propos)")
+    if route is None:
+        route = "/" + name.replace("_", "-") + "/"
+    if not route.startswith("/") or any(ch in route for ch in ('"', "\n", "\r")):
+        raise RuntimeError('route invalide (attendu : "/chemin/")')
+    if title is None:
+        title = name.replace("_", " ").replace("-", " ").strip().capitalize()
+    if any(ch in title for ch in ('"', "\n", "\r")):
+        raise RuntimeError("titre invalide (ne doit pas contenir de guillemets ni de saut de ligne)")
+
+    component = component_name_for(name)
+    pages_dir = Path("pages")
+    target = pages_dir / f"{name}.vr"
+    if target.exists():
+        raise RuntimeError(f"{target} existe déjà")
+
+    if mode == "Static":
+        content = (
+            f"@component {component}\n"
+            f'@page "{route}"\n'
+            f'@title "{title}"\n'
+            f"@rendermode Static\n\n"
+            f"<h1>{title}</h1>\n"
+            f'<p><a href="/">Accueil</a></p>\n'
+        )
+    else:
+        content = (
+            f"@component {component}\n"
+            f'@page "{route}"\n'
+            f'@title "{title}"\n'
+            f"@rendermode {mode}\n\n"
+            f"<h1>{title}</h1>\n"
+            f'<button type="button" @onclick="incrementer">Incrémenter</button>\n'
+            f"<output>{{{{ count.to_string () }}}}</output>\n"
+            f'<p><a href="/">Accueil</a></p>\n\n'
+            f"@code {{\n"
+            f"    private int count;\n\n"
+            f"    private void incrementer () {{\n"
+            f"        count++;\n"
+            f"    }}\n"
+            f"}}\n"
+        )
+
+    pages_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".valareborn-", dir=pages_dir) as directory:
+        staged = Path(directory) / f"{name}.vr"
+        staged.write_text(content, encoding="utf-8")
+        try:
+            os.link(staged, target)
+        except FileExistsError as error:
+            raise RuntimeError(f"{target} existe déjà") from error
+
+    meson_updated = False
+    meson_file = Path("meson.build")
+    if meson_file.is_file():
+        source = meson_file.read_text(encoding="utf-8")
+        pattern = re.compile(r"(foreach\s+page\s*:\s*\[)([^\]]*)(\])")
+        match = pattern.search(source)
+        if match and f"'{name}'" not in match.group(2) and f'"{name}"' not in match.group(2):
+            existing = match.group(2).rstrip()
+            sep = ", " if existing else ""
+            updated = source[:match.start()] + f"{match.group(1)}{existing}{sep}'{name}'{match.group(3)}" + source[match.end():]
+            meson_file.write_text(updated, encoding="utf-8")
+            meson_updated = True
+
+    print(f"Page créée : {target} ({component}, {mode}, {route})")
+    if meson_updated:
+        print("meson.build mis à jour automatiquement.")
+    else:
+        print(f"Ajoutez '{name}' à votre build Meson.")
+    print(f"Enregistrez la route dans main.vala : {component}.register (app);")
+
+
 def is_positive_int(value):
     return re.fullmatch(r"[1-9][0-9]{0,9}", value) is not None and int(value) <= 2147483647
 
@@ -917,6 +1034,15 @@ def main():
     tests.add_argument("-j", "--jobs", metavar="N", type=positive_jobs,
                        help="limiter le parallélisme de compilation et d’exécution (ex. -j 1 sur machine modeste)")
     commands.add_parser("vim-path", help="afficher le chemin du plugin Vim/Neovim installé")
+    check = commands.add_parser("check", help="valider les pages .vr sans compiler le projet")
+    check.add_argument("fichiers", nargs="*", type=Path,
+                       help="fichier(s) .vr à vérifier (par défaut : toutes les pages .vr du projet)")
+    page = commands.add_parser("add-page", help="générer un squelette de page déclarative pages/<nom>.vr")
+    page.add_argument("nom", help="nom de fichier sans extension (ex. a_propos)")
+    page.add_argument("--route", help='route HTTP (par défaut : "/<nom>/")')
+    page.add_argument("--mode", choices=RENDER_MODES, default="Static",
+                      help="mode de rendu (défaut : Static)")
+    page.add_argument("--title", help="titre HTML de la page")
     migrations = commands.add_parser("makemigrations", help="proposer une migration à partir de deux instantanés")
     migrations.add_argument("previous", metavar="PREVIOUS", type=Path)
     migrations.add_argument("current", metavar="CURRENT", type=Path)
@@ -955,6 +1081,10 @@ def main():
             test_project(args.nom, args.jobs)
         elif args.command == "vim-path":
             print(vim_plugin_path())
+        elif args.command == "check":
+            check_pages(args.fichiers)
+        elif args.command == "add-page":
+            add_page(args.nom, args.route, args.mode, args.title)
         elif args.command == "makemigrations":
             if len(args.change_column) > 1:
                 migrations.error("--change-column ne peut être utilisé qu’une fois par migration")

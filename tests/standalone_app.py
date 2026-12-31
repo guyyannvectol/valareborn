@@ -456,6 +456,19 @@ def run(source, meson, directory, node=None):
     vim_path = subprocess.run([cli, "vim-path"], capture_output=True, text=True, check=True).stdout.strip()
     assert Path(vim_path).resolve() == (source / "editors" / "vim").resolve(), vim_path
 
+    # valareborn check validates all .vr pages without building; add-page generates & registers a page in meson.build.
+    subprocess.run([cli, "check"], cwd=app, check=True)
+    subprocess.run([cli, "add-page", "a_propos", "--title", "À propos", "--mode", "Static"], cwd=app, check=True)
+    assert (app / "pages" / "a_propos.vr").is_file()
+    assert "'a_propos'" in (app / "meson.build").read_text(encoding="utf-8")
+    dup_page = subprocess.run([cli, "add-page", "a_propos"], cwd=app, capture_output=True, text=True)
+    assert dup_page.returncode != 0 and "existe déjà" in dup_page.stderr
+    subprocess.run([cli, "check"], cwd=app, check=True)
+    broken_vr = directory / "broken.vr"
+    broken_vr.write_text('@component Broken\n@page "/"\n@rendermode Invalide\n<p>KO</p>\n', encoding="utf-8")
+    bad_check = subprocess.run([cli, "check", broken_vr], cwd=app, capture_output=True, text=True)
+    assert bad_check.returncode != 0 and "mode de rendu inconnu" in bad_check.stderr
+
     # valareborn test prepares build/ if absent, compiles and runs Meson tests.
     subprocess.run([cli, "test"], cwd=app, check=True)
     subprocess.run([meson, "configure", "build", "-Dvalareborn:wasi_sysroot=/nonexistent"], cwd=app, check=True)
