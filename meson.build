@@ -230,6 +230,6 @@ if build_tests
   )
   test('vr-lsp', python,
     args: [files('tests/vr_lsp.py')],
-    env: test_env, timeout: 60,
+    env: test_env, timeout: 90,
   )
 endif

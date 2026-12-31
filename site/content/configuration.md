@@ -1,3 +1,17 @@
+## Commandes de la CLI `valareborn`
+
+La CLI installée par le paquet Debian (ou exécutée via `tools/valareborn`) pilote tout le cycle de vie d’une application SSR/interactive sans manipuler directement Meson :
+
+| Commande | Action |
+| --- | --- |
+| `valareborn new DOSSIER` | Génère une nouvelle application (`pages/*.vr`, `main.vala`, `tests/app_test.vala`, `meson.build`). |
+| `valareborn run [--no-reload]` | Configure `build/` si besoin, compile et démarre le serveur avec rechargement automatique WebSocket. |
+| `valareborn test [NOM ...] [-j N]` | Prépare `build/` si absent, compile et exécute `meson test --print-errorlogs` (ciblé et borné en `-j N`). |
+| `valareborn check [FICHIERS ...]` | Valide les pages `.vr` du projet via `pages.py --check` sans lancer de build ni Wasm. |
+| `valareborn add-page NOM [--route /chemin/] [--mode MODE] [--title "Titre"]` | Crée un squelette `pages/NOM.vr`, met à jour `meson.build` et indique la ligne `register (app);` pour `main.vala`. |
+| `valareborn makemigrations PREVIOUS CURRENT [OPTIONS]` | Propose, vérifie (`--check`) ou prévisualise (`--plan`, `--reversible`) une migration SQL à partir de deux instantanés de modèles. |
+| `valareborn vim-path` | Affiche le chemin du plugin Vim/Neovim installé (`/usr/share/valareborn/vim` sur Debian 13). |
+
 ## Commandes de la démonstration
 
 Les commandes ci-dessous appartiennent à `./build/valareborn-demo`. Une application qui utilise la bibliothèque définit ses propres commandes.

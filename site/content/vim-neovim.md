@@ -90,9 +90,9 @@ Le pont LSP partagé `vr-lsp.py` réutilise directement `tools/pages.py`, `valac
 - **Complétion Vala dans `@code { … }`, `{{ … }}` et `@onclick="…"`** : projetée vers `vala-language-server`, y compris pendant la saisie d’une directive, d’une interpolation ou d’un bloc `@code` encore incomplet. Si `vala-language-server` est absent, `vr-lsp.py` continue de fournir les directives, le HTML et les diagnostics `pages.py`/`valac` sans erreur.
 - **Aller à la définition et survol** : depuis `{{ count.to_string () }}`, `gd` (ou `vim.lsp.buf.definition()` / `:LspDefinition`) saute directement sur la déclaration dans `@code { … }` ou dans `valareborn.vapi` ; `K` affiche la documentation des directives, attributs ou symboles Vala.
 - **Diagnostics à la volée vs à la demande** :
-  - **À la volée (par défaut avec LSP)** : `pages.py` + `valac` publient les diagnostics stricts au fil de l’édition.
+  - **À la volée (par défaut avec LSP)** : `pages.py` + `valac` publient les diagnostics stricts au fil de l’édition, en incluant automatiquement les fichiers compagnons du projet (`main.vala` et autres `pages/*.vr`, désactivable via `--no-project-sources`).
   - **Hybride sobre (`vr_lsp_light_diagnostics = true`)** : `pages.py` vérifie au fil de la saisie, et `valac` ne tourne qu’à l’ouverture et à la sauvegarde.
-  - **À la demande (sans LSP)** : désactivez le LSP (`<localleader>lx`) et utilisez `<localleader>r` (`pages.py --check`) et `<localleader>c` (`meson compile`) dans `quickfix`.
+  - **À la demande (sans LSP)** : désactivez le LSP (`<localleader>lx`) et utilisez `<localleader>r` (`pages.py --check`), `valareborn check` et `<localleader>c` (`meson compile`) dans `quickfix`.
 
 Dans Neovim sans plugin de complétion externe, déclenchez la complétion LSP en mode Insertion avec `Ctrl+X` puis `Ctrl+O` (`omnifunc`), et configurez `gd` / `K` via un `LspAttach` classique :
 

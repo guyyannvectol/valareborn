@@ -24,7 +24,9 @@ y compris en terminal SSH).
     encore incomplet) via projection vers `vala-language-server` ;
   - aller à la définition (`textDocument/definition`) et documentation au survol
     (`textDocument/hover`) ;
-  - diagnostics stricts (`pages.py` + `valac`) publiés en LSP.
+  - diagnostics stricts (`pages.py` + `valac`) publiés en LSP avec découverte
+    automatique des fichiers compagnons du projet (`main.vala`, autres
+    `pages/*.vr`, désactivable via `--no-project-sources`).
 - Diagnostics `quickfix` hors LSP (`tools/pages.py --check`, `meson compile`,
   `meson test --print-errorlogs`).
 - Intégration LSP pour `.vala` (`vala-language-server`) et `.vr` (`vr-lsp.py`)
