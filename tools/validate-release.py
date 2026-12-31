@@ -115,6 +115,7 @@ def validate_archive(archive, work):
     assert vim_dir == prefix / "share/valareborn/vim", vim_dir
     for rel in ("plugin/valareborn.vim", "lua/valareborn/init.lua", "ftdetect/valareborn.vim", "syntax/vr.vim"):
         assert (vim_dir / rel).is_file(), f"Fichier Vim manquant dans l’installation : {vim_dir / rel}"
+    assert (prefix / "share/valareborn/vr-lsp.py").is_file(), "vr-lsp.py manquant dans l’installation"
     assert not (vim_dir / "test_vim_plugin.py").exists()
 
     app = work / "mon-app"
@@ -165,6 +166,7 @@ def validate_deb(package, work):
     assert vim_dir == Path("/usr/share/valareborn/vim"), vim_dir
     for rel in ("plugin/valareborn.vim", "lua/valareborn/init.lua", "ftdetect/valareborn.vim", "syntax/vr.vim"):
         assert (vim_dir / rel).is_file(), f"Fichier Vim manquant dans le .deb : {vim_dir / rel}"
+    assert Path("/usr/share/valareborn/vr-lsp.py").is_file(), "vr-lsp.py manquant dans le .deb"
     assert not (vim_dir / "test_vim_plugin.py").exists()
     assert not list(vim_dir.rglob("__pycache__"))
 

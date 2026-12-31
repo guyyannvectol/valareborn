@@ -128,6 +128,7 @@ if not meson.is_subproject()
     variables: {
       'vapidir': '${datadir}/vala/vapi',
       'pagecompiler': '${datadir}/valareborn/pages.py',
+      'vrlsp': '${datadir}/valareborn/vr-lsp.py',
       'vimdir': '${datadir}/valareborn/vim',
     },
   )
@@ -135,6 +136,7 @@ if not meson.is_subproject()
 
   tools_dir = get_option('prefix') / get_option('datadir') / 'valareborn'
   install_data('tools/dev.py', 'tools/pages.py', install_dir: tools_dir)
+  install_data('tools/vr-lsp.py', install_dir: tools_dir, install_mode: 'rwxr-xr-x')
   install_subdir('editors/vim',
     install_dir: tools_dir,
     exclude_files: ['test_vim_plugin.py'],
@@ -214,5 +216,9 @@ if build_tests
   test('vim-plugin', python,
     args: [files('editors/vim/test_vim_plugin.py')],
     env: test_env, timeout: 30,
+  )
+  test('vr-lsp', python,
+    args: [files('tests/vr_lsp.py')],
+    env: test_env, timeout: 60,
   )
 endif

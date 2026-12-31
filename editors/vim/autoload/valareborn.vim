@@ -55,6 +55,35 @@ function! valareborn#find_page_compiler(...) abort
   return ''
 endfunction
 
+function! valareborn#find_vr_lsp(...) abort
+  let l:configured = get(g:, 'valareborn_vr_lsp_path', '')
+  if !empty(l:configured) && filereadable(l:configured)
+    return l:configured
+  endif
+
+  let l:root = a:0 > 0 && !empty(a:1) ? a:1 : valareborn#find_root()
+  for l:candidate in [
+        \ l:root . '/tools/vr-lsp.py',
+        \ l:root . '/subprojects/valareborn/tools/vr-lsp.py',
+        \ ]
+    if filereadable(l:candidate)
+      return l:candidate
+    endif
+  endfor
+
+  if executable('pkg-config')
+    let l:pc = trim(system('pkg-config --variable=vrlsp valareborn 2>/dev/null'))
+    if v:shell_error == 0 && !empty(l:pc) && filereadable(l:pc)
+      return l:pc
+    endif
+  endif
+
+  if filereadable('/usr/share/valareborn/vr-lsp.py')
+    return '/usr/share/valareborn/vr-lsp.py'
+  endif
+  return ''
+endfunction
+
 function! valareborn#lsp_cmd() abort
   let l:bin = get(g:, 'valareborn_vls_cmd', 'vala-language-server')
   return type(l:bin) == v:t_list ? l:bin : [l:bin]
@@ -62,6 +91,33 @@ endfunction
 
 function! valareborn#lsp_available() abort
   let l:cmd = valareborn#lsp_cmd()
+  return !empty(l:cmd) && executable(l:cmd[0])
+endfunction
+
+function! valareborn#vr_lsp_cmd(...) abort
+  let l:custom = get(g:, 'valareborn_vr_lsp_cmd', [])
+  if type(l:custom) == v:t_list && !empty(l:custom)
+    return l:custom
+  endif
+  let l:script = a:0 > 0 && !empty(a:1) ? valareborn#find_vr_lsp(a:1) : valareborn#find_vr_lsp()
+  if empty(l:script) || !executable('python3')
+    return []
+  endif
+  let l:cmd = ['python3', '-B', l:script]
+  let l:vls = valareborn#lsp_cmd()
+  if !empty(l:vls) && executable(l:vls[0])
+    call extend(l:cmd, ['--vls-cmd', l:vls[0]])
+  else
+    call add(l:cmd, '--no-vls')
+  endif
+  if get(g:, 'valareborn_vr_lsp_light_diagnostics', 0)
+    call add(l:cmd, '--light-diagnostics')
+  endif
+  return l:cmd
+endfunction
+
+function! valareborn#vr_lsp_available(...) abort
+  let l:cmd = a:0 > 0 ? valareborn#vr_lsp_cmd(a:1) : valareborn#vr_lsp_cmd()
   return !empty(l:cmd) && executable(l:cmd[0])
 endfunction
 
@@ -193,22 +249,51 @@ function! valareborn#check_vr(...) abort
 endfunction
 
 function! valareborn#diagnostics() abort
-  if &filetype ==# 'vr'
-    call valareborn#check_vr()
-    return
-  endif
   if has('nvim')
+    if &filetype ==# 'vr' && (!get(g:, 'valareborn_lsp_enabled', 1) || !get(g:, 'valareborn_vr_lsp_enabled', 1))
+      call valareborn#check_vr()
+      return
+    endif
     lua require('valareborn').show_diagnostics()
     return
   endif
   if exists(':LspDocumentDiagnostics') == 2 && get(g:, 'valareborn_lsp_enabled', 1)
+    if &filetype ==# 'vr' && !valareborn#vr_lsp_available()
+      call valareborn#check_vr()
+      return
+    endif
     LspDocumentDiagnostics
+  elseif &filetype ==# 'vr'
+    call valareborn#check_vr()
   else
     cwindow
   endif
 endfunction
 
 function! valareborn#lsp_start() abort
+  if &filetype ==# 'vr'
+    if !valareborn#vr_lsp_available()
+      echohl WarningMsg
+      echom 'ValaReborn : pont LSP .vr (vr-lsp.py) introuvable. Utilisez <localleader>r pour quickfix.'
+      echohl None
+      return 0
+    endif
+    let g:valareborn_lsp_enabled = 1
+    let g:valareborn_vr_lsp_enabled = 1
+    if has('nvim')
+      lua require('valareborn').lsp_start()
+      return 1
+    endif
+    if exists(':LspEnableServer') == 2
+      silent! execute 'LspEnableServer valareborn-vr-lsp'
+      echom 'ValaReborn : vim-lsp activé pour les pages .vr.'
+      return 1
+    endif
+    echohl WarningMsg
+    echom 'ValaReborn : installez vim-lsp pour le support LSP .vr dans Vim classique (ou utilisez Neovim).'
+    echohl None
+    return 0
+  endif
   if !valareborn#lsp_available()
     echohl WarningMsg
     echom 'ValaReborn : vala-language-server introuvable. Mode léger sans LSP actif.'
@@ -239,7 +324,8 @@ function! valareborn#lsp_stop() abort
   endif
   if exists(':LspStopServer') == 2
     silent! execute 'LspStopServer vala-language-server'
-    echom 'ValaReborn : vim-lsp arrêté (mode léger actif).'
+    silent! execute 'LspStopServer valareborn-vr-lsp'
+    echom 'ValaReborn : serveurs vim-lsp arrêtés (mode léger actif).'
   else
     echom 'ValaReborn : mode léger sans LSP actif.'
   endif
@@ -251,14 +337,15 @@ function! valareborn#lsp_status() abort
     return
   endif
   let l:enabled = get(g:, 'valareborn_lsp_enabled', 1)
-  let l:avail = valareborn#lsp_available()
+  let l:vls = valareborn#lsp_available()
+  let l:vrlsp = valareborn#vr_lsp_available()
   if !l:enabled
     echom 'ValaReborn LSP : désactivé (mode léger)'
-  elseif !l:avail
-    echom 'ValaReborn LSP : absent (vala-language-server non trouvé — mode léger)'
+  elseif !l:vls && !l:vrlsp
+    echom 'ValaReborn LSP : aucun serveur trouvé (mode léger)'
   elseif exists('*lsp#register_server')
-    echom 'ValaReborn LSP : prêt via vim-lsp (racine : ' . valareborn#find_root() . ')'
+    echom 'ValaReborn LSP : vim-lsp prêt (VLS=' . (l:vls ? 'oui' : 'non') . ', .vr=' . (l:vrlsp ? 'oui' : 'non') . ', racine : ' . valareborn#find_root() . ')'
   else
-    echom 'ValaReborn LSP : vala-language-server trouvé, installez vim-lsp pour l’attacher dans Vim'
+    echom 'ValaReborn LSP : serveurs prêts (VLS=' . (l:vls ? 'oui' : 'non') . ', .vr=' . (l:vrlsp ? 'oui' : 'non') . '), installez vim-lsp pour Vim classique'
   endif
 endfunction
