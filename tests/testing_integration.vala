@@ -452,10 +452,106 @@ private void test_postgres_safety_guard () {
     }
 }
 
+private class CounterTestComponent : Component {
+    private int count;
+
+    public override string render () {
+        return "<output>%d</output><button data-vr-event=\"1\">+</button>".printf (count);
+    }
+
+    public override bool dispatch_payload (int event_id, string payload) {
+        if (event_id == 1) {
+            count++;
+            return true;
+        }
+        return false;
+    }
+}
+
+private void test_multipart_and_websocket_helpers () {
+    try {
+        var app = new ValaReborn.Application ();
+        app.add_route ("/upload/", { "POST" }, request => {
+            uint status;
+            var form = FormData.read_with_encodings (request.message, FormEncoding.MULTIPART, out status);
+            if (form == null) {
+                request.respond (status, "application/json", "{\"error\":\"multipart invalide\"}");
+                return;
+            }
+            string title = form.lookup ("titre") ?? "";
+            var file = form.lookup_file ("document");
+            if (file == null) {
+                request.respond (422, "application/json", "{\"error\":\"fichier manquant\"}");
+                return;
+            }
+            request.respond (201, "application/json; charset=utf-8",
+                "{\"titre\":\"%s\",\"filename\":\"%s\",\"size\":%u,\"content_type\":\"%s\"}".printf (
+                    title, file.filename, (uint) file.bytes.get_size (), file.content_type ?? ""));
+        });
+
+        app.add_page_route ("/compteur/", "Compteur",
+            request => new ValaReborn.Mount (new CounterTestComponent ()),
+            RenderMode.INTERACTIVE_SERVER);
+
+        app.add_channel ("/ws/chat", new ChannelGroup ("chat-test"));
+
+        var server = new TestServer (app);
+        var client = server.client ();
+
+        // 1. Multipart file upload with binary bytes (including NUL and 0xff).
+        uint8[] payload = { 0x25, 0x50, 0x44, 0x46, 0x00, 0xff };
+        var upload = client.post_multipart ("/upload/",
+            { "titre", "Facture 2026" },
+            { new TestMultipartFile ("document", "facture.bin", "application/octet-stream", new Bytes (payload)) }
+        );
+        assert_cmpuint (upload.status, CompareOperator.EQ, 201);
+        assert_cmpstr (upload.json_string ("titre"), CompareOperator.EQ, "Facture 2026");
+        assert_cmpstr (upload.json_string ("filename"), CompareOperator.EQ, "facture.bin");
+        assert_cmpint ((int) (upload.json_int ("size") ?? -1), CompareOperator.EQ, 6);
+
+        // 2. InteractiveServer circuit over TestWebSocket.
+        var page = client.get ("/compteur/");
+        assert_cmpuint (page.status, CompareOperator.EQ, 200);
+        assert_true (page.contains ("<output>0</output>"));
+        MatchInfo match;
+        var ticket_re = new Regex ("data-vr-ticket=\"([^\"]+)\"");
+        assert_true (ticket_re.match (page.body, 0, out match));
+        string ticket = match.fetch (1);
+        var comp_re = new Regex ("data-vr-component=\"(\\d+)\"");
+        assert_true (comp_re.match (page.body, 0, out match));
+        string comp_id = match.fetch (1);
+
+        var circuit_ws = client.connect_websocket ("/_vr/socket?" + ticket);
+        circuit_ws.send_text ("%s:1:".printf (comp_id));
+        string frame1 = circuit_ws.receive_text ();
+        assert_true ("<output>1</output>" in frame1);
+        circuit_ws.send_text ("%s:1:".printf (comp_id));
+        string frame2 = circuit_ws.receive_text ();
+        assert_true ("<output>2</output>" in frame2);
+        circuit_ws.close ();
+        assert_true (circuit_ws.closed);
+
+        // 3. ChannelGroup broadcast across two TestWebSocket clients.
+        var client2 = server.client ();
+        var ws1 = client.connect_websocket ("/ws/chat");
+        var ws2 = client2.connect_websocket ("/ws/chat");
+        ws1.send_text ("Bonjour depuis ValaReborn.Testing");
+        assert_cmpstr (ws1.receive_text (), CompareOperator.EQ, "Bonjour depuis ValaReborn.Testing");
+        assert_cmpstr (ws2.receive_text (), CompareOperator.EQ, "Bonjour depuis ValaReborn.Testing");
+        ws1.close ();
+        ws2.close ();
+
+        server.stop ();
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+}
+
 int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/testing/server-lifecycle-and-requests", test_server_lifecycle_and_requests);
     Test.add_func ("/testing/realistic-integration-workflow", test_realistic_integration_workflow);
+    Test.add_func ("/testing/multipart-and-websocket", test_multipart_and_websocket_helpers);
     Test.add_func ("/testing/postgres-safety-guard", test_postgres_safety_guard);
     return Test.run ();
 }

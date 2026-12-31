@@ -25,9 +25,9 @@ Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --v
 
 ### Pages ValaReborn (`.vr`)
 
-Avec ValaReborn 1.1.0, téléchargez
-[ValaReborn Pages 1.0.0 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.1.0/valareborn-pages-1.0.0.vsix)
-([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.1.0/valareborn-pages-1.0.0.vsix.sha256)).
+Avec ValaReborn 1.2.0, téléchargez
+[ValaReborn Pages 1.0.0 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.2.0/valareborn-pages-1.0.0.vsix)
+([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.2.0/valareborn-pages-1.0.0.vsix.sha256)).
 Pour une ancienne version, utilisez le VSIX fourni dans ses
 [fichiers de publication](https://github.com/guyyannvectol/valareborn/releases).
 Dans VSCodium, ouvrez la vue **Extensions** → **…** → **Installer à partir
@@ -132,54 +132,45 @@ Redémarrez le serveur de langage depuis le menu LSP, puis testez « Aller à la
 
 ## Vim et Neovim
 
-Le dépôt inclut une intégration légère et autonome dans `editors/vim/` (sans
-Node.js ni CoC), utilisable en local comme en SSH sur `x86_64` et `ARM64` :
+Le paquet Debian (`/usr/share/valareborn/vim`) et le dépôt (`editors/vim/`)
+fournissent une intégration légère et autonome (sans Node.js ni CoC),
+utilisable en local comme en SSH sur `x86_64` et `ARM64` :
 
 - détection automatique de type et coloration syntaxique pour `.vala`, `.vapi`
   et `.vr` (directives `@component`/`@page`/`@rendermode`, blocs `@if`/`@foreach`,
   attributs `@onclick`/`@bind*`, `{{ … }}` et `@code { … }`) ;
 - indentation de base (4 espaces) pour `.vala` et `.vr` ;
-- diagnostics du compilateur de pages (`tools/pages.py --check`) et de
-  `meson compile` directement dans la liste `quickfix` ;
-- commandes `:ValaRebornCompile`, `:ValaRebornTest <nom>`, `:ValaRebornCheckVr`,
-  `:ValaRebornDiagnostics`, `:ValaRebornLspStart`, `:ValaRebornLspStop` et
-  `:ValaRebornLspStatus` (raccourcis `<localleader>c`, `<localleader>t`,
-  `<localleader>r`, `<localleader>d`, `<localleader>ls`, `<localleader>lx`) ;
+- serveur LSP léger partagé pour les pages `.vr` (`/usr/share/valareborn/vr-lsp.py`,
+  réutilisant `pages.py`, `valac` et `vala-language-server`) : complétion des
+  directives, du HTML, des attributs déclaratifs, de `@code { … }` et de
+  `{{ … }}` (même pendant la saisie incomplète), aller à la définition et
+  diagnostics stricts ;
+- diagnostics `quickfix` (`pages.py --check`, `meson compile`, `meson test`) et
+  raccourcis `<localleader>c`, `t`, `r`, `d`, `ls`, `lx` ;
 - client LSP natif sur **Neovim** (`vim.lsp.start`, racine `meson.build`) et
   support **Vim classique** via [`vim-lsp`](https://github.com/prabirshrestha/vim-lsp),
-  sans CoC ni Node.js ;
-- mode léger sans LSP pour les machines modestes (`lsp = false` ou
-  `let g:valareborn_lsp_enabled = 0`, et `ninja_jobs = 1` ou `2`).
+  avec mode léger sans LSP (`lsp = false` ou `g:valareborn_lsp_enabled = 0`,
+  `ninja_jobs = 1`).
 
 ### Installer le plugin Vim / Neovim
 
+Sur **Debian 13** avec le paquet `.deb` installé, le plugin est directement
+fourni dans `/usr/share/valareborn/vim` (aucun clone Git requis) :
+
 ```sh
-# Vim classique (paquet natif)
-mkdir -p ~/.vim/pack/valareborn/start
-ln -s /chemin/vers/valareborn/editors/vim ~/.vim/pack/valareborn/start/valareborn
+# Vim classique (activation en une commande)
+mkdir -p ~/.vim/pack/valareborn/start && ln -sfn "$(valareborn vim-path)" ~/.vim/pack/valareborn/start/valareborn
 
-# Neovim (paquet natif)
-mkdir -p ~/.local/share/nvim/site/pack/valareborn/start
-ln -s /chemin/vers/valareborn/editors/vim ~/.local/share/nvim/site/pack/valareborn/start/valareborn
+# Neovim (activation en une commande)
+mkdir -p ~/.local/share/nvim/site/pack/valareborn/start && ln -sfn "$(valareborn vim-path)" ~/.local/share/nvim/site/pack/valareborn/start/valareborn
 ```
 
-Dans `init.lua` (Neovim) :
+Depuis un checkout source, remplacez `"$(valareborn vim-path)"` par `/chemin/vers/valareborn/editors/vim`.
 
-```lua
-require("valareborn").setup({
-  lsp = true,                 -- false sur machine très modeste
-  autostart = true,           -- false pour démarrer VLS uniquement via :ValaRebornLspStart
-  ninja_jobs = 0,             -- ex. 1 ou 2 si la RAM est limitée
-  check_vr_on_save = false,
-})
-```
-
-Dans `~/.vimrc` (Vim classique sans LSP ou avec `vim-lsp`) :
-
-```vim
-let g:valareborn_lsp_enabled = 0 " passer à 1 avec vim-lsp + vala-language-server
-let g:valareborn_ninja_jobs = 1
-```
+Pour le guide complet (ressources francophones pour apprendre Vim dont `vimtutor fr`,
+configuration Neovim/`vim-lsp`, tous les raccourcis, workflow sur matériel
+modeste et scénarios de tutoriels prêts à tourner), consultez le chapitre dédié
+**[Vim et Neovim](/docs/vim-neovim/)** ainsi que `editors/vim/README.md`.
 
 ### Installer `vala-language-server` sur Debian 13 (`x86_64` et `ARM64`)
 
@@ -198,9 +189,6 @@ meson setup build --prefix="$HOME/.local" --buildtype=release
 meson compile -C build -j 2
 meson install -C build
 ```
-
-Consultez `editors/vim/README.md` pour tous les détails et la feuille de route
-de la complétion `.vr` partagée via `tools/pages.py` et VLS.
 
 ## Autres éditeurs
 

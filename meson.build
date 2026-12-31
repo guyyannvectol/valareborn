@@ -128,12 +128,20 @@ if not meson.is_subproject()
     variables: {
       'vapidir': '${datadir}/vala/vapi',
       'pagecompiler': '${datadir}/valareborn/pages.py',
+      'vrlsp': '${datadir}/valareborn/vr-lsp.py',
+      'vimdir': '${datadir}/valareborn/vim',
     },
   )
   install_data('src/valareborn.deps', install_dir: get_option('datadir') / 'vala/vapi')
 
   tools_dir = get_option('prefix') / get_option('datadir') / 'valareborn'
   install_data('tools/dev.py', 'tools/pages.py', install_dir: tools_dir)
+  install_data('tools/vr-lsp.py', install_dir: tools_dir, install_mode: 'rwxr-xr-x')
+  install_subdir('editors/vim',
+    install_dir: tools_dir,
+    exclude_files: ['test_vim_plugin.py'],
+    exclude_directories: ['__pycache__'],
+  )
   configure_file(
     input: 'tools/valareborn',
     output: 'valareborn',
@@ -176,15 +184,23 @@ if build_tests
     env: test_env, timeout: 60,
   )
   if build_demo
+    forms_http_test = executable('forms-http-test', 'tests/forms_http.vala', 'tests/demo_test_helpers.vala',
+      dependencies: valareborn_dep)
+    authz_bulk_test = executable('authz-bulk-test', 'tests/authz_bulk.vala', 'tests/demo_test_helpers.vala',
+      dependencies: valareborn_dep)
+    jobs_media_i18n_test = executable('jobs-media-i18n-test', 'tests/jobs_media_i18n.vala', 'tests/demo_test_helpers.vala',
+      dependencies: valareborn_dep)
+    observability_test = executable('observability-test', 'tests/observability.vala', 'tests/demo_test_helpers.vala',
+      dependencies: [valareborn_dep, json])
     test('async-admin', python, args: [files('tests/async_admin.py'), demo], env: test_env)
-    test('authz-bulk', python, args: [files('tests/authz_bulk.py'), demo], env: test_env, timeout: 60)
-    test('jobs-media-i18n', python, args: [files('tests/jobs_media_i18n.py'), demo], env: test_env, timeout: 60)
-    test('observability', python, args: [files('tests/observability.py'), demo], env: test_env, timeout: 60)
+    test('authz-bulk', authz_bulk_test, args: [demo], timeout: 60)
+    test('jobs-media-i18n', jobs_media_i18n_test, args: [demo], timeout: 60)
+    test('observability', observability_test, args: [demo], timeout: 60)
     test('multi-instance-hardening', python, args: [files('tests/multi_instance_hardening.py'), demo, accounts_demo],
       env: test_env, timeout: 90)
     test('load-benchmark', python, args: [files('tests/load_benchmark.py'), demo, accounts_demo, '--smoke'],
       env: test_env, timeout: 60)
-    test('forms-http', python, args: [files('tests/forms.py'), demo], env: test_env)
+    test('forms-http', forms_http_test, args: [demo], timeout: 60)
     node = find_program('node', required: false)
     if node.found()
       test('keyed-lines', python, args: [files('tests/keyed_lines.py'), demo, node.full_path()],
@@ -208,5 +224,9 @@ if build_tests
   test('vim-plugin', python,
     args: [files('editors/vim/test_vim_plugin.py')],
     env: test_env, timeout: 30,
+  )
+  test('vr-lsp', python,
+    args: [files('tests/vr_lsp.py')],
+    env: test_env, timeout: 60,
   )
 endif

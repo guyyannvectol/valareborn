@@ -5,17 +5,17 @@
 Téléchargez le paquet `.deb` pour Debian 13 (`amd64` ou `arm64`) depuis la
 [page des versions GitHub](https://github.com/guyyannvectol/valareborn/releases) :
 
-- [ValaReborn 1.1.0 pour Debian 13 `amd64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.1.0/valareborn_1.1.0_amd64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.1.0/valareborn_1.1.0_amd64.deb.sha256))
-- [ValaReborn 1.1.0 pour Debian 13 `arm64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.1.0/valareborn_1.1.0_arm64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.1.0/valareborn_1.1.0_arm64.deb.sha256))
+- [ValaReborn 1.2.0 pour Debian 13 `amd64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.2.0/valareborn_1.2.0_amd64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.2.0/valareborn_1.2.0_amd64.deb.sha256))
+- [ValaReborn 1.2.0 pour Debian 13 `arm64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.2.0/valareborn_1.2.0_arm64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.2.0/valareborn_1.2.0_arm64.deb.sha256))
 
 Dans le dossier qui contient le paquet téléchargé :
 
 ```sh
 sudo apt update
-sudo apt install "./valareborn_1.1.0_$(dpkg --print-architecture).deb"
+sudo apt install "./valareborn_1.2.0_$(dpkg --print-architecture).deb"
 ```
 
-La même commande met à niveau les paquets 0.15.0 et 1.0.0. Les projets existants
+La même commande met à niveau les paquets 0.15.0, 1.0.0 et 1.1.0. Les projets existants
 ne nécessitent pas de migration de données pour continuer à fonctionner.
 
 APT installe aussi les outils Vala et les bibliothèques nécessaires. Vous pouvez
@@ -94,11 +94,12 @@ compteur, est réinitialisé à chaque redémarrage.
 | `main.vala` | Démarrage, fabrique `create_app ()`, déclaration des routes et validation du formulaire. |
 | `tests/app_test.vala` | Tests d’intégration HTTP en Vala avec `ValaReborn.Testing.TestServer` et `TestClient`. |
 
-Exécutez les tests Vala de l’application sans modifier `meson.build` :
+Exécutez les tests Vala de l’application sans manipuler Meson :
 
 ```sh
-meson setup build --wrap-mode=nodownload # si build/ n’existe pas encore
-meson test -C build --print-errorlogs
+valareborn test
+# ou un test ciblé / parallélisme borné :
+valareborn test app -j 1
 ```
 
 Dans une page `.vr`, le bloc facultatif `@code` contient le Vala et se place

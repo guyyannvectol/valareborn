@@ -8,8 +8,14 @@ let g:loaded_valareborn = 1
 if !exists('g:valareborn_lsp_enabled')
   let g:valareborn_lsp_enabled = 1
 endif
+if !exists('g:valareborn_vr_lsp_enabled')
+  let g:valareborn_vr_lsp_enabled = 1
+endif
 if !exists('g:valareborn_lsp_autostart')
   let g:valareborn_lsp_autostart = 1
+endif
+if !exists('g:valareborn_vr_lsp_light_diagnostics')
+  let g:valareborn_vr_lsp_light_diagnostics = 0
 endif
 if !exists('g:valareborn_build_dir')
   let g:valareborn_build_dir = 'build'
@@ -43,23 +49,33 @@ if !has('nvim')
   augroup END
 
   function! s:register_vim_lsp() abort
-    if !get(g:, 'valareborn_lsp_enabled', 1) || !valareborn#lsp_available()
+    if !get(g:, 'valareborn_lsp_enabled', 1)
       return
     endif
     if !exists('*lsp#register_server')
       return
     endif
-    call lsp#register_server({
-          \ 'name': 'vala-language-server',
-          \ 'cmd': {server_info -> valareborn#lsp_cmd()},
-          \ 'allowlist': ['vala'],
-          \ 'root_uri': {server_info -> lsp#utils#path_to_uri(valareborn#find_root())},
-          \ })
+    if valareborn#lsp_available()
+      call lsp#register_server({
+            \ 'name': 'vala-language-server',
+            \ 'cmd': {server_info -> valareborn#lsp_cmd()},
+            \ 'allowlist': ['vala'],
+            \ 'root_uri': {server_info -> lsp#utils#path_to_uri(valareborn#find_root())},
+            \ })
+    endif
+    if get(g:, 'valareborn_vr_lsp_enabled', 1) && valareborn#vr_lsp_available()
+      call lsp#register_server({
+            \ 'name': 'valareborn-vr-lsp',
+            \ 'cmd': {server_info -> valareborn#vr_lsp_cmd()},
+            \ 'allowlist': ['vr'],
+            \ 'root_uri': {server_info -> lsp#utils#path_to_uri(valareborn#find_root())},
+            \ })
+    endif
   endfunction
 else
-  " Neovim built-in LSP auto-attachment (when enabled and vala-language-server exists).
+  " Neovim built-in LSP auto-attachment (when enabled and servers are available).
   augroup valareborn_nvim_lsp
     autocmd!
-    autocmd FileType vala lua require('valareborn').maybe_attach()
+    autocmd FileType vala,vr lua require('valareborn').maybe_attach()
   augroup END
 endif
