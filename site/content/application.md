@@ -2,18 +2,17 @@
 
 ### Installer ValaReborn sur Debian 13 (`amd64` et `arm64`)
 
-Pour Debian 13 `amd64`, téléchargez le paquet `.deb` publié depuis la
-[page des versions GitHub](https://github.com/guyyannvectol/valareborn/releases)
-(version publiée `1.0.0` : `valareborn_1.0.0_amd64.deb`).
-Pour Debian 13 `arm64` (`aarch64`), le support natif est prêt dans le dépôt
-(`bash tools/package-deb.sh dist`) en attendant la publication des binaires
-`arm64` dans la prochaine version mineure.
+Téléchargez le paquet `.deb` pour Debian 13 (`amd64` ou `arm64`) depuis la
+[page des versions GitHub](https://github.com/guyyannvectol/valareborn/releases) :
 
-Dans le dossier qui contient le paquet téléchargé ou construit :
+- [ValaReborn 1.1.0 pour Debian 13 `amd64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.1.0/valareborn_1.1.0_amd64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.1.0/valareborn_1.1.0_amd64.deb.sha256))
+- [ValaReborn 1.1.0 pour Debian 13 `arm64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.1.0/valareborn_1.1.0_arm64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.1.0/valareborn_1.1.0_arm64.deb.sha256))
+
+Dans le dossier qui contient le paquet téléchargé :
 
 ```sh
 sudo apt update
-sudo apt install "./valareborn_*_$(dpkg --print-architecture).deb"
+sudo apt install "./valareborn_1.1.0_$(dpkg --print-architecture).deb"
 ```
 
 APT installe aussi les outils Vala et les bibliothèques nécessaires. Vous pouvez

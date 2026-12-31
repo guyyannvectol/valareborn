@@ -16,9 +16,8 @@ politique de stabilité **SemVer 2.0.0** de la version **1.0.0**.
 ## Premier projet sur Debian 13 (`amd64` et `arm64`)
 
 Dans les [versions GitHub](https://github.com/guyyannvectol/valareborn/releases),
-téléchargez le paquet `.deb` publié pour Debian 13 `amd64` (ou construisez le
-paquet natif `arm64` avec `bash tools/package-deb.sh dist` en attendant sa
-publication binaire). Dans un dossier qui ne contient que ce paquet ValaReborn,
+téléchargez le paquet `.deb` correspondant à votre architecture (`amd64` ou
+`arm64`). Dans un dossier qui ne contient que ce paquet ValaReborn,
 installez-le ainsi :
 
 ```sh
