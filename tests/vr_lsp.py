@@ -383,6 +383,88 @@ class VrLspTests(unittest.TestCase):
         finally:
             client.close()
 
+    @unittest.skipUnless(
+        shutil.which("valac") and vr_lsp.discover_vala_options(ROOT),
+        "requires valac and ValaReborn VAPI",
+    )
+    def test_project_companion_sources_diagnostics(self):
+        # Create an isolated starter-like app directory with helper.vala + pages/companion.vr + pages/active.vr.
+        project_dir = self.tmp_dir / "app"
+        pages_dir = project_dir / "pages"
+        pages_dir.mkdir(parents=True)
+        (project_dir / "meson.build").write_text("project('demo', 'vala')\n", encoding="utf-8")
+        (project_dir / "helper.vala").write_text(
+            "public class VisitCounter : GLib.Object {\n"
+            "    public string label () { return \"ok\"; }\n"
+            "}\n"
+            "string format_companion (Companion c) { return c.render (); }\n"
+            "#if !VR_TEST_BUILD\n"
+            "int main () { return 0; }\n"
+            "#endif\n",
+            encoding="utf-8",
+        )
+        (pages_dir / "companion.vr").write_text(
+            "@component Companion\n\n<p>Compagnon</p>\n",
+            encoding="utf-8",
+        )
+        active_path = pages_dir / "active.vr"
+        active_ok = (
+            "@component ActivePage\n\n"
+            "<p>{{ format_companion (new Companion ()) + counter.label () }}</p>\n"
+            "@code {\n"
+            "    private VisitCounter counter = new VisitCounter ();\n"
+            "}\n"
+        )
+        active_path.write_text(active_ok, encoding="utf-8")
+        active_uri = active_path.resolve().as_uri()
+
+        # Pass VR_VAPIDIR if running without installed .deb so valac resolves valareborn in temp project_dir.
+        env_backup = os.environ.get("VR_VAPIDIR")
+        opts = vr_lsp.discover_vala_options(ROOT)
+        vapidir = next((o.split("=", 1)[1] for o in opts if o.startswith("--vapidir=")), None)
+        extra = ["--no-vls"]
+        if vapidir and not (Path(vapidir) / "valareborn.deps").is_file():
+            # Source-tree build: pass deps packages explicitly since project_dir is outside ROOT.
+            extra.extend(["--pkg=gio-2.0", "--pkg=libsoup-3.0"])
+        if vapidir:
+            os.environ["VR_VAPIDIR"] = vapidir
+        try:
+            client = LspClient(extra, root_dir=project_dir)
+            try:
+                client.initialize(snippet_support=False)
+                diags_ok = client.notify("textDocument/didOpen", {
+                    "textDocument": {"uri": active_uri, "languageId": "vr", "version": 1, "text": active_ok},
+                }, expect_diagnostics=True)
+                self.assertEqual([d for d in diags_ok if d["severity"] == 1], [], diags_ok)
+
+                active_bad = active_ok.replace("counter.label ()", "absent_symbol")
+                diags_bad = client.notify("textDocument/didChange", {
+                    "textDocument": {"uri": active_uri, "version": 2},
+                    "contentChanges": [{"text": active_bad}],
+                }, expect_diagnostics=True)
+                self.assertTrue(
+                    any(d["source"] == "valac" and "absent_symbol" in d["message"] for d in diags_bad),
+                    diags_bad,
+                )
+            finally:
+                client.close()
+
+            # With --no-project-sources, VisitCounter is unknown as expected.
+            isolated = LspClient([*extra, "--no-project-sources"], root_dir=project_dir)
+            try:
+                isolated.initialize(snippet_support=False)
+                diags_iso = isolated.notify("textDocument/didOpen", {
+                    "textDocument": {"uri": active_uri, "languageId": "vr", "version": 1, "text": active_ok},
+                }, expect_diagnostics=True)
+                self.assertTrue(any(d["source"] == "valac" for d in diags_iso), diags_iso)
+            finally:
+                isolated.close()
+        finally:
+            if env_backup is None:
+                os.environ.pop("VR_VAPIDIR", None)
+            else:
+                os.environ["VR_VAPIDIR"] = env_backup
+
 
 if __name__ == "__main__":
     unittest.main()
