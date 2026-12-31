@@ -1,72 +1,42 @@
-# ValaReborn 1.2.0
+# ValaReborn 1.3.0
 
-Deuxième version mineure de la série stable `1.x` (strictement rétrocompatible
-**SemVer 2.0.0** avec `1.0.0` et `1.1.0`) : confort CLI (`valareborn test`,
-`valareborn vim-path`), plugin Vim/Neovim embarqué dans le `.deb`, serveur LSP
-léger partagé pour les pages `.vr` (`vr-lsp.py`), extensions `ValaReborn.Testing`
-(multipart et WebSocket) et mesures natives ARM64 PostgreSQL 17.
+Troisième version mineure de la série stable `1.x` (strictement rétrocompatible
+**SemVer 2.0.0** avec `1.0.0`, `1.1.0` et `1.2.0`) : nouvelles commandes CLI
+`valareborn check` et `valareborn add-page`, résolution multi-fichiers du
+projet dans `tools/vr-lsp.py`, et poursuite de la migration des suites
+d’intégration HTTP/WebSocket en pur Vala.
 
-## Nouveautés majeures de la 1.2.0
+## Nouveautés majeures de la 1.3.0
 
-### 1. Confort CLI et intégration Vim/Neovim embarquée dans le `.deb`
-- **`valareborn test [nom ...] [-j N]`** : prépare `build/` si absent
-  (`meson setup --wrap-mode=nodownload`), compile et exécute
-  `meson test -C build --print-errorlogs` avec parallélisme borné `-j N`
-  pour le matériel modeste. Un projet généré par `valareborn new` se crée,
-  se lance (`valareborn run`) et se teste (`valareborn test`) sans manipuler
-  directement Meson.
-- **Plugin Vim/Neovim embarqué dans `/usr/share/valareborn/vim`** (paquets
-  Debian 13 `amd64` et `arm64`) et commande **`valareborn vim-path`** pour
-  l’activer en une commande sans clone Git.
+### 1. Confort CLI applicatif (`valareborn check` et `valareborn add-page`)
+- **`valareborn check [fichiers ...]`** : valide toutes les pages `.vr` du
+  projet (ou les fichiers passés en argument) via `pages.py --check` sans
+  lancer de compilation ni d’outillage WebAssembly, avec sortie au format
+  `quickfix`.
+- **`valareborn add-page <nom> [--route /chemin/] [--mode MODE] [--title "Titre"]`** :
+  génère un squelette déclaratif `pages/<nom>.vr` (`Static`,
+  `InteractiveServer`, `InteractiveWebAssembly` ou `InteractiveAuto`),
+  met à jour automatiquement la liste `foreach page : [...]` dans `meson.build`
+  et affiche la ligne `NomPage.register (app);` à ajouter dans `main.vala`.
 
-### 2. Parité de complétion `.vr` partagée pour Vim et Neovim (`tools/vr-lsp.py`)
-- Serveur LSP léger en Python standard (`/usr/share/valareborn/vr-lsp.py`),
-  sans Node.js ni CoC, réutilisant `tools/pages.py`, `valac` et
-  `vala-language-server` :
-  - complétion des directives `.vr` (`@component`, `@page`, `@title`,
-    `@rendermode`, `@prerender`, `@state`, `@factory`), blocs (`@if`,
-    `@foreach`, `@code`), balises HTML et attributs déclaratifs (`@onclick`,
-    `@onsubmit`, `@bind`, `@bind:input`, `@bind:after`, `data-vr-*`) ;
-  - complétion Vala dans `@code { … }`, `{{ … }}` et `@onclick="…"` même
-    pendant la saisie d’une directive, d’une interpolation ou d’un bloc
-    `@code` encore incomplet ;
-  - aller à la définition (`textDocument/definition`), survol
-    (`textDocument/hover`) et diagnostics stricts `pages.py` + `valac` ;
-  - branché sur **Neovim** (`vim.lsp.start`) et **Vim classique** (`vim-lsp`),
-    avec mode léger désactivable et option `--light-diagnostics`.
+### 2. Résolution multi-fichiers dans le serveur LSP `.vr` (`tools/vr-lsp.py`)
+- Découverte automatique des fichiers compagnons du projet (`*.vala` hors
+  `tests/`/`build/`/`subprojects/` et autres `pages/*.vr`) pour les diagnostics
+  stricts `valac`, avec support des tampons `.vr` non encore enregistrés.
+- Options `--source <chemin>` (explicite, répétable) et `--no-project-sources`
+  pour préserver le mode ultra-léger sur matériel modeste.
 
-### 3. Guide francophone complet Vim/Neovim et supports tutoriels
-- Nouveau chapitre dédié `/docs/vim-neovim/` (et `editors/vim/README.md` mis
-  à jour) : ressources francophones vérifiées (`vimtutor fr`, guides et
-  aide-mémoires), table complète des raccourcis (`<localleader>c`, `t`, `r`,
-  `d`, `ls`, `lx`, `quickfix`), workflow matériel modeste.
-- Supports pédagogiques reproductibles dans `editors/vim/tutorials/`
-  (également installés dans `/usr/share/valareborn/vim/tutorials/`) :
-  plans de tournage séquence par séquence pour deux tutoriels et script
-  exécutable `demo-workflow.sh`.
+### 3. Poursuite de la migration des tests HTTP/WebSocket en pur Vala
+- Migration complète en pur Vala (`ValaReborn.Testing`) des suites
+  **`async-binding`** (`tests/async_binding.vala`) et **`keyed-lines`**
+  (`tests/keyed_lines.vala`, incluant la parité HTML octet pour octet entre
+  serveur et module WebAssembly).
+- Correction de la durée de vie de chaînes temporaires `Regex.match` sur
+  `TestResponse.body` sous `MALLOC_PERTURB_`.
+- Documentation CLI consolidée dans `site/content/configuration.md` et
+  `ROADMAP.md` actualisé pour la série `1.x`.
 
-### 4. `ValaReborn.Testing` étendu et tests d’intégration HTTP en pur Vala
-- Ajouts rétrocompatibles à `ValaReborn.Testing` :
-  - **`TestMultipartFile`** et **`TestClient.post_multipart()`** /
-    `TestClient.build_multipart()` pour tester les formulaires fichiers et
-    `MediaStore` ;
-  - **`TestWebSocket`** et **`TestClient.connect_websocket()`** pour tester
-    les circuits serveur interactifs et `ChannelGroup` en pur Vala ;
-  - accesseurs JSON supplémentaires sur `TestResponse` (`json_is_null`,
-    `json_array_string`, `json_array_int`, `json_array_bool`).
-- Migration complète en pur Vala des suites d’intégration HTTP `forms-http`,
-  `authz-bulk`, `jobs-media-i18n` et `observability` (validées sur SQLite et
-  PostgreSQL 17).
-
-### 5. Hygiène `valac` et mesures natives ARM64 PostgreSQL 17
-- Suppression des 12 avertissements `valac` historiques dans `src/`
-  (`Mutex`, `GenericSet`, `Soup.ServerMessage.pause/unpause`, `Error`),
-  avec **0 modification** des signatures publiques dans `valareborn.vapi`.
-- Mesures natives **ARM64 Debian 13 (ARM Neoverse-V3, SQLite 3.46.1 vs
-  PostgreSQL 17.12)** relevées dans la CI native `ubuntu-24.04-arm` et
-  consignées dans `site/content/validation.md` et `COMPATIBILITY.md`.
-
-## Mise à niveau depuis 1.0.0 ou 1.1.0
+## Mise à niveau depuis 1.0.0, 1.1.0 ou 1.2.0
 
 Aucune modification de code ni migration de schéma n’est requise : toutes les
 évolutions sont strictement additives et rétrocompatibles. Sur Debian 13
@@ -74,14 +44,14 @@ Aucune modification de code ni migration de schéma n’est requise : toutes les
 
 ```sh
 sudo apt update
-sudo apt install "./valareborn_1.2.0_$(dpkg --print-architecture).deb"
+sudo apt install "./valareborn_1.3.0_$(dpkg --print-architecture).deb"
 ```
 
-## Fichiers publiés (1.2.0)
+## Fichiers publiés (1.3.0)
 
 | Fichier | Usage |
 | --- | --- |
-| `valareborn_1.2.0_amd64.deb` | Installation sur Debian 13 `amd64` |
-| `valareborn_1.2.0_arm64.deb` | Installation sur Debian 13 `arm64` (`aarch64`) |
-| `valareborn-1.2.0.tar.gz` | Compilation depuis les sources |
+| `valareborn_1.3.0_amd64.deb` | Installation sur Debian 13 `amd64` |
+| `valareborn_1.3.0_arm64.deb` | Installation sur Debian 13 `arm64` (`aarch64`) |
+| `valareborn-1.3.0.tar.gz` | Compilation depuis les sources |
 | `valareborn-pages-1.0.0.vsix` | Extension `.vr` pour VSCodium et VS Code |
