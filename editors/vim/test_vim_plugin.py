@@ -27,6 +27,10 @@ EXPECTED_FILES = (
     "ftplugin/vr.vim",
     "lua/valareborn/init.lua",
     "README.md",
+    "tutorials/README.md",
+    "tutorials/tutoriel-1-debuter-vim-valareborn.md",
+    "tutorials/tutoriel-2-pages-vr-lsp-tests.md",
+    "tutorials/demo-workflow.sh",
 )
 
 
