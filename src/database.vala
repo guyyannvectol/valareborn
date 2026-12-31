@@ -96,7 +96,7 @@ namespace ValaReborn {
             string quoted_table = quote_table (table);
             if (table.has_prefix ("sqlite_") || columns.length == 0)
                 throw new DatabaseError.MIGRATION ("Table ou champs invalides : " + table);
-            var seen = new HashTable<string, bool> (str_hash, str_equal);
+            var seen = new GenericSet<string> (str_hash, str_equal);
             var sqlite_columns = new string[columns.length];
             var postgres_columns = new string[columns.length];
             for (int i = 0; i < columns.length; i++) {
@@ -1516,7 +1516,7 @@ namespace ValaReborn {
             if (!is_identifier (name) || name == "vr_migrations" || name.has_prefix ("sqlite_")
                 || name == table_name || indexes.contains (name) || index_columns.length == 0)
                 throw new DatabaseError.INVALID_MODEL ("Index invalide ou en double : " + name);
-            var seen = new HashTable<string, bool> (str_hash, str_equal);
+            var seen = new GenericSet<string> (str_hash, str_equal);
             foreach (string? column in index_columns) {
                 if (column == null || (column != "id" && !field_by_name.contains (column)) || !seen.add (column))
                     throw new DatabaseError.INVALID_MODEL ("Colonne d’index invalide ou en double : " + (column ?? ""));
