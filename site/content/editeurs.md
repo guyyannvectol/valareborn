@@ -7,7 +7,7 @@ Le compilateur et les tests s’exécutent dans le terminal : aucun IDE n’est 
 | [Visual Studio Code ou VSCodium](#visual-studio-code-et-vscodium) | Extensions pour les pages `.vr` et les fichiers Vala ; VS Code propose aussi WSL ou Remote SSH. |
 | [GNOME Builder](#gnome-builder) | IDE Linux orienté GNOME qui détecte les projets Meson. |
 | [Kate](#kate) | Éditeur graphique avec client LSP ; utile notamment sur KDE. |
-| [Neovim](#neovim) | Interface terminal, y compris à travers SSH. |
+| [Vim et Neovim](#vim-et-neovim) | Interface terminal légère (avec ou sans LSP), y compris à travers SSH. |
 | [Autres éditeurs](#autres-editeurs) | Vim, Emacs, Sublime Text ou simple éditeur de texte. |
 
 ## Installer le serveur de langage
