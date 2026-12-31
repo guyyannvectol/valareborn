@@ -249,8 +249,9 @@ Un exemple de test HTTP en Vala est prêt dans `tests/app_test.vala` (utilisant
 `ValaReborn.Testing.TestServer` et `TestClient`) :
 
 ```sh
-meson setup build --wrap-mode=nodownload # si build/ n’existe pas encore
-meson test -C build --print-errorlogs
+valareborn test
+# ou un test ciblé / parallélisme borné sur machine modeste :
+valareborn test app -j 1
 ```
 
 Pour travailler avec les sources du framework, consultez le
@@ -277,10 +278,24 @@ def create_project(destination):
         project.rename(destination)
 
 
+def tools_root():
+    return Path(__file__).resolve().parent if TOOLS_DIR.startswith("@") else Path(TOOLS_DIR)
+
+
+def vim_plugin_path():
+    if TOOLS_DIR.startswith("@"):
+        path = Path(__file__).resolve().parents[1] / "editors" / "vim"
+    else:
+        path = Path(TOOLS_DIR) / "vim"
+    if not path.is_dir():
+        raise RuntimeError(f"plugin Vim/Neovim introuvable : {path}")
+    return path
+
+
 def run_project(no_reload):
     if not Path("meson.build").is_file():
         raise RuntimeError("lancez cette commande depuis le dossier du projet (avec meson.build)")
-    tools = Path(__file__).resolve().parent if TOOLS_DIR.startswith("@") else Path(TOOLS_DIR)
+    tools = tools_root()
     sys.path.insert(0, str(tools))
     from dev import locked_build, supervise
 
@@ -296,6 +311,36 @@ def run_project(no_reload):
         subprocess.run(["meson", "compile", "-C", build], check=True, pass_fds=(build_lock,))
     executable = str(build / "vr-app")
     os.execv(executable, [executable])
+
+
+def test_project(names, jobs):
+    if not Path("meson.build").is_file():
+        raise RuntimeError("lancez cette commande depuis le dossier du projet (avec meson.build)")
+    tools = tools_root()
+    sys.path.insert(0, str(tools))
+    from dev import locked_build
+
+    build = Path("build").resolve()
+    with locked_build(build) as build_lock:
+        if not (build / "build.ninja").is_file() or not (build / "meson-private/coredata.dat").is_file():
+            subprocess.run(["meson", "setup", build, "--wrap-mode=nodownload"],
+                           check=True, pass_fds=(build_lock,))
+        compile_cmd = ["meson", "compile", "-C", build]
+        if jobs is not None:
+            compile_cmd.extend(["-j", str(jobs)])
+        subprocess.run(compile_cmd, check=True, pass_fds=(build_lock,))
+        test_cmd = ["meson", "test", "-C", build, "--print-errorlogs"]
+        if jobs is not None:
+            test_cmd.extend(["--num-processes", str(jobs)])
+        if names:
+            test_cmd.extend(names)
+        subprocess.run(test_cmd, check=True, pass_fds=(build_lock,))
+
+
+def positive_jobs(value):
+    if not is_positive_int(value):
+        raise argparse.ArgumentTypeError("nombre de tâches attendu : entier strictement positif")
+    return int(value)
 
 
 def is_positive_int(value):
@@ -867,6 +912,11 @@ def main():
     new.add_argument("dossier", type=Path)
     run = commands.add_parser("run", help="compiler et lancer l’application avec rechargement automatique")
     run.add_argument("--no-reload", action="store_true", help="compiler et lancer sans surveiller les fichiers")
+    tests = commands.add_parser("test", help="compiler et exécuter les tests Meson de l’application")
+    tests.add_argument("nom", nargs="*", help="nom(s) de test Meson ciblé(s) (optionnel)")
+    tests.add_argument("-j", "--jobs", metavar="N", type=positive_jobs,
+                       help="limiter le parallélisme de compilation et d’exécution (ex. -j 1 sur machine modeste)")
+    commands.add_parser("vim-path", help="afficher le chemin du plugin Vim/Neovim installé")
     migrations = commands.add_parser("makemigrations", help="proposer une migration à partir de deux instantanés")
     migrations.add_argument("previous", metavar="PREVIOUS", type=Path)
     migrations.add_argument("current", metavar="CURRENT", type=Path)
@@ -901,6 +951,10 @@ def main():
     try:
         if args.command == "run":
             run_project(args.no_reload)
+        elif args.command == "test":
+            test_project(args.nom, args.jobs)
+        elif args.command == "vim-path":
+            print(vim_plugin_path())
         elif args.command == "makemigrations":
             if len(args.change_column) > 1:
                 migrations.error("--change-column ne peut être utilisé qu’une fois par migration")

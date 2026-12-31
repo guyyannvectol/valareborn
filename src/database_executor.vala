@@ -35,7 +35,7 @@ namespace ValaReborn {
                                                        throws ThreadError;
 
     internal class DatabaseWorker : Object {
-        private Mutex lock;
+        private Mutex mutex;
         private Cond ready;
         private DatabaseJob? pending;
         private bool stopping;
@@ -54,17 +54,17 @@ namespace ValaReborn {
         }
 
         public void assign (DatabaseJob job) {
-            lock.lock ();
+            mutex.lock ();
             pending = job;
             ready.signal ();
-            lock.unlock ();
+            mutex.unlock ();
         }
 
         public void stop () {
-            lock.lock ();
+            mutex.lock ();
             stopping = true;
             ready.signal ();
-            lock.unlock ();
+            mutex.unlock ();
         }
 
         private static void* run_thread (void* data) {
@@ -76,11 +76,11 @@ namespace ValaReborn {
 
         private void run () {
             while (true) {
-                lock.lock ();
+                mutex.lock ();
                 while (pending == null && !stopping)
-                    ready.wait (lock);
+                    ready.wait (mutex);
                 var job = (owned) pending;
-                lock.unlock ();
+                mutex.unlock ();
                 if (job == null)
                     break;
                 execute (job);
@@ -338,7 +338,7 @@ namespace ValaReborn {
                 job = null;
                 return admission;
             }
-            server.pause_message (message);
+            message.pause ();
             disconnected = message.disconnected.connect (cancel);
             finished = message.finished.connect (cancel);
             // HTTP/1 message I/O is paused, so libsoup may not report a peer FIN on its own.
@@ -383,7 +383,7 @@ namespace ValaReborn {
                 return;
             detach ();
             reply (message, result, error);
-            server.unpause_message (message);
+            message.unpause ();
         }
     }
 }

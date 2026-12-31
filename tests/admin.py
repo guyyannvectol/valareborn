@@ -87,6 +87,12 @@ def selected(html, task_id):
     return set(re.findall(r'name="related_(\d+)" value="1" checked', task_form(html, task_id)))
 
 
+def session_bearer(client):
+    jar = next(h.cookiejar for h in client.opener.handlers if hasattr(h, "cookiejar"))
+    token = next(c.value for c in jar if c.name == "vr_session")
+    return {"Authorization": f"Bearer {token}"}
+
+
 @contextmanager
 def serve(binary, env, admin):
     with subprocess.Popen([binary, "serve"], env=env, stdout=subprocess.DEVNULL) as process:

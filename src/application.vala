@@ -93,7 +93,7 @@ namespace ValaReborn {
                     resource.lookup_data ("/valareborn-runtime/runtime.js", 0));
                 add_asset (STYLE, "text/css; charset=utf-8",
                     resource.lookup_data ("/valareborn-runtime/style.css", 0));
-            } catch (ResourceError error) {
+            } catch (Error error) {
                 GLib.error ("Ressources ValaReborn : %s", error.message);
             }
         }

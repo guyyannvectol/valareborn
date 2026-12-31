@@ -1,6 +1,6 @@
 ## Tester pendant le développement
 
-Pour votre propre application, écrivez vos tests HTTP et base de données directement en Vala avec `ValaReborn.Testing` (`TestServer`, `TestClient`, `TempSqliteDatabase`, `TestPostgresDatabase`) et exécutez `meson test -C build --print-errorlogs` (ou un test ciblé : `meson test -C build app --print-errorlogs`). Les projets créés avec `valareborn new` incluent déjà `tests/app_test.vala`. Vérifiez aussi le parcours dans un navigateur : le code serveur, le runtime et le cache WebAssembly ne s’exécutent pas dans le même environnement.
+Pour votre propre application, écrivez vos tests HTTP et base de données directement en Vala avec `ValaReborn.Testing` (`TestServer`, `TestClient`, `TestMultipartFile`, `TestWebSocket`, `TempSqliteDatabase`, `TestPostgresDatabase`) et exécutez `valareborn test` (ou ciblé : `valareborn test app -j 1`, équivalent à `meson test -C build app --print-errorlogs`). Les projets créés avec `valareborn new` incluent déjà `tests/app_test.vala`. Vérifiez aussi le parcours dans un navigateur : le code serveur, le runtime et le cache WebAssembly ne s’exécutent pas dans le même environnement.
 
 Dans le dépôt de ValaReborn, configurez la démo et les tests selon votre [installation](/docs/installation/), puis :
 
@@ -63,6 +63,17 @@ Relevées nativement (sans émulation QEMU) dans Debian 13 (trixie `arm64`, cont
 | Banc de charge mixte SQLite — Circuits privés SQL (`n=30`) | `225,3 ev/s` · p50 `4,00 ms` · p95 `5,89 ms` · tx moy `3 750,5 µs` (rendu `2,9 %`) |
 | Banc de charge mixte SQLite — `JobQueue` enfilage (`n=25`) | `181,4 job/s` · p50 `5,41 ms` · p95 `6,64 ms` |
 | Banc de charge mixte SQLite — `JobQueue` vidage (`n=25`) | `103,4 job/s` · exéc. moy `2 710,8 µs` |
+
+### Mesures natives ARM64 PostgreSQL 17 vs SQLite (`aarch64`, Debian 13, ARM Neoverse-V3)
+
+Relevées nativement (sans émulation QEMU) sur le runner natif ARM64 (`ubuntu-24.04-arm`, 4 vCPUs **ARM Neoverse-V3**) dans un conteneur natif **Debian 13 (`trixie` `arm64`)** (`Vala 0.56.18`, `SQLite 3.46.1`, `PostgreSQL 17.12`, `buildtype=debugoptimized`) via `tests/load_benchmark.py --json` :
+
+| Scénario (`native-arm64`, Debian 13) | SQLite 3.46.1 | PostgreSQL 17.12 |
+| --- | --- | --- |
+| HTTP mixte SSR + JSON (`n=60`) | `5 266,1 req/s` · p50 `0,22 ms` · p95 `0,27 ms` | `5 279,9 req/s` · p50 `0,22 ms` · p95 `0,26 ms` |
+| Circuits privés SQL (`n=30`) | `1 057,1 ev/s` · p50 `0,72 ms` · p95 `3,33 ms` · tx moy `843,8 µs` (rendu `3,5 %`) | `2 050,1 ev/s` · p50 `0,45 ms` · p95 `0,55 ms` · tx moy `376,2 µs` (rendu `7,7 %`) |
+| `JobQueue` enfilage transactionnel (`n=25`) | `1 029,5 job/s` · p50 `0,93 ms` · p95 `1,26 ms` | `1 228,7 job/s` · p50 `0,80 ms` · p95 `0,97 ms` |
+| `JobQueue` vidage travailleur (`n=25`) | `552,0 job/s` · exéc. moy `536,6 µs` | `1 678,7 job/s` · exéc. moy `126,3 µs` |
 
 ## Valider une version du framework
 

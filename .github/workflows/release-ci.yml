@@ -109,7 +109,7 @@ jobs:
               vr.build(source, build_dir, "-Ddemo=enabled", "-Dtests=enabled")
               vr.run("meson", "test", "-C", build_dir, "--print-errorlogs")
               with vr.postgres(work / "pg") as dsn:
-                  vr.run("meson", "test", "-C", build_dir, "core", "async-admin", "authz-bulk",
+                  vr.run("meson", "test", "-C", build_dir, "core", "testing-integration", "async-admin", "authz-bulk",
                          "jobs-media-i18n", "observability", "migration-proposals", "public-accounts",
                          "--print-errorlogs", env={**vr.ENV,
                              "VR_TEST_POSTGRES": dsn["core"],
@@ -124,6 +124,87 @@ jobs:
                               "VR_BENCH_ACCOUNTS_POSTGRES": dsn["bench_accounts"]})
               vr.redis(build_dir, work)
           '
+
+      - name: Relever le banc mixte natif ARM64 Debian 13 (SQLite vs PostgreSQL 17)
+        run: |
+          mkdir -p "$RUNNER_TEMP/arm64-bench"
+          cat > "$RUNNER_TEMP/arm64-bench/run_bench.py" <<'PY'
+          import importlib.util, json, platform, subprocess, tempfile
+          from pathlib import Path
+
+          spec = importlib.util.spec_from_file_location("vr", "/home/vr/src/tools/validate-release.py")
+          vr = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(vr)
+
+          demo = Path("/home/vr/build/valareborn-demo")
+          accounts = Path("/home/vr/build/valareborn-accounts")
+          bench = Path("/home/vr/src/tests/load_benchmark.py")
+
+          def out(*cmd):
+              return subprocess.check_output(cmd, text=True).strip()
+
+          os_pretty = ""
+          for line in Path("/etc/os-release").read_text(encoding="utf-8").splitlines():
+              if line.startswith("PRETTY_NAME="):
+                  os_pretty = line.split("=", 1)[1].strip('"')
+
+          sqlite_raw = subprocess.check_output(
+              ["python3", "-B", str(bench), str(demo), str(accounts), "--json"],
+              env=vr.ENV, text=True,
+          )
+          with tempfile.TemporaryDirectory(prefix="vr-pg17-arm64-") as tmp:
+              with vr.postgres(Path(tmp) / "pg") as dsn:
+                  pg_raw = subprocess.check_output(
+                      ["python3", "-B", str(bench), str(demo), str(accounts), "--json"],
+                      env={**vr.ENV,
+                           "VR_BENCH_DEMO_POSTGRES": dsn["bench_demo"],
+                           "VR_BENCH_ACCOUNTS_POSTGRES": dsn["bench_accounts"]},
+                      text=True,
+                  )
+
+          report = {
+              "machine": platform.machine(),
+              "os": os_pretty,
+              "lscpu": out("lscpu"),
+              "valac": out("valac", "--version"),
+              "sqlite3": out("sqlite3", "--version"),
+              "postgres": out("psql", "--version"),
+              "sqlite": json.loads(sqlite_raw),
+              "postgresql": json.loads(pg_raw),
+          }
+          Path("/out/arm64-debian13-pg17-benchmark.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+          print("=== ARM64 DEBIAN 13 BENCHMARK REPORT ===")
+          print(json.dumps(report, indent=2))
+          PY
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/src:ro" \
+            -v "$RUNNER_TEMP/arm64-bench:/out" \
+            --platform linux/arm64 debian:trixie-slim bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential valac meson ninja-build pkg-config python3 \
+                libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev \
+                clang lld wasi-libc postgresql postgresql-client sqlite3 util-linux
+              useradd -m -s /bin/bash vr
+              cp -a /src /home/vr/src
+              chown -R vr:vr /home/vr/src /out
+              su - vr -c "
+                set -euo pipefail
+                cd /home/vr/src
+                meson setup /home/vr/build --buildtype=debugoptimized --wrap-mode=nodownload -Ddemo=enabled -Dtests=enabled
+                meson compile -C /home/vr/build
+                python3 -B /out/run_bench.py
+              "
+              chmod 0644 /out/arm64-debian13-pg17-benchmark.json
+              rm -f /out/run_bench.py
+            '
+
+      - name: Publier l’artefact de mesure ARM64 PostgreSQL 17
+        uses: actions/upload-artifact@v7
+        with:
+          name: valareborn-arm64-pg17-benchmark
+          path: ${{ runner.temp }}/arm64-bench/arm64-debian13-pg17-benchmark.json
+          if-no-files-found: error
 
   debian:
     name: Paquet natif Debian 13 (${{ matrix.arch }})

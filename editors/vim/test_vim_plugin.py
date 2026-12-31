@@ -27,6 +27,10 @@ EXPECTED_FILES = (
     "ftplugin/vr.vim",
     "lua/valareborn/init.lua",
     "README.md",
+    "tutorials/README.md",
+    "tutorials/tutoriel-1-debuter-vim-valareborn.md",
+    "tutorials/tutoriel-2-pages-vr-lsp-tests.md",
+    "tutorials/demo-workflow.sh",
 )
 
 
@@ -78,6 +82,8 @@ def check_headless_editors():
                 "if &filetype !=# 'vr' | cquit 10 | endif\n"
                 "if valareborn#find_root() ==# '' | cquit 11 | endif\n"
                 "if valareborn#find_page_compiler() ==# '' | cquit 12 | endif\n"
+                "if valareborn#find_vr_lsp() ==# '' | cquit 14 | endif\n"
+                "if !valareborn#vr_lsp_available() | cquit 15 | endif\n"
                 "let g:valareborn_lsp_enabled = 0\n"
                 "call valareborn#lsp_stop()\n"
                 f"edit {sample_vala}\n"
