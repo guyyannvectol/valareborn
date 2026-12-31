@@ -13,9 +13,8 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request
 
-from admin import Admin, PASSWORD, PROJECTS, TASKS, ids, serve
+from admin import Admin, PASSWORD, PROJECTS, TASKS, ids, serve, session_bearer
 from async_admin import send_text
-from authz_bulk import session_bearer
 from pilot_metrics import parse_metrics, percentile, register_and_verify
 from public_accounts import confirmed, private_socket, ticket_of
 

@@ -184,15 +184,23 @@ if build_tests
     env: test_env, timeout: 60,
   )
   if build_demo
+    forms_http_test = executable('forms-http-test', 'tests/forms_http.vala', 'tests/demo_test_helpers.vala',
+      dependencies: valareborn_dep)
+    authz_bulk_test = executable('authz-bulk-test', 'tests/authz_bulk.vala', 'tests/demo_test_helpers.vala',
+      dependencies: valareborn_dep)
+    jobs_media_i18n_test = executable('jobs-media-i18n-test', 'tests/jobs_media_i18n.vala', 'tests/demo_test_helpers.vala',
+      dependencies: valareborn_dep)
+    observability_test = executable('observability-test', 'tests/observability.vala', 'tests/demo_test_helpers.vala',
+      dependencies: [valareborn_dep, json])
     test('async-admin', python, args: [files('tests/async_admin.py'), demo], env: test_env)
-    test('authz-bulk', python, args: [files('tests/authz_bulk.py'), demo], env: test_env, timeout: 60)
-    test('jobs-media-i18n', python, args: [files('tests/jobs_media_i18n.py'), demo], env: test_env, timeout: 60)
-    test('observability', python, args: [files('tests/observability.py'), demo], env: test_env, timeout: 60)
+    test('authz-bulk', authz_bulk_test, args: [demo], timeout: 60)
+    test('jobs-media-i18n', jobs_media_i18n_test, args: [demo], timeout: 60)
+    test('observability', observability_test, args: [demo], timeout: 60)
     test('multi-instance-hardening', python, args: [files('tests/multi_instance_hardening.py'), demo, accounts_demo],
       env: test_env, timeout: 90)
     test('load-benchmark', python, args: [files('tests/load_benchmark.py'), demo, accounts_demo, '--smoke'],
       env: test_env, timeout: 60)
-    test('forms-http', python, args: [files('tests/forms.py'), demo], env: test_env)
+    test('forms-http', forms_http_test, args: [demo], timeout: 60)
     node = find_program('node', required: false)
     if node.found()
       test('keyed-lines', python, args: [files('tests/keyed_lines.py'), demo, node.full_path()],

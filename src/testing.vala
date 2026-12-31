@@ -3,7 +3,8 @@ namespace ValaReborn.Testing {
         INVALID_ARGUMENT,
         UNSAFE_DATABASE,
         TIMEOUT,
-        INVALID_JSON
+        INVALID_JSON,
+        WEBSOCKET_CLOSED
     }
 
     /**
@@ -163,6 +164,64 @@ namespace ValaReborn.Testing {
             return (int) child.get_array ().get_length ();
         }
 
+        /** Return true when member exists on the root JSON object and has a JSON null value. */
+        public bool json_is_null (string member) {
+            var obj = json_root_object ();
+            if (obj == null || !obj.has_member (member))
+                return false;
+            unowned Json.Node? node = obj.get_member (member);
+            return node != null && node.get_node_type () == Json.NodeType.NULL;
+        }
+
+        /** Read a string from a root JSON array (element at index, or object[member] when member != null). */
+        public string? json_array_string (int index, string? member = null) {
+            var root = parse_json_root ();
+            unowned Json.Node? node = lookup_array_member (root, index, member);
+            if (node == null || node.get_node_type () != Json.NodeType.VALUE)
+                return null;
+            return node.get_value_type () == typeof (string) ? node.get_string () : null;
+        }
+
+        /** Read an integer from a root JSON array (element at index, or object[member] when member != null). */
+        public int64? json_array_int (int index, string? member = null) {
+            var root = parse_json_root ();
+            unowned Json.Node? node = lookup_array_member (root, index, member);
+            if (node == null || node.get_node_type () != Json.NodeType.VALUE)
+                return null;
+            var value_type = node.get_value_type ();
+            if (value_type == typeof (int64) || value_type == typeof (int))
+                return node.get_int ();
+            return null;
+        }
+
+        /** Read a boolean from a root JSON array (element at index, or object[member] when member != null). */
+        public bool? json_array_bool (int index, string? member = null) {
+            var root = parse_json_root ();
+            unowned Json.Node? node = lookup_array_member (root, index, member);
+            if (node == null || node.get_node_type () != Json.NodeType.VALUE)
+                return null;
+            if (node.get_value_type () == typeof (bool))
+                return node.get_boolean ();
+            return null;
+        }
+
+        private static unowned Json.Node? lookup_array_member (Json.Node? root, int index, string? member) {
+            if (index < 0 || root == null || root.get_node_type () != Json.NodeType.ARRAY)
+                return null;
+            var array = root.get_array ();
+            if ((uint) index >= array.get_length ())
+                return null;
+            unowned Json.Node? elem = array.get_element ((uint) index);
+            if (member == null)
+                return elem;
+            if (elem == null || elem.get_node_type () != Json.NodeType.OBJECT)
+                return null;
+            var obj = elem.get_object ();
+            if (!obj.has_member (member))
+                return null;
+            return obj.get_member (member);
+        }
+
         private Json.Node? parse_json_root () {
             string text = body;
             if (text == "")
@@ -182,6 +241,140 @@ namespace ValaReborn.Testing {
             if (root == null || root.get_node_type () != Json.NodeType.OBJECT)
                 return null;
             return root.get_object ();
+        }
+    }
+
+    /**
+     * File attachment part for multipart/form-data test uploads.
+     */
+    public class TestMultipartFile : Object {
+        public string field_name { get; private set; }
+        public string filename { get; private set; }
+        public string content_type { get; private set; }
+        public Bytes data { get; private set; }
+
+        public TestMultipartFile (string field_name, string filename, string content_type, Bytes data) {
+            this.field_name = field_name;
+            this.filename = filename;
+            this.content_type = content_type;
+            this.data = data;
+        }
+
+        public TestMultipartFile.from_string (string field_name, string filename,
+                                              string content_type, string text) {
+            this (field_name, filename, content_type, new Bytes (text.data));
+        }
+    }
+
+    /**
+     * Lightweight synchronous-style WebSocket client for ValaReborn tests.
+     * Drives the thread-default GLib.MainContext so it works seamlessly with both
+     * in-process TestServer instances (interactive circuits, ChannelGroup) and external servers.
+     */
+    public class TestWebSocket : Object {
+        public bool closed { get; private set; }
+        public uint timeout_seconds { get; set; default = 10; }
+
+        private Soup.WebsocketConnection connection;
+        private GenericArray<string> incoming = new GenericArray<string> ();
+        private Error? pending_error = null;
+
+        internal TestWebSocket (Soup.WebsocketConnection connection, uint timeout_seconds) {
+            this.connection = connection;
+            this.timeout_seconds = timeout_seconds;
+            this.connection.message.connect ((type, message) => {
+                if (type != Soup.WebsocketDataType.TEXT)
+                    return;
+                unowned uint8[] data = message.get_data ();
+                var copy = new uint8[data.length + 1];
+                if (data.length > 0)
+                    Memory.copy (copy, data, data.length);
+                copy[data.length] = 0;
+                incoming.add ((string) copy);
+            });
+            this.connection.error.connect (err => {
+                pending_error = err;
+            });
+            this.connection.closed.connect (() => {
+                closed = true;
+            });
+        }
+
+        public void send_text (string text) throws Error {
+            if (closed || connection.get_state () != Soup.WebsocketState.OPEN)
+                throw new TestError.WEBSOCKET_CLOSED ("La connexion WebSocket est fermée");
+            connection.send_text (text);
+            var context = MainContext.ref_thread_default ();
+            for (int i = 0; i < 8 && context.pending (); i++)
+                context.iteration (false);
+        }
+
+        public string receive_text (uint timeout_override = 0) throws Error {
+            uint limit = timeout_override > 0 ? timeout_override : timeout_seconds;
+            if (incoming.length > 0) {
+                string first = incoming[0];
+                incoming.remove_index (0);
+                return first;
+            }
+            if (pending_error != null) {
+                var err = pending_error;
+                pending_error = null;
+                throw err;
+            }
+            if (closed)
+                throw new TestError.WEBSOCKET_CLOSED ("La connexion WebSocket a été fermée avant la réception d’un message");
+
+            var context = MainContext.ref_thread_default ();
+            bool timed_out = false;
+            uint timeout_id = 0;
+            if (limit > 0) {
+                var timeout_source = new TimeoutSource.seconds (limit);
+                timeout_source.set_callback (() => {
+                    timed_out = true;
+                    return Source.REMOVE;
+                });
+                timeout_id = timeout_source.attach (context);
+            }
+
+            while (incoming.length == 0 && !closed && pending_error == null && !timed_out)
+                context.iteration (true);
+
+            if (timeout_id != 0) {
+                unowned Source? src = context.find_source_by_id (timeout_id);
+                if (src != null)
+                    src.destroy ();
+            }
+
+            if (incoming.length > 0) {
+                string first = incoming[0];
+                incoming.remove_index (0);
+                return first;
+            }
+            if (pending_error != null) {
+                var err = pending_error;
+                pending_error = null;
+                throw err;
+            }
+            if (timed_out)
+                throw new TestError.TIMEOUT ("Délai WebSocket dépassé (%u s)".printf (limit));
+            throw new TestError.WEBSOCKET_CLOSED ("La connexion WebSocket a été fermée avant la réception d’un message");
+        }
+
+        public void close (uint16 code = 1000, string? reason = null) {
+            if (!closed && connection.get_state () == Soup.WebsocketState.OPEN)
+                connection.close (code, reason);
+            var context = MainContext.ref_thread_default ();
+            int64 deadline = get_monotonic_time () + 200 * 1000;
+            while (!closed && get_monotonic_time () < deadline) {
+                if (!context.iteration (false))
+                    Thread.usleep (1000);
+            }
+            closed = true;
+        }
+
+        ~TestWebSocket () {
+            if (!closed && connection != null && connection.get_state () == Soup.WebsocketState.OPEN)
+                connection.close (1000, null);
         }
     }
 
@@ -397,6 +590,123 @@ namespace ValaReborn.Testing {
                                         string[] headers = {}) throws Error {
             return request ("PATCH", path, "application/json; charset=utf-8",
                 new Bytes (json_body.data), headers);
+        }
+
+        /** Encode alternating {"key", "value", ...} pairs and file parts as multipart/form-data. */
+        public static Bytes build_multipart (string[] fields, TestMultipartFile[] files,
+                                             string boundary, out string content_type) throws TestError {
+            if (fields.length % 2 != 0)
+                throw new TestError.INVALID_ARGUMENT ("Les champs de formulaire doivent être fournis par paires clé/valeur");
+            if (boundary.strip () == "")
+                throw new TestError.INVALID_ARGUMENT ("La frontière multipart ne peut pas être vide");
+            var buffer = new ByteArray ();
+            for (int i = 0; i < fields.length; i += 2) {
+                string part = "--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n"
+                    .printf (boundary, escape_multipart_param (fields[i]), fields[i + 1]);
+                buffer.append (part.data);
+            }
+            foreach (unowned TestMultipartFile file in files) {
+                string header = ("--%s\r\nContent-Disposition: form-data; name=\"%s\"; filename=\"%s\"\r\n"
+                    + "Content-Type: %s\r\n\r\n")
+                    .printf (boundary, escape_multipart_param (file.field_name),
+                             escape_multipart_param (file.filename), file.content_type);
+                buffer.append (header.data);
+                unowned uint8[] raw = file.data.get_data ();
+                if (raw.length > 0)
+                    buffer.append (raw);
+                buffer.append ("\r\n".data);
+            }
+            string closing = "--%s--\r\n".printf (boundary);
+            buffer.append (closing.data);
+            content_type = "multipart/form-data; boundary=" + boundary;
+            return ByteArray.free_to_bytes ((owned) buffer);
+        }
+
+        public TestResponse post_multipart (string path, string[] fields = {},
+                                            TestMultipartFile[] files = {},
+                                            string[] headers = {}) throws Error {
+            string boundary = "----ValaRebornTestBoundary" + Uuid.string_random ().replace ("-", "").substring (0, 12);
+            string content_type;
+            var body = build_multipart (fields, files, boundary, out content_type);
+            return request ("POST", path, content_type, body, headers);
+        }
+
+        public TestWebSocket connect_websocket (string path, string[] headers = {}) throws Error {
+            if (headers.length % 2 != 0)
+                throw new TestError.INVALID_ARGUMENT ("Les en-têtes doivent être fournis par paires nom/valeur");
+            string full_url = path.has_prefix ("ws://") || path.has_prefix ("wss://")
+                ? path : http_to_ws_url (
+                    path.has_prefix ("http://") || path.has_prefix ("https://")
+                        ? path : base_url + (path.has_prefix ("/") ? path : "/" + path)
+                );
+
+            var message = new Soup.Message ("GET", full_url);
+            var req_headers = message.get_request_headers ();
+            default_headers.foreach ((k, v) => {
+                req_headers.replace (k, v);
+            });
+            string? origin = send_origin_header ? base_url : null;
+            for (int i = 0; i < headers.length; i += 2) {
+                if (headers[i].ascii_casecmp ("Origin") == 0)
+                    origin = headers[i + 1];
+                else
+                    req_headers.replace (headers[i], headers[i + 1]);
+            }
+
+            var context = MainContext.ref_thread_default ();
+            var cancellable = new Cancellable ();
+            bool done = false;
+            bool timed_out = false;
+            Soup.WebsocketConnection? conn = null;
+            Error? failure = null;
+
+            uint timeout_id = 0;
+            if (timeout_seconds > 0) {
+                var timeout_source = new TimeoutSource.seconds (timeout_seconds);
+                timeout_source.set_callback (() => {
+                    timed_out = true;
+                    cancellable.cancel ();
+                    return Source.REMOVE;
+                });
+                timeout_id = timeout_source.attach (context);
+            }
+
+            session.websocket_connect_async.begin (message, origin, null, Priority.DEFAULT, cancellable, (obj, res) => {
+                try {
+                    conn = session.websocket_connect_async.end (res);
+                } catch (Error error) {
+                    failure = error;
+                }
+                done = true;
+                context.wakeup ();
+            });
+
+            while (!done)
+                context.iteration (true);
+
+            if (timeout_id != 0) {
+                unowned Source? src = context.find_source_by_id (timeout_id);
+                if (src != null)
+                    src.destroy ();
+            }
+
+            if (timed_out)
+                throw new TestError.TIMEOUT ("Délai WebSocket dépassé (%u s) pour %s".printf (timeout_seconds, path));
+            if (failure != null)
+                throw failure;
+            return new TestWebSocket (conn, timeout_seconds);
+        }
+
+        private static string escape_multipart_param (string raw) {
+            return raw.replace ("\"", "%22").replace ("\r", "").replace ("\n", "");
+        }
+
+        private static string http_to_ws_url (string url) {
+            if (url.has_prefix ("https://"))
+                return "wss://" + url.substring (8);
+            if (url.has_prefix ("http://"))
+                return "ws://" + url.substring (7);
+            return url;
         }
 
         private static bool is_state_changing (string method) {

@@ -16,9 +16,8 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request
 
-from admin import Admin, PASSWORD, PROJECTS, TASKS, ids, serve
+from admin import Admin, PASSWORD, PROJECTS, TASKS, ids, serve, session_bearer
 from async_admin import expect_waiting, receive_text, send_text, sql_lock, websocket
-from authz_bulk import session_bearer
 from pilot_metrics import parse_metrics, register_and_verify
 from public_accounts import closed, confirmed, private_socket, ticket_of
 
