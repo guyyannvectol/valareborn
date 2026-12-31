@@ -67,23 +67,30 @@ def check_headless_editors():
 
     vim = shutil.which("vim")
     if vim:
-        cmd = [
-            vim, "-Nu", "NONE", "-n", "--not-a-term", "-es",
-            f"+set rtp+={VIM_DIR}",
-            "+filetype plugin indent on",
-            "+syntax enable",
-            f"+edit {sample_vr}",
-            "+if &filetype !=# 'vr' | cquit 10 | endif",
-            "+if valareborn#find_root() ==# '' | cquit 11 | endif",
-            "+if valareborn#find_page_compiler() ==# '' | cquit 12 | endif",
-            "+let g:valareborn_lsp_enabled = 0",
-            "+call valareborn#lsp_stop()",
-            f"+edit {sample_vala}",
-            "+if &filetype !=# 'vala' | cquit 13 | endif",
-            "+qall!",
-        ]
-        res = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=15)
-        assert res.returncode == 0, f"Vim headless failed ({res.returncode}): {res.stderr}"
+        with tempfile.NamedTemporaryFile("w", suffix=".vim", encoding="utf-8", delete=False) as script:
+            script.write(
+                "set nocompatible\n"
+                f"set rtp^={VIM_DIR}\n"
+                "filetype plugin indent on\n"
+                "syntax enable\n"
+                "runtime! plugin/valareborn.vim\n"
+                f"edit {sample_vr}\n"
+                "if &filetype !=# 'vr' | cquit 10 | endif\n"
+                "if valareborn#find_root() ==# '' | cquit 11 | endif\n"
+                "if valareborn#find_page_compiler() ==# '' | cquit 12 | endif\n"
+                "let g:valareborn_lsp_enabled = 0\n"
+                "call valareborn#lsp_stop()\n"
+                f"edit {sample_vala}\n"
+                "if &filetype !=# 'vala' | cquit 13 | endif\n"
+                "qall!\n"
+            )
+            script_path = Path(script.name)
+        try:
+            cmd = [vim, "-Nu", "NONE", "-n", "--not-a-term", "-es", "-S", str(script_path)]
+            res = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=15)
+            assert res.returncode == 0, f"Vim headless failed ({res.returncode}): {res.stderr}"
+        finally:
+            script_path.unlink(missing_ok=True)
 
     nvim = shutil.which("nvim")
     if nvim:

@@ -10,7 +10,7 @@ sémantique et de dépréciation en vigueur pour **ValaReborn 1.0.0** et la sér
 Architectures ciblées :
 
 - **Debian 13 (trixie) `amd64`** : plateforme de référence publiée en `1.0.0` et testée nativement en continu.
-- **Debian 13 (trixie) `arm64` (`aarch64`)** : support natif intégré dans le packaging (`tools/package-deb.sh`), la validation (`tools/validate-release.py --deb`), le banc de mesure (`tools/measure-platform.py`) et la CI GitHub (`ubuntu-24.04-arm`). Les paquets binaires `arm64` seront publiés à la prochaine version mineure (`1.1.0`) après validation sur matériel ARM64 natif ; en attendant, le `.deb` se construit nativement sur toute machine Debian 13 `arm64`.
+- **Debian 13 (trixie) `arm64` (`aarch64`)** : validé nativement sur ARM Neoverse-N1 (Debian 13 trixie `arm64` en conteneur natif bridé à 1 CPU / 900 Mio RAM, `-j1`) : paquet `valareborn_1.0.0_arm64.deb` construit et vérifié sans accès aux sources (`validate-release.py --deb`, `valareborn new`, `meson test` en Vala et `migration_proposals.py --installed`), suite complète (16/16 sans Node, Vim 9.1 réel) et banc de charge mixte SQLite réussis. Intégré dans la CI GitHub (`ubuntu-24.04-arm`). Les binaires `arm64` seront publiés avec la prochaine version mineure (`1.1.0`) ; en attendant, le `.deb` se construit nativement sur toute machine Debian 13 `arm64`.
 - **Émulation QEMU (`linux/arm64`)** : disponible uniquement comme vérification fonctionnelle de secours (`workflow_dispatch` explicite) et jamais comptabilisée comme mesure native.
 - **32 bits (`armhf`)** : hors périmètre.
 

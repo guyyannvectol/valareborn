@@ -47,6 +47,23 @@ Mesures de référence relevées sur Debian 13 (trixie `amd64`, ValaReborn 1.0.0
 
 Ces chiffres servent de base de comparaison reproductible d’une version à l’autre ; ils ne remplacent pas un essai de capacité sur le matériel et le jeu de données de production.
 
+### Mesures natives ARM64 (`aarch64`, ARM Neoverse-N1, matériel modeste `-j1`)
+
+Relevées nativement (sans émulation QEMU) dans Debian 13 (trixie `arm64`, conteneur bridé `--cpus=1 --memory=900m`, `Vala 0.56.18`, `GCC 14.2.0`, `Meson 1.7.0`, `SQLite 3.46.1`, `buildtype=debugoptimized`, `jobs=1`) via `tools/measure-platform.py` :
+
+| Mesure (`native-arm64`, `-j1`) | Valeur relevée |
+| --- | --- |
+| Build bibliothèque SSR seule (sans Wasm) | `42,27 s` (`setup 1,03 s` + `compile 41,23 s`) |
+| Construction `valareborn_1.0.0_arm64.deb` (`release`, `-j1`) | `40,90 s` (`390 Kio`, validé sans sources dans Debian 13 vierge) |
+| Build complet (démo WebAssembly + tests) | `78,14 s` (`setup 1,06 s` + `compile 77,07 s`) |
+| Démarrage HTTP `valareborn-demo` (`/a-propos/` → `200`) | `36,52 ms` |
+| Mémoire RSS (`valareborn-demo`, après 20 requêtes) | `11,87 Mio` (`12 156 Kio`, pic HWM identique) |
+| Suite `meson test` (`-j1`, 16/16 dont `testing-integration`, `standalone-app` et `vim-plugin` avec Vim 9.1) | `90,85 s` (`0,04 s` pour `tests/app_test.vala` d’un projet généré) |
+| Banc de charge mixte SQLite — HTTP SSR + JSON (`n=60`) | `956,6 req/s` · p50 `1,04 ms` · p95 `1,53 ms` |
+| Banc de charge mixte SQLite — Circuits privés SQL (`n=30`) | `225,3 ev/s` · p50 `4,00 ms` · p95 `5,89 ms` · tx moy `3 750,5 µs` (rendu `2,9 %`) |
+| Banc de charge mixte SQLite — `JobQueue` enfilage (`n=25`) | `181,4 job/s` · p50 `5,41 ms` · p95 `6,64 ms` |
+| Banc de charge mixte SQLite — `JobQueue` vidage (`n=25`) | `103,4 job/s` · exéc. moy `2 710,8 µs` |
+
 ## Valider une version du framework
 
 Sur Linux, avec un compte non root, depuis le dépôt Git :

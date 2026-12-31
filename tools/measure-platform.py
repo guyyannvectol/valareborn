@@ -124,9 +124,10 @@ def build_env():
     return env
 
 
-def run_timed(args, *, env, cwd=None):
+def run_timed(args, *, env, cwd=None, quiet=False):
     t0 = time.perf_counter()
-    proc = subprocess.run(args, env=env, cwd=cwd, check=True)
+    stdout = sys.stderr if quiet else None
+    proc = subprocess.run(args, env=env, cwd=cwd, stdout=stdout, check=True)
     return round(time.perf_counter() - t0, 3), proc
 
 
@@ -248,11 +249,11 @@ def main():
         setup_s, _ = run_timed(
             ["meson", "setup", str(ssr_dir), str(ROOT), "--wrap-mode=nodownload",
              f"--buildtype={args.buildtype}", "-Ddemo=disabled", "-Dtests=disabled"],
-            env=env,
+            env=env, quiet=args.json,
         )
         compile_s, _ = run_timed(
             ["meson", "compile", "-C", str(ssr_dir), *compile_jobs],
-            env=env,
+            env=env, quiet=args.json,
         )
         report["measurements"]["ssr_library_build"] = {
             "setup_s": setup_s,
@@ -265,7 +266,8 @@ def main():
             deb_env = {**env}
             if args.jobs > 0:
                 deb_env["VR_BUILD_JOBS"] = str(args.jobs)
-            deb_s, _ = run_timed(["bash", str(ROOT / "tools/package-deb.sh"), str(deb_out)], env=deb_env)
+            deb_s, _ = run_timed(["bash", str(ROOT / "tools/package-deb.sh"), str(deb_out)],
+                                 env=deb_env, quiet=args.json)
             deb_files = sorted(p.name for p in deb_out.glob("*.deb"))
             report["measurements"]["debian_package"] = {
                 "build_s": deb_s,
@@ -279,11 +281,11 @@ def main():
                 ["meson", "setup", str(full_dir), str(ROOT), "--wrap-mode=nodownload",
                  f"--buildtype={args.buildtype}", f"-Ddemo={demo_opt}", "-Dtests=enabled",
                  f"-Dwasi_sysroot={args.wasi_sysroot}"],
-                env=env,
+                env=env, quiet=args.json,
             )
             full_compile_s, _ = run_timed(
                 ["meson", "compile", "-C", str(full_dir), *compile_jobs],
-                env=env,
+                env=env, quiet=args.json,
             )
             report["measurements"]["full_build"] = {
                 "demo_enabled": wasm_available,
@@ -308,7 +310,7 @@ def main():
             test_args = ["meson", "test", "-C", str(full_dir), "--print-errorlogs"]
             if args.jobs > 0:
                 test_args.extend(["--num-processes", str(args.jobs)])
-            test_s, _ = run_timed(test_args, env=env)
+            test_s, _ = run_timed(test_args, env=env, quiet=args.json)
             report["measurements"]["meson_test"] = {
                 "duration_s": test_s,
                 "status": "passed",
