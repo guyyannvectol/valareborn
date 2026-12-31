@@ -6,6 +6,12 @@ on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+', 'pages-v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
+    inputs:
+      run_qemu_emulation:
+        description: "Exécuter aussi le test de secours QEMU ARM64 (émulé, non natif)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -59,23 +65,95 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-  debian:
-    name: Paquet et premier projet sur Debian 13
+  validate-arm64:
+    name: Validation native ARM64 (ubuntu-24.04-arm)
     if: ${{ !startsWith(github.ref, 'refs/tags/pages-v') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Construire le paquet natif
+      - name: Vérifier l’exécution native ARM64
+        run: |
+          uname -a
+          test "$(uname -m)" = "aarch64"
+          test "$(dpkg --print-architecture)" = "arm64"
+
+      - name: Installer les dépendances natives ARM64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential valac meson ninja-build pkg-config python3 \
+            libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev \
+            clang lld wasi-libc postgresql postgresql-client redis-server nodejs
+
+      - name: Mesurer et tester nativement (SSR, démo, suite complète et banc mixte)
+        run: |
+          python3 tools/measure-platform.py --buildtype=debugoptimized --benchmark=smoke --build-deb
+          python3 -c '
+          from pathlib import Path
+          import tempfile, sys
+          sys.path.insert(0, "tools")
+          import importlib.util
+          spec = importlib.util.spec_from_file_location("vr", "tools/validate-release.py")
+          vr = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(vr)
+          with tempfile.TemporaryDirectory(prefix="vr-arm64-native-") as tmp:
+              work = Path(tmp)
+              source = vr.snapshot(work, vr.output("git", "-C", vr.ROOT, "rev-parse", "HEAD"))
+              sys.path.insert(0, str(source / "tests"))
+              vr.standalone(source, work)
+              build_dir = work / "build"
+              vr.build(source, build_dir, "-Ddemo=enabled", "-Dtests=enabled")
+              vr.run("meson", "test", "-C", build_dir, "--print-errorlogs")
+              with vr.postgres(work / "pg") as dsn:
+                  vr.run("meson", "test", "-C", build_dir, "core", "async-admin", "authz-bulk",
+                         "jobs-media-i18n", "observability", "migration-proposals", "public-accounts",
+                         "--print-errorlogs", env={**vr.ENV,
+                             "VR_TEST_POSTGRES": dsn["core"],
+                             "VR_TEST_ASYNC_POSTGRES": dsn["async_admin"],
+                             "VR_TEST_AUTHZ_POSTGRES": dsn["authz_bulk"],
+                             "VR_TEST_JOBS_MEDIA_POSTGRES": dsn["jobs_media"],
+                             "VR_TEST_OBSERVABILITY_POSTGRES": dsn["observability"],
+                             "VR_ACCOUNTS_POSTGRES": dsn["public_accounts"]})
+                  vr.run("meson", "test", "-C", build_dir, "load-benchmark", "--print-errorlogs",
+                         env={**vr.ENV,
+                              "VR_BENCH_DEMO_POSTGRES": dsn["bench_demo"],
+                              "VR_BENCH_ACCOUNTS_POSTGRES": dsn["bench_accounts"]})
+              vr.redis(build_dir, work)
+          '
+
+  debian:
+    name: Paquet natif Debian 13 (${{ matrix.arch }})
+    if: ${{ !startsWith(github.ref, 'refs/tags/pages-v') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            platform: linux/amd64
+            legacy_upgrades: true
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            legacy_upgrades: false
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Construire le paquet natif (${{ matrix.arch }})
         run: |
           mkdir -p "$RUNNER_TEMP/valareborn-deb"
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/src:ro" \
             -v "$RUNNER_TEMP/valareborn-deb:/out" \
-            --platform linux/amd64 debian:trixie-slim bash -euc '
+            --platform "${{ matrix.platform }}" debian:trixie-slim bash -euc '
               apt-get update
               apt-get install -y --no-install-recommends \
                 build-essential valac meson ninja-build pkg-config \
@@ -83,29 +161,33 @@ jobs:
               bash /src/tools/package-deb.sh /out
             '
           version=$(cat VERSION)
-          package="valareborn_${version}_amd64.deb"
+          package="valareborn_${version}_${{ matrix.arch }}.deb"
           cd "$RUNNER_TEMP/valareborn-deb"
           test "$(dpkg-deb --field "$package" Version)" = "${version/-/\~}"
+          test "$(dpkg-deb --field "$package" Architecture)" = "${{ matrix.arch }}"
           sha256sum --check --strict -- "$package.sha256"
 
-      - name: Installer et tester sans accès aux sources
+      - name: Installer et tester sans accès aux sources (${{ matrix.arch }})
         run: |
           test_dir="$RUNNER_TEMP/valareborn-deb-test"
           mkdir -p "$test_dir/tools" "$test_dir/tests" "$test_dir/examples"
           cp examples/preparation.vr "$test_dir/examples/"
           cp tools/validate-release.py "$test_dir/tools/"
-           cp tests/standalone_app.py tests/installed-starter.cjs "$test_dir/tests/"
-           cp tests/migration_proposals.{py,vala} "$test_dir/tests/"
-           cp examples/declarative_list.vr "$test_dir/tests/"
-          legacy=valareborn_0.1.0-rc.2_amd64.deb
-          curl -fsSL "https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.2/$legacy" \
-            -o "$test_dir/$legacy"
-          printf '%s  %s\n' a7b7aa0a02dda9ba0d4e253cb2dd73eb22a6d051b75edd8d4145985b70d24602 "$legacy" \
-            | (cd "$test_dir" && sha256sum --check --strict)
+          cp tests/standalone_app.py tests/installed-starter.cjs "$test_dir/tests/"
+          cp tests/migration_proposals.{py,vala} "$test_dir/tests/"
+          cp examples/declarative_list.vr "$test_dir/tests/"
+          if [[ "${{ matrix.legacy_upgrades }}" == "true" ]]; then
+            legacy=valareborn_0.1.0-rc.2_amd64.deb
+            curl -fsSL "https://github.com/guyyannvectol/valareborn/releases/download/v0.1.0-rc.2/$legacy" \
+              -o "$test_dir/$legacy"
+            printf '%s  %s\n' a7b7aa0a02dda9ba0d4e253cb2dd73eb22a6d051b75edd8d4145985b70d24602 "$legacy" \
+              | (cd "$test_dir" && sha256sum --check --strict)
+          fi
           docker run --rm \
+            -e RUN_LEGACY_UPGRADES="${{ matrix.legacy_upgrades }}" \
             -v "$test_dir:/validation:ro" \
             -v "$RUNNER_TEMP/valareborn-deb:/packages:ro" \
-            --platform linux/amd64 debian:trixie-slim bash -euc '
+            --platform "${{ matrix.platform }}" debian:trixie-slim bash -euc '
               apt-get update
               apt-get install -y --no-install-recommends python3
               python3 /validation/tools/validate-release.py --deb /packages/*.deb
@@ -129,31 +211,34 @@ jobs:
                 "from pathlib import Path; from standalone_app import add_factory_page; add_factory_page(Path.cwd())"
               NODE_PATH=/tmp/browser/node_modules node /validation/tests/installed-starter.cjs
 
+              if [[ "$RUN_LEGACY_UPGRADES" == "true" ]]; then
+                cd "$(mktemp -d)"
+                apt-get install -y --allow-downgrades /validation/valareborn_0.1.0-rc.2_amd64.deb
+                test "$(valareborn --version)" = "valareborn 0.1.0-rc.2"
+                valareborn new projet-rc2
+                cp -a projet-rc2 original
+                apt-get install -y /packages/*.deb
+                PYTHONPATH=/validation/tests python3 -c \
+                  "from pathlib import Path; from standalone_app import check_http; check_http(Path(\"projet-rc2\"), cli=\"valareborn\", counter=False)"
+                diff -r --exclude=build original projet-rc2
+                echo "Projet créé avec rc.2 : démarrage, SSR et formulaire sans modification des sources"
+              fi
+
+              apt-get install -y --no-install-recommends clang lld wasi-libc
               cd "$(mktemp -d)"
-              apt-get install -y --allow-downgrades /validation/valareborn_0.1.0-rc.2_amd64.deb
-              test "$(valareborn --version)" = "valareborn 0.1.0-rc.2"
-              valareborn new projet-rc2
-              cp -a projet-rc2 original
-              apt-get install -y /packages/*.deb
+              valareborn new listes
+              cd listes
+              NODE_PATH=/tmp/browser/node_modules node /validation/tests/installed-starter.cjs \
+                /validation/tests/declarative_list.vr
+
+              cd "$(mktemp -d)"
+              valareborn new compteurs
               PYTHONPATH=/validation/tests python3 -c \
-                "from pathlib import Path; from standalone_app import check_http; check_http(Path(\"projet-rc2\"), cli=\"valareborn\", counter=False)"
-               diff -r --exclude=build original projet-rc2
-               echo "Projet créé avec rc.2 : démarrage, SSR et formulaire sans modification des sources"
-
-               apt-get install -y --no-install-recommends clang lld wasi-libc
-               cd "$(mktemp -d)"
-               valareborn new listes
-               cd listes
-               NODE_PATH=/tmp/browser/node_modules node /validation/tests/installed-starter.cjs \
-                 /validation/tests/declarative_list.vr
-
-               cd "$(mktemp -d)"
-               valareborn new compteurs
-               PYTHONPATH=/validation/tests python3 -c \
-                 "from pathlib import Path; from shutil import which; from standalone_app import check_http; check_http(Path(\"compteurs\"), cli=\"valareborn\", reload=True, node=which(\"node\"))"
-             '
+                "from pathlib import Path; from shutil import which; from standalone_app import check_http; check_http(Path(\"compteurs\"), cli=\"valareborn\", reload=True, node=which(\"node\"))"
+            '
 
       - name: Mettre à niveau un projet peuplé depuis le paquet 0.13.0
+        if: ${{ matrix.legacy_upgrades }}
         run: |
           test_dir="$RUNNER_TEMP/valareborn-deb-upgrade"
           mkdir -p "$test_dir"
@@ -166,7 +251,7 @@ jobs:
           docker run --rm \
             -v "$test_dir:/validation:ro" \
             -v "$RUNNER_TEMP/valareborn-deb:/packages:ro" \
-            --platform linux/amd64 debian:trixie-slim bash -euc '
+            --platform "${{ matrix.platform }}" debian:trixie-slim bash -euc '
               apt-get update
               apt-get install -y --no-install-recommends postgresql
               pg_virtualenv -t -i "--locale=C.UTF-8" env VR_TEST_POSTGRES=postgresql:///postgres \
@@ -176,12 +261,52 @@ jobs:
       - name: Mettre le paquet testé et sa somme à disposition
         uses: actions/upload-artifact@v7
         with:
-          name: valareborn-debian-13-amd64
+          name: valareborn-debian-13-${{ matrix.arch }}
           path: |
             ${{ runner.temp }}/valareborn-deb/*.deb
             ${{ runner.temp }}/valareborn-deb/*.deb.sha256
           if-no-files-found: error
           compression-level: 0
+
+  debian-arm64-qemu:
+    name: Vérification QEMU ARM64 (émulé, non natif)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_qemu_emulation }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Configurer QEMU user-mode pour ARM64
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Construire et vérifier le .deb ARM64 sous émulation QEMU (pas de mesure de performance)
+        run: |
+          echo "AVERTISSEMENT : exécution émulée via QEMU (non native ARM64, ne pas utiliser pour les benchmarks)."
+          mkdir -p "$RUNNER_TEMP/valareborn-deb-qemu" "$RUNNER_TEMP/valareborn-deb-qemu-test/tools" "$RUNNER_TEMP/valareborn-deb-qemu-test/tests"
+          cp tools/validate-release.py "$RUNNER_TEMP/valareborn-deb-qemu-test/tools/"
+          cp tests/standalone_app.py "$RUNNER_TEMP/valareborn-deb-qemu-test/tests/"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/src:ro" \
+            -v "$RUNNER_TEMP/valareborn-deb-qemu:/out" \
+            --platform linux/arm64 debian:trixie-slim bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential valac meson ninja-build pkg-config \
+                libglib2.0-dev libsoup-3.0-dev libsqlite3-dev libpq-dev libssl-dev libjson-glib-dev
+              bash /src/tools/package-deb.sh /out
+            '
+          docker run --rm \
+            -v "$RUNNER_TEMP/valareborn-deb-qemu-test:/validation:ro" \
+            -v "$RUNNER_TEMP/valareborn-deb-qemu:/packages:ro" \
+            --platform linux/arm64 debian:trixie-slim bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends python3
+              python3 /validation/tools/validate-release.py --deb /packages/*.deb
+            '
 
   editor:
     name: Tests et paquet ValaReborn Pages
@@ -252,7 +377,7 @@ jobs:
   publish:
     name: Publier la version GitHub
     if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
-    needs: [validate, debian, editor]
+    needs: [validate, validate-arm64, debian, editor]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -274,6 +399,11 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
+          name: valareborn-debian-13-arm64
+          path: ${{ runner.temp }}/valareborn-assets
+
+      - uses: actions/download-artifact@v8
+        with:
           name: valareborn-editor
           path: ${{ runner.temp }}/valareborn-assets
 
@@ -283,16 +413,21 @@ jobs:
         run: |
           version=$(cat VERSION)
           archive="valareborn-$version.tar.gz"
-          package="valareborn_${version}_amd64.deb"
+          package_amd64="valareborn_${version}_amd64.deb"
+          package_arm64="valareborn_${version}_arm64.deb"
           editor="valareborn-pages-$(node -p "require('./editors/vscodium/package.json').version").vsix"
           release_flags=(--latest)
           if [[ "$version" == *-rc.* ]]; then
             release_flags=(--prerelease --latest=false)
           fi
           cd "$RUNNER_TEMP/valareborn-assets"
-          sha256sum --check --strict -- "$archive.sha256" "$package.sha256" "$editor.sha256"
+          sha256sum --check --strict -- \
+            "$archive.sha256" "$package_amd64.sha256" "$package_arm64.sha256" "$editor.sha256"
           gh release create "$GITHUB_REF_NAME" \
-            "$archive" "$archive.sha256" "$package" "$package.sha256" "$editor" "$editor.sha256" \
+            "$archive" "$archive.sha256" \
+            "$package_amd64" "$package_amd64.sha256" \
+            "$package_arm64" "$package_arm64.sha256" \
+            "$editor" "$editor.sha256" \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "ValaReborn $version" --notes-file "$GITHUB_WORKSPACE/RELEASE-NOTES.md" \
             "${release_flags[@]}"

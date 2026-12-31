@@ -1,12 +1,23 @@
 ## Tester pendant le développement
 
-Pour votre propre application, ajoutez les tests à votre projet Meson et exécutez `meson test -C build --print-errorlogs`. Vérifiez aussi le parcours dans un navigateur : le code serveur, le runtime et le cache WebAssembly ne s’exécutent pas dans le même environnement.
+Pour votre propre application, écrivez vos tests HTTP et base de données directement en Vala avec `ValaReborn.Testing` (`TestServer`, `TestClient`, `TempSqliteDatabase`, `TestPostgresDatabase`) et exécutez `meson test -C build --print-errorlogs` (ou un test ciblé : `meson test -C build app --print-errorlogs`). Les projets créés avec `valareborn new` incluent déjà `tests/app_test.vala`. Vérifiez aussi le parcours dans un navigateur : le code serveur, le runtime et le cache WebAssembly ne s’exécutent pas dans le même environnement.
 
 Dans le dépôt de ValaReborn, configurez la démo et les tests selon votre [installation](/docs/installation/), puis :
 
 ```sh
 meson compile -C build
 meson test -C build --print-errorlogs
+# Exemple ciblé sur le scénario d’intégration en Vala pur :
+meson test -C build testing-integration --print-errorlogs
+```
+
+## Mesurer sur matériel cible (`x86_64` ou `ARM64`)
+
+Le script `tools/measure-platform.py` mesure séparément le temps de compilation SSR et complet, le démarrage HTTP, la mémoire RSS, la suite `meson test` et le banc de charge mixte, en enregistrant l’architecture et le mode exact d’exécution (natif `x86_64`, natif `arm64`, ou émulation QEMU — jamais confondus) :
+
+```sh
+# Mesure sobre mono-thread (-j 1) incluant la construction du .deb natif :
+python3 tools/measure-platform.py --jobs 1 --build-deb --benchmark=smoke
 ```
 
 Les tests Meson couvrent notamment le rendu, les modèles, l’ORM composable, les migrations, l’autorisation transversale, les tâches différées, les médias, l’i18n, l’observabilité corrélée, le durcissement multi-instance, le banc de charge (`--smoke`), l’application autonome et, si la démo est activée, les formulaires et les lectures asynchrones de l’administration. Par défaut, un test réussi n’atteste pas que le déploiement Compose ou toutes les variantes PostgreSQL et Chromium ont été exécutés.
@@ -35,6 +46,23 @@ Mesures de référence relevées sur Debian 13 (trixie `amd64`, ValaReborn 1.0.0
 | `JobQueue` vidage travailleur (`n=25`) | `410,8 job/s` · exéc. moy `538 µs` | `600,7 job/s` · exéc. moy `250 µs` |
 
 Ces chiffres servent de base de comparaison reproductible d’une version à l’autre ; ils ne remplacent pas un essai de capacité sur le matériel et le jeu de données de production.
+
+### Mesures natives ARM64 (`aarch64`, ARM Neoverse-N1, matériel modeste `-j1`)
+
+Relevées nativement (sans émulation QEMU) dans Debian 13 (trixie `arm64`, conteneur bridé `--cpus=1 --memory=900m`, `Vala 0.56.18`, `GCC 14.2.0`, `Meson 1.7.0`, `SQLite 3.46.1`, `buildtype=debugoptimized`, `jobs=1`) via `tools/measure-platform.py` :
+
+| Mesure (`native-arm64`, `-j1`) | Valeur relevée |
+| --- | --- |
+| Build bibliothèque SSR seule (sans Wasm) | `42,27 s` (`setup 1,03 s` + `compile 41,23 s`) |
+| Construction `valareborn_1.0.0_arm64.deb` (`release`, `-j1`) | `40,90 s` (`390 Kio`, validé sans sources dans Debian 13 vierge) |
+| Build complet (démo WebAssembly + tests) | `78,14 s` (`setup 1,06 s` + `compile 77,07 s`) |
+| Démarrage HTTP `valareborn-demo` (`/a-propos/` → `200`) | `36,52 ms` |
+| Mémoire RSS (`valareborn-demo`, après 20 requêtes) | `11,87 Mio` (`12 156 Kio`, pic HWM identique) |
+| Suite `meson test` (`-j1`, 16/16 dont `testing-integration`, `standalone-app` et `vim-plugin` avec Vim 9.1) | `90,85 s` (`0,04 s` pour `tests/app_test.vala` d’un projet généré) |
+| Banc de charge mixte SQLite — HTTP SSR + JSON (`n=60`) | `956,6 req/s` · p50 `1,04 ms` · p95 `1,53 ms` |
+| Banc de charge mixte SQLite — Circuits privés SQL (`n=30`) | `225,3 ev/s` · p50 `4,00 ms` · p95 `5,89 ms` · tx moy `3 750,5 µs` (rendu `2,9 %`) |
+| Banc de charge mixte SQLite — `JobQueue` enfilage (`n=25`) | `181,4 job/s` · p50 `5,41 ms` · p95 `6,64 ms` |
+| Banc de charge mixte SQLite — `JobQueue` vidage (`n=25`) | `103,4 job/s` · exéc. moy `2 710,8 µs` |
 
 ## Valider une version du framework
 

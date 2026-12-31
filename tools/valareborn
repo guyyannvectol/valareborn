@@ -57,6 +57,9 @@ foreach page : ['home', 'counter', 'form']
 endforeach
 configure_file(output: 'valareborn-reload', configuration: {'reload': 1})
 executable('vr-app', 'main.vala', pages, dependencies: vr, vala_args: vala_args)
+app_test = executable('vr-app-test', 'tests/app_test.vala', 'main.vala', pages,
+  dependencies: vr, vala_args: vala_args + ['-D', 'VR_TEST_BUILD'])
+test('app', app_test)
 """,
     "pages/home.vr": """\
 @component HomePage
@@ -113,6 +116,31 @@ executable('vr-app', 'main.vala', pages, dependencies: vr, vala_args: vala_args)
 """,
     "main.vala": r'''using ValaReborn;
 
+public ValaReborn.Application create_app () throws Error {
+    var app = new ValaReborn.Application ();
+    var schema = new FormSchema ();
+    schema.add_text ("nom", "Nom", 80);
+    HomePage.register (app);
+    CounterPage.register (app);
+    unowned ValaReborn.Application rendering = app;
+    app.add_route ("/formulaire/", { "GET", "HEAD", "POST" }, request => {
+        FormResult? result = null;
+        if (request.message.get_method () == "POST") {
+            uint status;
+            var data = FormData.read (request.message, out status);
+            if (data == null) {
+                request.message.set_status (status, null);
+                return;
+            }
+            result = schema.bind (data);
+        }
+        rendering.respond_page (request.message, "Formulaire", new ValaReborn.Mount (new FormPage (result)),
+            RenderMode.STATIC, result != null && !result.valid ? 422 : 200);
+    });
+    return app;
+}
+
+#if !VR_TEST_BUILD
 int main () {
     int port;
     if (!int.try_parse (Environment.get_variable ("PORT") ?? "8080", out port) || port < 1 || port > 65535) {
@@ -120,28 +148,9 @@ int main () {
         return 1;
     }
 
-    var app = new ValaReborn.Application ();
-    var schema = new FormSchema ();
-    schema.add_text ("nom", "Nom", 80);
     try {
+        var app = create_app ();
         var development = Development.from_environment (app);
-        HomePage.register (app);
-        CounterPage.register (app);
-        unowned ValaReborn.Application rendering = app;
-        app.add_route ("/formulaire/", { "GET", "HEAD", "POST" }, request => {
-            FormResult? result = null;
-            if (request.message.get_method () == "POST") {
-                uint status;
-                var data = FormData.read (request.message, out status);
-                if (data == null) {
-                    request.message.set_status (status, null);
-                    return;
-                }
-                result = schema.bind (data);
-            }
-            rendering.respond_page (request.message, "Formulaire", new ValaReborn.Mount (new FormPage (result)),
-                RenderMode.STATIC, result != null && !result.valid ? 422 : 200);
-        });
         app.listen ((uint) port);
         if (development != null)
             development.await_publication ();
@@ -157,6 +166,58 @@ int main () {
         return 1;
     }
     return 0;
+}
+#endif
+''',
+    "tests/app_test.vala": r'''using ValaReborn;
+using ValaReborn.Testing;
+
+private void test_home_and_counter () {
+    try {
+        var server = new TestServer (create_app ());
+        var client = server.client ();
+
+        var home = client.get ("/");
+        assert_cmpuint (home.status, CompareOperator.EQ, 200);
+        assert_true (home.contains ("<h1>Bienvenue dans ValaReborn</h1>"));
+
+        var counter = client.get ("/compteur/");
+        assert_cmpuint (counter.status, CompareOperator.EQ, 200);
+        assert_true (counter.contains ("<output>0</output>"));
+
+        var missing = client.get ("/introuvable/");
+        assert_cmpuint (missing.status, CompareOperator.EQ, 404);
+
+        server.stop ();
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+}
+
+private void test_form_validation () {
+    try {
+        var server = new TestServer (create_app ());
+        var client = server.client ();
+
+        var empty = client.post_form ("/formulaire/", { "nom", "" });
+        assert_cmpuint (empty.status, CompareOperator.EQ, 422);
+        assert_true (empty.contains ("Champ obligatoire : Nom"));
+
+        var valid = client.post_form ("/formulaire/", { "nom", "Camille" });
+        assert_cmpuint (valid.status, CompareOperator.EQ, 200);
+        assert_true (valid.contains ("Bonjour, Camille !"));
+
+        server.stop ();
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+}
+
+int main (string[] args) {
+    Test.init (ref args);
+    Test.add_func ("/app/home-and-counter", test_home_and_counter);
+    Test.add_func ("/app/form-validation", test_form_validation);
+    return Test.run ();
 }
 ''',
     "README.md": """\
@@ -181,6 +242,16 @@ remet à zéro l’état du compteur serveur.
 
 Arrêtez avec `Ctrl+C`. Pour changer de port : `PORT=9000 valareborn run`.
 Pour lancer sans rechargement : `valareborn run --no-reload`.
+
+## Tests en Vala
+
+Un exemple de test HTTP en Vala est prêt dans `tests/app_test.vala` (utilisant
+`ValaReborn.Testing.TestServer` et `TestClient`) :
+
+```sh
+meson setup build --wrap-mode=nodownload # si build/ n’existe pas encore
+meson test -C build --print-errorlogs
+```
 
 Pour travailler avec les sources du framework, consultez le
 [guide d’installation avancé](https://valareborn.com/docs/installation/#developper-avec-un-sous-projet).

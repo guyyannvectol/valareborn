@@ -21,7 +21,7 @@ framework = static_library('valareborn',
   'src/development.vala', 'src/model_snapshot.vala', 'src/public_accounts.vala', 'src/account_mail.vala',
   'src/circuits.vala', 'src/private_circuits.vala', 'src/admin_policy.vala', 'src/column_change.vala',
   'src/migration_plan.vala', 'src/authorization.vala', 'src/jobs.vala', 'src/media.vala', 'src/i18n.vala',
-  'src/observability.vala',
+  'src/observability.vala', 'src/testing.vala',
   runtime_resources,
   dependencies: core_dependencies,
   include_directories: include_directories('.'),
@@ -151,6 +151,9 @@ if build_tests
   core_test = executable('core-test', 'tests/core.vala', 'examples/local_list_logic.vala',
     dependencies: valareborn_dep, vala_args: ['--pkg=posix'])
   test('core', core_test)
+  testing_integration = executable('testing-integration', 'tests/testing_integration.vala',
+    dependencies: valareborn_dep)
+  test('testing-integration', testing_integration)
   python = find_program('python3')
   test_env = ['PYTHONDONTWRITEBYTECODE=1']
   account_pages = []
@@ -201,5 +204,9 @@ if build_tests
   test('dev-sessions', python,
     args: [files('tests/dev_sessions.py'), meson.current_source_dir()],
     env: test_env, timeout: 60,
+  )
+  test('vim-plugin', python,
+    args: [files('editors/vim/test_vim_plugin.py')],
+    env: test_env, timeout: 30,
   )
 endif

@@ -123,21 +123,27 @@ def validate_archive(archive, work):
     assert not (app / "subprojects").exists()
 
 
+SUPPORTED_DEB_ARCHS = ("amd64", "arm64")
+
+
 def validate_deb(package, work):
     release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines()
                    if "=" in line)
     if release.get("ID") != "debian" or release.get("VERSION_ID", "").strip('"') != "13":
         raise RuntimeError("utilisez une instance Debian 13 propre")
-    if output("dpkg", "--print-architecture") != "amd64":
-        raise RuntimeError("utilisez une instance Debian 13 amd64")
+    arch = output("dpkg", "--print-architecture")
+    if arch not in SUPPORTED_DEB_ARCHS:
+        raise RuntimeError(
+            f"utilisez une instance Debian 13 amd64 ou arm64 (architecture détectée : {arch})"
+        )
     if shutil.which("valareborn") or shutil.which("valac"):
         raise RuntimeError("ValaReborn et la chaîne Vala doivent être absents avant le test")
 
     deb_version = output("dpkg-deb", "--field", package, "Version")
     version = deb_version.replace("~", "-", 1)
     assert output("dpkg-deb", "--field", package, "Package") == "valareborn"
-    assert output("dpkg-deb", "--field", package, "Architecture") == "amd64"
-    assert package.name == f"valareborn_{version}_amd64.deb", package.name
+    assert output("dpkg-deb", "--field", package, "Architecture") == arch
+    assert package.name == f"valareborn_{version}_{arch}.deb", package.name
 
     apt_env = {**ENV, "DEBIAN_FRONTEND": "noninteractive"}
     run("apt-get", "update", env=apt_env)
