@@ -243,10 +243,13 @@ def discover_vala_options(root_dir: Path | None = None, extra_packages: list[str
         ]
         for vapi_dir, deps_dir in candidates:
             if (vapi_dir / "valareborn.vapi").is_file():
-                options = [f"--vapidir={vapi_dir}"]
-                if (deps_dir / "valareborn.deps").is_file():
-                    options.append(f"--vapidir={deps_dir}")
-                options.append("--pkg=valareborn")
+                options = [f"--vapidir={vapi_dir}", "--pkg=valareborn"]
+                deps_file = deps_dir / "valareborn.deps"
+                if deps_file.is_file():
+                    for line in deps_file.read_text(encoding="utf-8").splitlines():
+                        dep = line.strip()
+                        if dep and not dep.startswith("#"):
+                            options.append(f"--pkg={dep}")
                 break
     if options and extra_packages:
         for pkg in dict.fromkeys(extra_packages):

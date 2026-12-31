@@ -195,8 +195,9 @@ jobs:
                 meson compile -C /home/vr/build
                 python3 -B /out/run_bench.py
               "
+              chmod 0644 /out/arm64-debian13-pg17-benchmark.json
+              rm -f /out/run_bench.py
             '
-          rm -f "$RUNNER_TEMP/arm64-bench/run_bench.py"
 
       - name: Publier l’artefact de mesure ARM64 PostgreSQL 17
         uses: actions/upload-artifact@v7
