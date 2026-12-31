@@ -156,16 +156,21 @@ def add_factory_page(app):
                      encoding="utf-8")
     (app / "pages" / "factory.vr").write_text(FACTORY_PAGE, encoding="utf-8")
     main = app / "main.vala"
-    source = main.read_text(encoding="utf-8").replace("        CounterPage.register (app);\n", """\
-        CounterPage.register (app);
-        var visits = new VisitCounter ();
-        FactoryPage.register (app, request => {
-            int number;
-            if (!int.try_parse (request.param ("number") ?? "", out number))
-                return null;
-            return new FactoryPage (number, visits);
-        });
-""")
+    source = main.read_text(encoding="utf-8")
+    target = "        CounterPage.register (app);\n"
+    if target not in source:
+        target = "    CounterPage.register (app);\n"
+    assert target in source, "CounterPage.register introuvable dans main.vala"
+    indent = target[:len(target) - len(target.lstrip(" "))]
+    source = source.replace(target, f"""{indent}CounterPage.register (app);
+{indent}var visits = new VisitCounter ();
+{indent}FactoryPage.register (app, request => {{
+{indent}    int number;
+{indent}    if (!int.try_parse (request.param ("number") ?? "", out number))
+{indent}        return null;
+{indent}    return new FactoryPage (number, visits);
+{indent}}});
+""", 1)
     main.write_text(source + """
 class VisitCounter : GLib.Object {
     private int visits;
@@ -450,6 +455,7 @@ def run(source, meson, directory, node=None):
     subprocess.run([meson, "setup", "build", "--wrap-mode=nodownload",
                      "-Dvalareborn:wasi_sysroot=/nonexistent"], cwd=app, check=True)
     subprocess.run([meson, "compile", "-C", "build"], cwd=app, check=True)
+    subprocess.run([meson, "test", "-C", "build", "--print-errorlogs"], cwd=app, check=True)
     check_http(app, cli=source / "tools" / "valareborn", reload=True, node=node, factory=True)
     if sys.platform.startswith("linux"):
         check_recreated_project(app, source / "tools" / "valareborn")
