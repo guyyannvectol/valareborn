@@ -457,7 +457,7 @@ def run(source, meson, directory, node=None):
     assert Path(vim_path).resolve() == (source / "editors" / "vim").resolve(), vim_path
 
     # valareborn test prepares build/ if absent, compiles and runs Meson tests.
-    subprocess.run([cli, "test", "-j", "1"], cwd=app, check=True)
+    subprocess.run([cli, "test"], cwd=app, check=True)
     subprocess.run([meson, "configure", "build", "-Dvalareborn:wasi_sysroot=/nonexistent"], cwd=app, check=True)
     subprocess.run([cli, "test", "app", "-j", "1"], cwd=app, check=True)
     bad_jobs = subprocess.run([cli, "test", "-j", "0"], cwd=app, capture_output=True, text=True)

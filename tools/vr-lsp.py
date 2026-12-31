@@ -665,7 +665,7 @@ def analyze_context(
 class VlsBridge:
     """Lazy, lightweight JSON-RPC bridge to vala-language-server for projected .vr pages."""
 
-    def __init__(self, vls_cmd: list[str], timeout: float = 5.0):
+    def __init__(self, vls_cmd: list[str], timeout: float = 15.0):
         self.vls_cmd = vls_cmd
         self.timeout = timeout
         self.proc: subprocess.Popen[bytes] | None = None
