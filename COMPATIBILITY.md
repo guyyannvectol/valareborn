@@ -1,8 +1,8 @@
-# Compatibilité, garanties de reprise et politique de stabilité (v1.1.0)
+# Compatibilité, garanties de reprise et politique de stabilité (v1.2.0)
 
 Ce document fixe la matrice de compatibilité vérifiée, les garanties explicites
 de reprise et de mise à niveau ainsi que la politique de versionnement
-sémantique et de dépréciation en vigueur pour **ValaReborn 1.1.0** et la série
+sémantique et de dépréciation en vigueur pour **ValaReborn 1.2.0** et la série
 `1.x`.
 
 ## Matrice de compatibilité (Debian 13 / Trixie)

@@ -37,9 +37,14 @@ Pour lancer les tests d’intégration en Vala générés dans `tests/app_test.v
 (`ValaReborn.Testing`) :
 
 ```sh
-meson setup build --wrap-mode=nodownload # si build/ n’existe pas encore
-meson test -C build --print-errorlogs
+valareborn test
+# ou un test ciblé / parallélisme borné sur matériel modeste :
+valareborn test app -j 1
 ```
+
+Le paquet Debian embarque également le plugin Vim/Neovim et le serveur LSP
+léger `.vr` (`/usr/share/valareborn/vim`, chemin affiché par
+`valareborn vim-path`).
 
 Ouvrez l’adresse affichée (par défaut <http://127.0.0.1:8080/>), puis essayez
 le formulaire. L’application utilise la bibliothèque installée et ne requiert
