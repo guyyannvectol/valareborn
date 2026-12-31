@@ -122,6 +122,7 @@ def validate_archive(archive, work):
     pc, = prefix.rglob("valareborn.pc")
     env["PKG_CONFIG_PATH"] = os.pathsep.join(filter(None, (str(pc.parent), env.get("PKG_CONFIG_PATH"))))
     run(cli, "new", app.name, cwd=work, env=env)
+    run(cli, "check", cwd=app, env=env)
     run(cli, "test", "app", "-j", "1", cwd=app, env=env)
     sys.path.insert(0, str(source / "tests"))
     from standalone_app import check_http
@@ -172,6 +173,7 @@ def validate_deb(package, work):
 
     run("valareborn", "new", "mon-app", cwd=work)
     app = work / "mon-app"
+    run("valareborn", "check", cwd=app, env=ENV)
     run("valareborn", "test", "app", "-j", "1", cwd=app, env=ENV)
     sys.path.insert(0, str(ROOT / "tests"))
     from standalone_app import check_http, check_recreated_project

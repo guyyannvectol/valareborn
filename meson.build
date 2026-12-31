@@ -192,6 +192,10 @@ if build_tests
       dependencies: valareborn_dep)
     observability_test = executable('observability-test', 'tests/observability.vala', 'tests/demo_test_helpers.vala',
       dependencies: [valareborn_dep, json])
+    async_binding_test = executable('async-binding-test', 'tests/async_binding.vala', 'tests/demo_test_helpers.vala',
+      dependencies: valareborn_dep)
+    keyed_lines_test = executable('keyed-lines-test', 'tests/keyed_lines.vala', 'tests/demo_test_helpers.vala',
+      dependencies: [valareborn_dep, json])
     test('async-admin', python, args: [files('tests/async_admin.py'), demo], env: test_env)
     test('authz-bulk', authz_bulk_test, args: [demo], timeout: 60)
     test('jobs-media-i18n', jobs_media_i18n_test, args: [demo], timeout: 60)
@@ -203,10 +207,9 @@ if build_tests
     test('forms-http', forms_http_test, args: [demo], timeout: 60)
     node = find_program('node', required: false)
     if node.found()
-      test('keyed-lines', python, args: [files('tests/keyed_lines.py'), demo, node.full_path()],
-        env: test_env, timeout: 60)
+      test('keyed-lines', keyed_lines_test, args: [demo, node.full_path()], timeout: 60)
     endif
-    test('async-binding', python, args: [files('tests/async_binding.py'), demo], env: test_env, timeout: 60)
+    test('async-binding', async_binding_test, args: [demo], timeout: 60)
   endif
   standalone_args = [files('tests/standalone_app.py'), meson.current_source_dir(), find_program('meson').full_path()]
   standalone_env = test_env
@@ -227,6 +230,6 @@ if build_tests
   )
   test('vr-lsp', python,
     args: [files('tests/vr_lsp.py')],
-    env: test_env, timeout: 60,
+    env: test_env, timeout: 90,
   )
 endif

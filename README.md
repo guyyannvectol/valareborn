@@ -34,12 +34,14 @@ valareborn run
 ```
 
 Pour lancer les tests d’intégration en Vala générés dans `tests/app_test.vala`
-(`ValaReborn.Testing`) :
+(`ValaReborn.Testing`), vérifier les pages `.vr` ou ajouter une nouvelle page :
 
 ```sh
 valareborn test
 # ou un test ciblé / parallélisme borné sur matériel modeste :
 valareborn test app -j 1
+valareborn check
+valareborn add-page a_propos --title "À propos"
 ```
 
 Le paquet Debian embarque également le plugin Vim/Neovim et le serveur LSP
