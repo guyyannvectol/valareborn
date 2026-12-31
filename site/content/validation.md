@@ -1,12 +1,23 @@
 ## Tester pendant le développement
 
-Pour votre propre application, ajoutez les tests à votre projet Meson et exécutez `meson test -C build --print-errorlogs`. Vérifiez aussi le parcours dans un navigateur : le code serveur, le runtime et le cache WebAssembly ne s’exécutent pas dans le même environnement.
+Pour votre propre application, écrivez vos tests HTTP et base de données directement en Vala avec `ValaReborn.Testing` (`TestServer`, `TestClient`, `TempSqliteDatabase`, `TestPostgresDatabase`) et exécutez `meson test -C build --print-errorlogs` (ou un test ciblé : `meson test -C build app --print-errorlogs`). Les projets créés avec `valareborn new` incluent déjà `tests/app_test.vala`. Vérifiez aussi le parcours dans un navigateur : le code serveur, le runtime et le cache WebAssembly ne s’exécutent pas dans le même environnement.
 
 Dans le dépôt de ValaReborn, configurez la démo et les tests selon votre [installation](/docs/installation/), puis :
 
 ```sh
 meson compile -C build
 meson test -C build --print-errorlogs
+# Exemple ciblé sur le scénario d’intégration en Vala pur :
+meson test -C build testing-integration --print-errorlogs
+```
+
+## Mesurer sur matériel cible (`x86_64` ou `ARM64`)
+
+Le script `tools/measure-platform.py` mesure séparément le temps de compilation SSR et complet, le démarrage HTTP, la mémoire RSS, la suite `meson test` et le banc de charge mixte, en enregistrant l’architecture et le mode exact d’exécution (natif `x86_64`, natif `arm64`, ou émulation QEMU — jamais confondus) :
+
+```sh
+# Mesure sobre mono-thread (-j 1) incluant la construction du .deb natif :
+python3 tools/measure-platform.py --jobs 1 --build-deb --benchmark=smoke
 ```
 
 Les tests Meson couvrent notamment le rendu, les modèles, l’ORM composable, les migrations, l’autorisation transversale, les tâches différées, les médias, l’i18n, l’observabilité corrélée, le durcissement multi-instance, le banc de charge (`--smoke`), l’application autonome et, si la démo est activée, les formulaires et les lectures asynchrones de l’administration. Par défaut, un test réussi n’atteste pas que le déploiement Compose ou toutes les variantes PostgreSQL et Chromium ont été exécutés.

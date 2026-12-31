@@ -127,15 +127,77 @@ Installez [Kate](https://kate-editor.org/get-it/) et VLS dans le même environne
 
 Redémarrez le serveur de langage depuis le menu LSP, puis testez « Aller à la définition ». Vérifiez que le processus Kate voit aussi `meson` dans son `PATH`.
 
-## Neovim
+## Vim et Neovim
 
-Avec Neovim ≥ 0.11.3 et [nvim-lspconfig](https://github.com/neovim/nvim-lspconfig) installé, ajoutez ceci à `init.lua` :
+Le dépôt inclut une intégration légère et autonome dans `editors/vim/` (sans
+Node.js ni CoC), utilisable en local comme en SSH sur `x86_64` et `ARM64` :
 
-```lua
-vim.lsp.enable("vala_ls")
+- détection automatique de type et coloration syntaxique pour `.vala`, `.vapi`
+  et `.vr` (directives `@component`/`@page`/`@rendermode`, blocs `@if`/`@foreach`,
+  attributs `@onclick`/`@bind*`, `{{ … }}` et `@code { … }`) ;
+- indentation de base (4 espaces) pour `.vala` et `.vr` ;
+- diagnostics du compilateur de pages (`tools/pages.py --check`) et de
+  `meson compile` directement dans la liste `quickfix` ;
+- commandes `:ValaRebornCompile`, `:ValaRebornTest <nom>`, `:ValaRebornCheckVr`,
+  `:ValaRebornDiagnostics`, `:ValaRebornLspStart`, `:ValaRebornLspStop` et
+  `:ValaRebornLspStatus` (raccourcis `<localleader>c`, `<localleader>t`,
+  `<localleader>r`, `<localleader>d`, `<localleader>ls`, `<localleader>lx`) ;
+- client LSP natif sur **Neovim** (`vim.lsp.start`, racine `meson.build`) et
+  support **Vim classique** via [`vim-lsp`](https://github.com/prabirshrestha/vim-lsp),
+  sans CoC ni Node.js ;
+- mode léger sans LSP pour les machines modestes (`lsp = false` ou
+  `let g:valareborn_lsp_enabled = 0`, et `ninja_jobs = 1` ou `2`).
+
+### Installer le plugin Vim / Neovim
+
+```sh
+# Vim classique (paquet natif)
+mkdir -p ~/.vim/pack/valareborn/start
+ln -s /chemin/vers/valareborn/editors/vim ~/.vim/pack/valareborn/start/valareborn
+
+# Neovim (paquet natif)
+mkdir -p ~/.local/share/nvim/site/pack/valareborn/start
+ln -s /chemin/vers/valareborn/editors/vim ~/.local/share/nvim/site/pack/valareborn/start/valareborn
 ```
 
-La configuration `vala_ls` lance `vala-language-server` et cherche la racine Meson. Ouvrez Neovim depuis le projet et utilisez `:checkhealth vim.lsp` pour vérifier que le client est attaché au fichier Vala. Pour Vim, suivez la configuration [coc.nvim ou vim-lsp](https://github.com/vala-lang/vala-language-server#vim-and-neovim).
+Dans `init.lua` (Neovim) :
+
+```lua
+require("valareborn").setup({
+  lsp = true,                 -- false sur machine très modeste
+  autostart = true,           -- false pour démarrer VLS uniquement via :ValaRebornLspStart
+  ninja_jobs = 0,             -- ex. 1 ou 2 si la RAM est limitée
+  check_vr_on_save = false,
+})
+```
+
+Dans `~/.vimrc` (Vim classique sans LSP ou avec `vim-lsp`) :
+
+```vim
+let g:valareborn_lsp_enabled = 0 " passer à 1 avec vim-lsp + vala-language-server
+let g:valareborn_ninja_jobs = 1
+```
+
+### Installer `vala-language-server` sur Debian 13 (`x86_64` et `ARM64`)
+
+Si `vala-language-server` n’est pas empaqueté dans votre dépôt APT, il se
+compile nativement sur `amd64` comme sur `arm64` :
+
+```sh
+sudo apt update
+sudo apt install -y --no-install-recommends \
+  git build-essential valac meson ninja-build pkg-config \
+  libglib2.0-dev libgee-0.8-dev libjsonrpc-glib-1.0-dev libvala-0.56-dev scdoc
+
+git clone https://github.com/vala-lang/vala-language-server.git
+cd vala-language-server
+meson setup build --prefix="$HOME/.local" --buildtype=release
+meson compile -C build -j 2
+meson install -C build
+```
+
+Consultez `editors/vim/README.md` pour tous les détails et la feuille de route
+de la complétion `.vr` partagée via `tools/pages.py` et VLS.
 
 ## Autres éditeurs
 

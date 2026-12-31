@@ -1,16 +1,19 @@
 ## Créer mon premier projet
 
-### Installer ValaReborn sur Debian 13 (amd64)
+### Installer ValaReborn sur Debian 13 (`amd64` et `arm64`)
 
-Téléchargez le paquet `.deb` pour Debian 13 amd64 depuis la
+Pour Debian 13 `amd64`, téléchargez le paquet `.deb` publié depuis la
 [page des versions GitHub](https://github.com/guyyannvectol/valareborn/releases)
-(par exemple [ValaReborn 0.15.0 pour Debian 13 amd64 (.deb)](https://github.com/guyyannvectol/valareborn/releases/download/v0.15.0/valareborn_0.15.0_amd64.deb)).
+(version publiée `1.0.0` : `valareborn_1.0.0_amd64.deb`).
+Pour Debian 13 `arm64` (`aarch64`), le support natif est prêt dans le dépôt
+(`bash tools/package-deb.sh dist`) en attendant la publication des binaires
+`arm64` dans la prochaine version mineure.
 
-Dans le dossier qui contient le paquet téléchargé :
+Dans le dossier qui contient le paquet téléchargé ou construit :
 
 ```sh
 sudo apt update
-sudo apt install ./valareborn_*_amd64.deb
+sudo apt install "./valareborn_*_$(dpkg --print-architecture).deb"
 ```
 
 APT installe aussi les outils Vala et les bibliothèques nécessaires. Vous pouvez
@@ -85,7 +88,15 @@ compteur, est réinitialisé à chaque redémarrage.
 | `pages/home.vr` | HTML de l’accueil, rendu côté serveur. |
 | `pages/counter.vr` | Compteur interactif : le bouton `@onclick="incrementer"` appelle une méthode Vala. |
 | `pages/form.vr` | HTML et logique Vala pour afficher le formulaire et ses résultats. |
-| `main.vala` | Démarrage, déclaration des routes et validation du formulaire. |
+| `main.vala` | Démarrage, fabrique `create_app ()`, déclaration des routes et validation du formulaire. |
+| `tests/app_test.vala` | Tests d’intégration HTTP en Vala avec `ValaReborn.Testing.TestServer` et `TestClient`. |
+
+Exécutez les tests Vala de l’application sans modifier `meson.build` :
+
+```sh
+meson setup build --wrap-mode=nodownload # si build/ n’existe pas encore
+meson test -C build --print-errorlogs
+```
 
 Dans une page `.vr`, le bloc facultatif `@code` contient le Vala et se place
 après le HTML. `{{ expression }}` insère une chaîne Vala échappée dans le texte

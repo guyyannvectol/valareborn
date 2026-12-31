@@ -13,6 +13,7 @@ Tous ces types appartiennent à l’espace de noms `ValaReborn`. Le build Meson 
 | `add_websocket(path, handler)` | Enregistre un `Soup.ServerWebsocketCallback` sur la même origine. |
 | `add_channel(path, group)` | Branche un `ChannelGroup` à un point d’entrée WebSocket. |
 | `listen(port, public_bind = false, public_origin = null)` | Écoute sur la boucle locale par défaut. `public_origin` permet de déclarer l’origine derrière le proxy. |
+| `listen_ephemeral(public_origin = null) → uint`, `stop()`, `bound_port`, `local_url` | Écoute sur `127.0.0.1` avec un port éphémère attribué par le système, expose le port/URL réel et arrête proprement le serveur (circuits et tickets libérés). |
 | `export_static(directory)` | Produit les pages et assets exportables. |
 | `respond(message, status, type, body)`, `respond_bytes(message, status, type, body)` | Méthodes statiques de réponse textuelle ou binaire HTTP. |
 | `render_mode`, `enhanced_navigation`, `pwa`, `default_language`, `logger`, `accept_incoming_request_id` | Mode global (statique), navigation assistée (`true`), PWA (désactivée par défaut), langue par défaut du document (`"fr"`), journal structuré facultatif et acceptation d’un `X-Request-ID` entrant (`true`). |
@@ -120,6 +121,17 @@ Voir [Channels et Redis](/docs/channels/) pour les limites et le cycle de vie du
 | `StructuredLogger`, `LogLevel`, `LogSink` | `StructuredLogger(min_level = INFO, sink = null)`, `StructuredLogger.to_file(path, min_level = INFO)`, `min_level`, `log(level, component, event_name, fields = {}, correlation_id = null)`, `debug(...)`, `info(...)`, `warn(...)`, `error(...)`. Niveaux : `DEBUG`, `INFO`, `WARN`, `ERROR`. |
 | `MetricsRegistry` | `MetricsRegistry(app)`, `set_executor(executor)`, `set_job_queue(queue, db = null)`, `format_prometheus() → string`. Réunit les métriques HTTP, circuits, circuits privés, `DatabaseExecutor` et `JobQueue`. |
 | `DatabaseExecutor` | `DatabaseExecutor(workers = DEFAULT_WORKERS, queue_capacity = DEFAULT_QUEUE_CAPACITY)`, `logger`, `close()`, `format_metrics()`. |
+
+## Tests d’application (`ValaReborn.Testing`)
+
+| Type | Membres |
+| --- | --- |
+| `TestServer` | `TestServer(app, public_origin = null)`, `app`, `port`, `url`, `running`, `client() → TestClient`, `stop()`. Démarre `Application` sur `127.0.0.1` avec un port éphémère et libère proprement ses ressources à l’arrêt. |
+| `TestClient` | `TestClient(base_url)`, `TestClient.for_server(server)`, `base_url`, `follow_redirects`, `timeout_seconds`, `send_origin_header`, `set_header`, `remove_header`, `set_bearer_token`, `clear_headers`, `set_cookie`, `get_cookie`, `clear_cookies`, `request(...)`, `get`, `head`, `delete`, `post_raw`, `post_text`, `post_json`, `post_form`, `put_json`, `patch_json`, `encode_form(fields)`. Pilote le `MainContext` courant sans blocage avec `Soup.Server` ni `DatabaseExecutor`. |
+| `TestResponse` | `status`, `reason`, `raw_body`, `body`, `header(name)`, `header_values(name)`, `content_type()`, `location()`, `cookie(name)`, `is_success()`, `is_redirect()`, `contains(text)`, `is_valid_json()`, `json_string(member)`, `json_int(member)`, `json_bool(member)`, `json_array_length(member = null)`. |
+| `TempSqliteDatabase` | `TempSqliteDatabase(prefix = "vr-test-db")`, `database`, `path`, `directory`, `migrate(changes)`, `cleanup()`. Crée puis supprime automatiquement une base SQLite temporaire isolée. |
+| `TestPostgresDatabase` | `TestPostgresDatabase.is_configured(env_var = "VR_TEST_POSTGRES")`, `from_environment(...)`, `TestPostgresDatabase(dsn, allow_remote = false)`, `database`, `schema_name`, `connection_string`, `migrate(changes)`, `cleanup()`. Refuse par défaut les hôtes distants ou noms de base de production et isole chaque test dans son propre schéma `vr_test_*`. |
+| `TestError` | `INVALID_ARGUMENT`, `UNSAFE_DATABASE`, `TIMEOUT`, `INVALID_JSON`. |
 
 ## Stabilité des API et politique de dépréciation (v1.0.0)
 
