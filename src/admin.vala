@@ -32,7 +32,8 @@ namespace ValaReborn {
         foreach (var field in model.get_columns ())
             create_schema.add_model_field ("field_" + field.name, field);
         app.add_handler (path, (server, message, request_path, query) => {
-            if (request_path != path) {
+            bool is_csv_path = request_path == path + "export.csv";
+            if (request_path != path && !is_csv_path) {
                 message.set_status (404, null);
                 return;
             }
@@ -42,6 +43,19 @@ namespace ValaReborn {
             Observability.set_current_correlation_id (cid);
             try {
                 string method = message.get_method ();
+                bool wants_csv = is_csv_path || (query != null && query.lookup ("export") == "csv");
+                if (wants_csv) {
+                    if (policy == null || !policy.csv_export) {
+                        message.set_status (404, null);
+                        return;
+                    }
+                    if (method != "GET" && method != "HEAD") {
+                        admin_method_not_allowed (message, "GET, HEAD");
+                        return;
+                    }
+                    handle_admin_csv (app, message, database, model, query, auth, relation, policy, method == "GET");
+                    return;
+                }
                 if (method == "GET" || method == "HEAD") {
                     handle_admin_list (app, message, path, database, model, query, auth, relation, relation_label, policy);
                     return;
@@ -77,6 +91,8 @@ namespace ValaReborn {
         public uint status;
         public AccountSession? denied;
         public string? html;
+        public string? csv;
+        public string? csv_filename;
         public string? redirect;
 
         public AdminModelResult (uint status, AccountSession? denied = null, string? html = null,
@@ -86,6 +102,122 @@ namespace ValaReborn {
             this.html = html;
             this.redirect = redirect;
         }
+
+        public AdminModelResult.csv_download (string csv, string filename) {
+            this.status = 200;
+            this.csv = csv;
+            this.csv_filename = filename;
+        }
+    }
+
+    private static void handle_admin_csv (Application app, Soup.ServerMessage message, Database database, Model model,
+                                          HashTable<string, string>? query, AdminAuth auth, ManyToMany? relation,
+                                          AdminModelPolicy policy, bool record_audit) {
+        string? token = AdminAuth.session_token (message);
+        if (!valid_token (token)) {
+            auth.require_login (message);
+            return;
+        }
+        var input = new AdminListQuery (query);
+        if (auth.executor != null && database == auth.database) {
+            app.run_database (message, auth.executor, database,
+                admin_csv_work (model, input, token, relation, policy, record_audit),
+                (message, result, error) => {
+                    if (error != null)
+                        admin_error (message, error);
+                    else
+                        reply_admin_model (message, auth, (AdminModelResult) result);
+                });
+            return;
+        }
+        try {
+            var session = auth.session (message);
+            reply_admin_model (message, auth,
+                load_admin_csv (database, model, input, session, relation, policy, record_audit));
+        } catch (DatabaseError error) {
+            admin_error (message, error);
+        }
+    }
+
+    private static DatabaseWork admin_csv_work (Model model, AdminListQuery query, string token,
+                                                ManyToMany? relation, AdminModelPolicy policy,
+                                                bool record_audit) {
+        return db => load_admin_csv (db, model, query, new AuthStore (db).find_session (token),
+            relation, policy, record_audit);
+    }
+
+    private static AdminModelResult load_admin_csv (Database database, Model model, AdminListQuery query,
+                                                    AccountSession? session, ManyToMany? relation,
+                                                    AdminModelPolicy policy, bool record_audit)
+                                                    throws DatabaseError {
+        if (session == null)
+            return new AdminModelResult (303);
+        if (!session.allows (model.table_name + ".view"))
+            return new AdminModelResult (403, session);
+        if (relation != null && !session.allows (relation.target.table_name + ".view")) {
+            if (query.related_id != "")
+                return new AdminModelResult (403, session);
+            relation = null;
+        }
+        Filter[]? visible = policy.filters (session, "view");
+        if (visible == null)
+            return new AdminModelResult (403, session);
+
+        var fields = model.get_columns ();
+        string[] columns = { "id" };
+        foreach (var field in fields)
+            columns += field.name;
+
+        MembershipFilter[] memberships = {};
+        if (relation != null && query.related_id != "") {
+            int64 target_id;
+            if (!parse_decimal (query.related_id, out target_id) || target_id <= 0)
+                throw new DatabaseError.INVALID_VALUE ("Identifiant de filtre invalide");
+            memberships += new MembershipFilter (relation, target_id);
+        }
+        if ((query.column != "" && !(query.column in columns)) || !(query.order in columns))
+            throw new DatabaseError.INVALID_VALUE ("Colonne inconnue");
+        if (query.direction != "asc" && query.direction != "desc")
+            throw new DatabaseError.INVALID_VALUE ("Sens du tri invalide");
+        if (!query.value.validate ())
+            throw new DatabaseError.INVALID_VALUE ("Valeur de filtre invalide");
+
+        Filter[] filters = visible;
+        if (query.column != "" && query.value != "")
+            filters += new EqualFilter (query.column, query.value);
+
+        var csv = new StringBuilder ();
+        for (int i = 0; i < columns.length; i++) {
+            if (i != 0)
+                csv.append_c (',');
+            csv.append (AdminModelPolicy.escape_csv_cell (columns[i]));
+        }
+        csv.append ("\r\n");
+
+        int exported = 0;
+        int remaining = policy.csv_max_rows;
+        while (remaining > 0) {
+            int batch_size = int.min (1000, remaining);
+            var batch = model.list_with_memberships_where (database, memberships, {}, batch_size, exported,
+                filters, query.order, query.direction == "desc");
+            for (uint r = 0; r < batch.length; r++) {
+                var row = batch[r];
+                for (int c = 0; c < columns.length; c++) {
+                    if (c != 0)
+                        csv.append_c (',');
+                    csv.append (AdminModelPolicy.escape_csv_cell (row.get (c)));
+                }
+                csv.append ("\r\n");
+                exported++;
+            }
+            if (batch.length < batch_size)
+                break;
+            remaining -= (int) batch.length;
+        }
+
+        if (record_audit && policy.audit)
+            AdminAudit.append_export (database, session, model, exported);
+        return new AdminModelResult.csv_download (csv.str, model.table_name + ".csv");
     }
 
     private static void handle_admin_list (Application app, Soup.ServerMessage message, string path,
@@ -150,7 +282,12 @@ namespace ValaReborn {
     }
 
     private static void reply_admin_model (Soup.ServerMessage message, AdminAuth auth, AdminModelResult result) {
-        if (result.html != null)
+        if (result.csv != null) {
+            message.get_response_headers ().replace ("X-Content-Type-Options", "nosniff");
+            message.get_response_headers ().replace ("Content-Disposition",
+                "attachment; filename=\"%s\"".printf (result.csv_filename ?? "export.csv"));
+            Application.respond (message, result.status, "text/csv; charset=utf-8", result.csv);
+        } else if (result.html != null)
             Application.respond (message, result.status, "text/html; charset=utf-8", result.html);
         else if (result.redirect != null)
             admin_redirect (message, result.redirect);
@@ -506,6 +643,17 @@ namespace ValaReborn {
         }
         admin_filter (html, path, columns, labels, column, value, order, direction,
             relation == null ? null : relation_label, choices, relation_label_index, related_id);
+        if (policy != null && policy.csv_export) {
+            var export_query = new StringBuilder ();
+            if (column != "" && value != "")
+                export_query.append_printf ("column=%s&amp;value=%s&amp;",
+                    Uri.escape_string (column), Uri.escape_string (value, null, false));
+            if (related_id != "")
+                export_query.append_printf ("related_id=%s&amp;", related_id);
+            export_query.append_printf ("order=%s&amp;direction=%s", Uri.escape_string (order), direction);
+            html.append_printf ("<p><a href=\"%sexport.csv?%s\" data-vr-full-load>Exporter en CSV</a></p>",
+                path, export_query.str);
+        }
         var available_bulk = new GenericArray<AdminBulkAction> ();
         if (policy != null) {
             for (uint b = 0; b < policy.bulk_actions.length; b++) {

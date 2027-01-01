@@ -125,30 +125,42 @@ private void check_preparation_parity (TestClient client, string node) throws Er
     assert_cmpuint (wasm_resp.status, CompareOperator.EQ, 200);
     assert_true ((wasm_resp.content_type () ?? "").has_prefix ("application/wasm"));
 
-    // Collect HTML after each step on Server.
-    int[] steps = { 2, 1, 1, 1, 1, 2 };
+    // Collect HTML after each step on Server (both @onclick and @bind:input with HTML/UTF-8 text).
+    // Event IDs in PreparationParity: 1 = @bind:input="note", 2 = @onclick="pack", 3 = @onclick="unpack".
+    int[] step_events = { 3, 2, 1, 2, 2, 1, 2, 3, 1 };
+    string[] step_payloads = { "", "", "Urgent <café> & \"urgent\"", "", "", "Note finale 🌱", "", "", "" };
     string[] server_views = {};
     var ws = client.connect_websocket ("/_vr/socket?" + ticket);
     try {
         ws.send_text (server_id + ":0");
         string f0 = ws.receive_text ();
         server_views += f0.substring (f0.index_of_char ('\n') + 1);
-        foreach (int ev in steps) {
-            ws.send_text ("%s:%d".printf (server_id, ev));
+        for (int i = 0; i < step_events.length; i++) {
+            string msg = step_payloads[i] == ""
+                ? "%s:%d".printf (server_id, step_events[i])
+                : "%s:%d:%s".printf (server_id, step_events[i], step_payloads[i]);
+            ws.send_text (msg);
             string fn = ws.receive_text ();
             server_views += fn.substring (fn.index_of_char ('\n') + 1);
         }
     } finally {
         ws.close ();
     }
+    assert_true ("Urgent &lt;café&gt; &amp; &quot;urgent&quot;" in server_views[3]);
+    assert_true ("<p data-vr-note>Note finale 🌱</p>" in server_views[6]);
+    assert_false ("data-vr-note" in server_views[9]);
 
     // Build JSON payload for Node WebAssembly parity check.
     var builder = new Json.Builder ();
     builder.begin_object ();
     builder.set_member_name ("initial").add_string_value (initial_state);
     builder.set_member_name ("steps").begin_array ();
-    foreach (int ev in steps)
-        builder.add_int_value (ev);
+    for (int i = 0; i < step_events.length; i++) {
+        builder.begin_object ();
+        builder.set_member_name ("event").add_int_value (step_events[i]);
+        builder.set_member_name ("payload").add_string_value (step_payloads[i]);
+        builder.end_object ();
+    }
     builder.end_array ();
     builder.set_member_name ("expected").begin_array ();
     foreach (string view in server_views)
@@ -179,7 +191,7 @@ private void check_preparation_parity (TestClient client, string node) throws Er
         assert.equal(api.vr_text_validate(state), 1);
         assert.equal(read(api.vr_text_view(state)), expected[0]);
         for (let i = 0; i < steps.length; i++) {
-            state = api.vr_text_dispatch(state, steps[i], put(""));
+            state = api.vr_text_dispatch(state, steps[i].event, put(steps[i].payload));
             assert.notEqual(state, 0);
             assert.equal(read(api.vr_text_view(state)), expected[i + 1]);
         }

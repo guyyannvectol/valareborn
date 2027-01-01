@@ -364,12 +364,84 @@ def check_wasm(page, port, log, node):
     wait_for(lambda: "le WebAssembly automatique attend une interpolation" in log_text(log))
     assert mixed_module in request(port, "GET", "/")
 
+    # Automatic WebAssembly with string field, @bind:input, @bind:after, @bind checkbox, @onsubmit and @if note != "".
+    bound_wasm = """\
+@component HomePage
+@page "/"
+@rendermode InteractiveWebAssembly
+
+<form @onsubmit="save">
+  <label>Note <input type="text" @bind:input="note" @bind:after="bump"></label>
+  <label><input type="checkbox" @bind="urgent"> Urgent</label>
+  <button type="submit">Enregistrer</button>
+</form>
+<output>{{ edits.to_string () }} — {{ urgent ? "Urgent" : "Normal" }}</output>
+@if note != ""
+<p class="preview">{{ note }}</p>
+@else
+<p class="empty">Vide</p>
+@endif
+<p class="saved">{{ saved }}</p>
+
+@code {
+    private int edits = 0;
+    private bool urgent = false;
+    private string note = "";
+    private string saved = "aucune";
+
+    private void bump () {
+        edits++;
+    }
+
+    private void save (string payload) {
+        saved = note;
+    }
+}
+"""
+    page.write_text(bound_wasm, encoding="utf-8")
+    wait_for(lambda: '<p class="empty">Vide</p>' in request(port, "GET", "/"))
+    bound_html = request(port, "GET", "/")
+    assert 'data-vr-mode="wasm"' in bound_html
+    assert 'data-vr-bind="input"' in bound_html
+    assert 'data-vr-bind="change"' in bound_html
+    bound_module = run_scalar_module(node, port, bound_html, """
+        assert.ok(initial.startsWith("valareborn-fields:edits=int,urgent=bool,note=string,saved=string:"));
+        assert.equal(api.vr_text_validate(put("valareborn-fields:edits=int,urgent=bool,note=string,saved=string:0,0,99:ab,0:")), 0);
+        assert.equal(api.vr_text_validate(put("valareborn-fields:edits=int,urgent=bool,note=string,saved=string:0,0,01:a,0:")), 0);
+        assert.equal(api.vr_text_validate(put(initial + "extra")), 0);
+        let state = put(initial);
+        assert.match(view(state), /<p class="empty">Vide<\\/p>/);
+        // Event 1: @onsubmit="save", Event 2: @bind:input="note" + @bind:after="bump", Event 3: @bind="urgent"
+        state = api.vr_text_dispatch(state, 2, put("Café, <A & B>"));
+        assert.notEqual(state, 0);
+        let html = view(state);
+        assert.ok(html.includes("<output>1 — Normal</output>"));
+        assert.ok(html.includes('<p class="preview">Café, &lt;A &amp; B&gt;</p>'));
+        assert.ok(html.includes('value="Café, &lt;A &amp; B&gt;"'));
+        state = api.vr_text_dispatch(state, 3, put("1"));
+        assert.notEqual(state, 0);
+        assert.ok(view(state).includes("<output>1 — Urgent</output>"));
+        assert.ok(view(state).includes(" checked>"));
+        state = api.vr_text_dispatch(state, 1, put(""));
+        assert.notEqual(state, 0);
+        assert.ok(view(state).includes('<p class="saved">Café, &lt;A &amp; B&gt;</p>'));
+        assert.equal(api.vr_text_dispatch(state, 3, put("invalid")), 0);
+    """)
+
+    # Strict diagnostics for mismatched @bind field types in automatic Wasm.
+    page.write_text(bound_wasm.replace('@bind:input="note"', '@bind:input="edits"'), encoding="utf-8")
+    wait_for(lambda: "@bind sur un champ texte attend un champ string" in log_text(log))
+    assert bound_module in request(port, "GET", "/")
+    page.write_text(bound_wasm.replace('@bind="urgent"', '@bind="note"'), encoding="utf-8")
+    wait_for(lambda: "@bind sur une case à cocher attend un champ bool" in log_text(log))
+    assert bound_module in request(port, "GET", "/")
+
     broken = wasm_source.replace("age = 41;", 'GLib.Environment.get_variable ("USER");')
     page.write_text(broken, encoding="utf-8")
     line = broken[:broken.index("GLib.")].count("\n") + 1
     wait_for(lambda: f"pages/home.vr:{line}" in log_text(log))
     home = request(port, "GET", "/")
-    assert mixed_module in home and "age: 18; score: -2147483648; visible: true" in home
+    assert bound_module in home and '<p class="empty">Vide</p>' in home
     pilot = Path(__file__).resolve().parents[1] / "examples" / "preparation.vr"
     page.write_text(pilot.read_text(encoding="utf-8"), encoding="utf-8")
     wait_for(lambda: "<output>0 / 3 — En cours</output>" in request(port, "GET", "/"))

@@ -368,7 +368,8 @@ private ValaReborn.Application demo (bool development) throws Error {
     DeclarativeList.register (app);
     PreparationParity.register (app);
     InteractiveForm.register (app);
-    app.add_page ("/preparation/", "Préparation de commande — ValaReborn", PackingOrder.create_order);
+    app.add_page ("/preparation/", "Préparation de commande — ValaReborn", () =>
+        new PackingOrder (0, 0, "Commande 1042").mount_order ());
     app.add_page ("/lignes/", "Lignes dynamiques — ValaReborn", () =>
         new ValaReborn.Mount (new DynamicPackingOrder (), RenderMode.INTERACTIVE_SERVER));
     app.add_page ("/preparation-parite/", "Parité de préparation — ValaReborn", () => new ValaReborn.Mount (
@@ -584,6 +585,7 @@ private void admin (ValaReborn.Application app) throws Error {
         };
     });
     var tasks_policy = shared_policy.for_admin (tasks, true);
+    tasks_policy.enable_csv_export ();
     tasks_policy.add_bulk_action (new AdminBulkAction ("mark_done", "Marquer comme terminées", "update",
         (db, model, id, session) => {
             return db.query ("UPDATE tasks SET done = 1 WHERE id = $1 AND done = 0 RETURNING id",

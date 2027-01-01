@@ -95,6 +95,32 @@ politique ; un seul identifiant hors périmètre annule tout le lot avec `403`.
 Chaque ligne modifiée reçoit sa propre entrée `bulk:<nom>` dans `vr_admin_audit`.
 La démo expose cette intégration sur `/admin/taches-politique/` et `/api/politique/taches/`.
 
+## Exporter en CSV de façon sécurisée (opt-in)
+
+L’export CSV est désactivé par défaut (`404`). Pour l’activer sur un modèle
+monté avec `AdminModelPolicy`, appelez `policy.enable_csv_export (max_rows)`
+(plafond par défaut : `10 000` lignes, maximum `100 000`) :
+
+```vala
+var tasks_policy = shared_policy.for_admin (tasks, true);
+tasks_policy.enable_csv_export ();
+mount_admin_with_policy (app, "/admin/taches-politique/", database, tasks, auth, tasks_policy);
+```
+
+Les routes `GET <chemin>export.csv` et `GET <chemin>?export=csv` :
+
+- vérifient la session administrateur, la permission `<table_name>.view`, les
+  filtres actifs (`column`, `value`, `related_id`, `order`, `direction`) ainsi
+  que le périmètre par enregistrement (`AdminModelPolicy` / `AccessPolicy`) ;
+- encodent en UTF-8 RFC 4180 (`text/csv; charset=utf-8`, fins de ligne `CRLF`)
+  avec `Content-Disposition: attachment; filename="<table>.csv"`,
+  `Cache-Control: no-store` et `X-Content-Type-Options: nosniff` ;
+- neutralisent automatiquement l’injection de formules tableur (préfixe `'`
+  pour toute cellule commençant par `=`, `+`, `-`, `@`, `\t` ou `\r`, également
+  accessible via `AdminModelPolicy.escape_csv_cell`) ;
+- enregistrent une entrée `export_csv` dans `vr_admin_audit` (si `audit = true`)
+  avec le nombre de lignes exportées et l’identifiant de corrélation `X-Request-ID`.
+
 ## Exécuter les lectures hors de la boucle serveur
 
 `AdminAuth.with_executor` permet aux listes, aux écritures des formulaires, à la connexion et à la déconnexion de s’exécuter dans des threads de travail avec leur propre connexion SQL. Dans la démo, cela est activé par défaut. Une file pleine renvoie `503` et `Retry-After: 1`. Si un formulaire de modèle est refusé avant exécution, la saisie et les relations sont conservées et le bouton **Réessayer** permet de les resoumettre après ce délai. Consultez [la configuration](/docs/configuration/) pour ajuster les travailleurs et la taille de file.

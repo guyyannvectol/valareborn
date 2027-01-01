@@ -838,12 +838,47 @@ Après application de la migration 7, revenir au binaire 0.3.0 ne restaure pas l
 ## Requêtes composables, plans de migration et sauvegardes
 
 `model.query()` renvoie un constructeur immuable `Query` enchaînant `filter`,
-`where`, `with_membership`, `select`, `distinct`, `order` / `order_by`
+`where`, `search`, `with_membership`, `select`, `distinct`, `order` / `order_by`
 (`SortOrder` multi-colonnes), `limit`, `offset`, `page(page, size)` et
 exécutant `list`, `first`, `count`, `exists` ou `aggregate` (avec
 `HavingFilter`). `Filter` propose aussi `Filter.not`, `Filter.compare_columns`
 (y compris sur chemins de clés étrangères), `Filter.between`, `Filter.ilike`,
 `Filter.in_subquery` et `Filter.exists_subquery`.
+
+### Recherche plein texte portable (`FullTextIndex`)
+
+Déclarez un index plein texte sur une ou plusieurs colonnes `TextField` d’un
+modèle et créez-le via une migration additive réversible :
+
+```vala
+var index = new FullTextIndex (articles, "articles_fts", { "title", "body" });
+
+database.migrate ({
+    articles.create_table (1),
+    index.migration (2)
+});
+
+// Recherche classée par pertinence, composable avec Filter et AccessPolicy :
+var hits = articles.query ()
+    .search (index, "guide serveur")
+    .filter (new Filter ("published", "1"))
+    .page (1, 20)
+    .list (database);
+```
+
+- **SQLite** : table virtuelle `FTS5` (`content=<table>`, `content_rowid='id'`,
+  `unicode61`) maintenue automatiquement par déclencheurs `INSERT`/`UPDATE`/`DELETE`,
+  requêtes paramétrées `MATCH` et tri par pertinence `rank` (`bm25`). Si FTS5
+  est absent du binaire SQLite, un repli paramétré `LOWER(...) LIKE ...` prend
+  le relais.
+- **PostgreSQL** : index d’expression `GIN` sur
+  `to_tsvector('simple', coalesce(col, '') || ...)`, filtrage par
+  `plainto_tsquery('simple', $1)` et tri par pertinence `ts_rank_cd`.
+- **Sécurité des requêtes** : `FullTextIndex.sanitize_query (terms)` extrait
+  uniquement les jetons alphanumériques et les protège contre les opérateurs
+  FTS5 (`"`, `*`, `-`, `:`, `OR`, parenthèses) ainsi que toute injection SQL.
+  `index.rebuild (database)` reconstruit l’index SQLite ou vérifie l’index
+  PostgreSQL.
 
 Pour préparer et contrôler une mise à niveau :
 

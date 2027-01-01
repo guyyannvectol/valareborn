@@ -51,13 +51,23 @@ build de cette page n’utilise aucun outil WebAssembly.
 
 ## Sous-ensemble de compilation automatique
 
-- Sans `@state`, le chemin du compteur accepte plusieurs champs `int` ou `bool`,
-  des interpolations `{{ champ.to_string () }}` et des clics sans donnée.
-  Pour un champ `bool`, utilisez aussi `{{ ready ? "Prête" : "En cours" }}`
-  avec deux textes littéraux sans séquences d’échappement. Le moteur échappe
-  les caractères HTML sur le serveur et dans le navigateur.
-  Avec plusieurs champs, renommer ou réordonner les déclarations rend
-  l’ancien état incompatible avec le nouveau module.
+- Sans `@state`, le chemin automatique accepte des champs `int`, `bool` et
+  `string` (avec initialisation littérale simple facultative), des
+  interpolations `{{ texte }}` (échappées pour le HTML),
+  `{{ champ.to_string () }}` (`int` ou `bool`),
+  `{{ ready ? "Prête" : "En cours" }}` (deux textes littéraux sans séquences
+  d’échappement, échappés HTML sur le serveur et dans le navigateur),
+  des conditions `@if booléen` / `@if !booléen` et
+  `@if texte != ""` / `@if texte == ""` avec `@else` / `@endif`, ainsi que les
+  liaisons `@onclick`, `@onsubmit` et `@bind` / `@bind:input` / `@bind:after`
+  (sur `<input>`, `<textarea>` et `<select>` vers un champ `string`, ou
+  `<input type="checkbox">` vers un champ `bool`). Avec plusieurs champs ou des
+  champs `string`, la sérialisation canonique (`valareborn-ints:...`,
+  `valareborn-scalars:...` ou `valareborn-fields:...` préfixé par longueur en
+  octets UTF-8) lie le format aux noms et types déclarés : renommer ou
+  réordonner les champs rejette proprement l’ancien état. La route
+  `/preparation-parite/` vérifie la parité HTML octet pour octet entre
+  `InteractiveServer`, `InteractiveWebAssembly` et `InteractiveAuto`.
 - `@state items v1` déclare un unique tableau mutable `VrListItem[] items`,
   initialement vide. Le type généré a deux champs `string`, `id` et `text`.
   Le nom de collection est un identifiant Vala ; la version comporte 1 à
