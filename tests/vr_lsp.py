@@ -465,6 +465,149 @@ class VrLspTests(unittest.TestCase):
             else:
                 os.environ["VR_VAPIDIR"] = env_backup
 
+    @unittest.skipUnless(
+        shutil.which("vala-language-server") and vr_lsp.discover_vala_options(ROOT),
+        "requires vala-language-server and ValaReborn VAPI",
+    )
+    def test_project_companion_sources_vls_completion_and_definition(self):
+        project_dir = self.tmp_dir / "vls-app"
+        pages_dir = project_dir / "pages"
+        pages_dir.mkdir(parents=True)
+        (project_dir / "meson.build").write_text("project('vlsdemo', 'vala')\n", encoding="utf-8")
+        helper_path = project_dir / "helper.vala"
+        helper_path.write_text(
+            "public class VisitCounter : GLib.Object {\n"
+            "    public string label () { return \"ok\"; }\n"
+            "}\n"
+            "#if !VR_TEST_BUILD\n"
+            "int main () { return 0; }\n"
+            "#endif\n",
+            encoding="utf-8",
+        )
+        companion_path = pages_dir / "companion.vr"
+        companion_path.write_text(
+            "@component Companion\n\n"
+            "<p>{{ greeting () }}</p>\n"
+            "@code {\n"
+            "    public string greeting () {\n"
+            "        return \"bonjour\";\n"
+            "    }\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        active_path = pages_dir / "active.vr"
+        active_uri = active_path.resolve().as_uri()
+        helper_uri = helper_path.resolve().as_uri()
+        companion_uri = companion_path.resolve().as_uri()
+
+        env_backup = os.environ.get("VR_VAPIDIR")
+        opts = vr_lsp.discover_vala_options(ROOT)
+        vapidir = next((o.split("=", 1)[1] for o in opts if o.startswith("--vapidir=")), None)
+        extra: list[str] = []
+        if vapidir and not (Path(vapidir) / "valareborn.deps").is_file():
+            extra.extend(["--pkg=gio-2.0", "--pkg=libsoup-3.0"])
+        if vapidir:
+            os.environ["VR_VAPIDIR"] = vapidir
+        try:
+            client = LspClient(extra, root_dir=project_dir)
+            try:
+                client.initialize(snippet_support=True)
+
+                # 1. Incomplete interpolation completion on symbol declared in helper.vala
+                src_helper_comp, pos_helper_comp = position_of(
+                    "@component ActivePage\n\n"
+                    "<p>{{ counter.|</p>\n"
+                    "@code {\n"
+                    "    private VisitCounter counter = new VisitCounter ();\n",
+                    "|",
+                )
+                client.notify("textDocument/didOpen", {
+                    "textDocument": {"uri": active_uri, "languageId": "vr", "version": 1, "text": src_helper_comp},
+                }, expect_diagnostics=True)
+                comp_helper = client.request("textDocument/completion", {
+                    "textDocument": {"uri": active_uri},
+                    "position": pos_helper_comp,
+                    "context": {"triggerKind": 2, "triggerCharacter": "."},
+                })["result"]
+                helper_labels = {item["label"] for item in comp_helper["items"]}
+                self.assertIn("label", helper_labels, f"Expected VisitCounter.label in {sorted(helper_labels)[:20]}")
+
+                # 2. Completion on symbol declared in companion .vr page
+                src_comp_vr, pos_comp_vr = position_of(
+                    "@component ActivePage\n\n"
+                    "<p>{{ other.|</p>\n"
+                    "@code {\n"
+                    "    private Companion other = new Companion ();\n"
+                    "}\n",
+                    "|",
+                )
+                client.notify("textDocument/didChange", {
+                    "textDocument": {"uri": active_uri, "version": 2},
+                    "contentChanges": [{"text": src_comp_vr}],
+                }, expect_diagnostics=True)
+                comp_vr = client.request("textDocument/completion", {
+                    "textDocument": {"uri": active_uri},
+                    "position": pos_comp_vr,
+                    "context": {"triggerKind": 2, "triggerCharacter": "."},
+                })["result"]
+                vr_labels = {item["label"] for item in comp_vr["items"]}
+                self.assertIn("greeting", vr_labels, f"Expected Companion.greeting in {sorted(vr_labels)[:20]}")
+
+                # 3. Definition (gd) jumps into helper.vala and companion.vr (remapped from temp .vala!)
+                src_def, pos_def_helper = position_of(
+                    "@component ActivePage\n\n"
+                    "<p>{{ counter.lab|el () + other.greeting () }}</p>\n"
+                    "@code {\n"
+                    "    private VisitCounter counter = new VisitCounter ();\n"
+                    "    private Companion other = new Companion ();\n"
+                    "}\n",
+                    "|",
+                )
+                client.notify("textDocument/didChange", {
+                    "textDocument": {"uri": active_uri, "version": 3},
+                    "contentChanges": [{"text": src_def}],
+                }, expect_diagnostics=True)
+                locs_helper = client.request("textDocument/definition", {
+                    "textDocument": {"uri": active_uri},
+                    "position": pos_def_helper,
+                })["result"]
+                self.assertTrue(locs_helper, "Expected definition location in helper.vala")
+                self.assertEqual(locs_helper[0]["uri"], helper_uri)
+                self.assertEqual(locs_helper[0]["range"]["start"]["line"], 1)
+
+                # Definition on Companion.greeting () jumps back to pages/companion.vr line 4!
+                _, pos_def_vr = position_of(
+                    "@component ActivePage\n\n"
+                    "<p>{{ counter.label () + other.gree|ting () }}</p>\n"
+                    "@code {\n"
+                    "    private VisitCounter counter = new VisitCounter ();\n"
+                    "    private Companion other = new Companion ();\n"
+                    "}\n",
+                    "|",
+                )
+                locs_vr = client.request("textDocument/definition", {
+                    "textDocument": {"uri": active_uri},
+                    "position": pos_def_vr,
+                })["result"]
+                self.assertTrue(locs_vr, "Expected remapped definition location in pages/companion.vr")
+                self.assertEqual(locs_vr[0]["uri"], companion_uri)
+                self.assertEqual(locs_vr[0]["range"]["start"]["line"], 4)
+
+                # 4. Hover on counter.label () shows Vala signature from helper.vala
+                hover = client.request("textDocument/hover", {
+                    "textDocument": {"uri": active_uri},
+                    "position": pos_def_helper,
+                })["result"]
+                self.assertIsNotNone(hover)
+                self.assertIn("label", json.dumps(hover))
+            finally:
+                client.close()
+        finally:
+            if env_backup is None:
+                os.environ.pop("VR_VAPIDIR", None)
+            else:
+                os.environ["VR_VAPIDIR"] = env_backup
+
 
 if __name__ == "__main__":
     unittest.main()
