@@ -56,6 +56,16 @@ int main (string[] args) {
         return 2;
     }
     try {
+        var limiter = new RateLimiter (1, 60);
+        var registry = new MetricsRegistry (new ValaReborn.Application ());
+        registry.add_rate_limiter ("a\"\n", limiter);
+        limiter.check ("alice");
+        limiter.check ("alice");
+        limiter.clear ();
+        string exported = registry.format_prometheus ();
+        assert_true ("vr_rate_limit_decisions_total{scope=\"a\\\"\\n\",decision=\"allowed\"} 1\n" in exported);
+        assert_true ("vr_rate_limit_decisions_total{scope=\"a\\\"\\n\",decision=\"rejected\"} 1\n" in exported);
+        Environment.set_variable ("VR_TRUSTED_PROXIES", "loopback", true);
         var demo = new DemoServer (args[1], "vr-observability", "VR_TEST_OBSERVABILITY_POSTGRES", true, true);
         demo.account ({ "bootstrap", "admin" }, true);
         demo.account ({ "create", "alice" }, true);
@@ -71,6 +81,7 @@ int main (string[] args) {
             // 1. Request ID propagation: valid echoed, invalid replaced.
             var r_valid = anon.http.get ("/api/demo/projets/atlas/", { "X-Request-ID", "trace-http-001" });
             assert_cmpuint (r_valid.status, CompareOperator.EQ, 200);
+            assert_cmpstr (r_valid.header ("Referrer-Policy"), CompareOperator.EQ, "strict-origin-when-cross-origin");
             assert_cmpstr (r_valid.header ("X-Request-ID"), CompareOperator.EQ, "trace-http-001");
 
             var r_invalid = anon.http.get ("/api/demo/projets/atlas/", { "X-Request-ID", "bad id !!" });

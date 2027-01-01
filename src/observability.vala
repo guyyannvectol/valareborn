@@ -284,6 +284,13 @@ namespace ValaReborn {
      * DatabaseExecutor pool metrics and JobQueue worker/queue metrics in one endpoint.
      */
     public class MetricsRegistry : Object {
+        private HashTable<string, RateLimiter> limiters =
+            new HashTable<string, RateLimiter> (str_hash, str_equal);
+
+        /** Register before serving requests. Reusing a name replaces the previous limiter. */
+        public void add_rate_limiter (string name, RateLimiter limiter) {
+            limiters.insert (name, limiter);
+        }
         private class QueueEntry : Object {
             public JobQueue queue;
             public Database? db;
@@ -314,6 +321,16 @@ namespace ValaReborn {
         public string format_prometheus () throws DatabaseError {
             var output = new StringBuilder ();
             output.append (app.format_http_metrics ());
+            if (limiters.size () > 0) {
+                output.append ("# TYPE vr_rate_limit_decisions_total counter\n");
+                limiters.foreach ((name, limiter) => {
+                    string scope = name.replace ("\\", "\\\\").replace ("\"", "\\\"").replace ("\n", "\\n");
+                    output.append_printf ("vr_rate_limit_decisions_total{scope=\"%s\",decision=\"allowed\"} %s\n",
+                        scope, limiter.allowed_total.to_string ());
+                    output.append_printf ("vr_rate_limit_decisions_total{scope=\"%s\",decision=\"rejected\"} %s\n",
+                        scope, limiter.rejected_total.to_string ());
+                });
+            }
             string private_metrics = app.format_private_circuit_metrics ();
             if (private_metrics != "")
                 output.append (private_metrics);

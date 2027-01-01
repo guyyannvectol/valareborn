@@ -3045,6 +3045,7 @@ private void check_rate_limiter () {
 
             var r3 = client.post_json ("/api/login/", "{}", { "X-Forwarded-For", "198.51.100.10", "Accept", "application/json" });
             assert_cmpuint (r3.status, CompareOperator.EQ, 429);
+            assert (http_rl.allowed_total == 2 && http_rl.rejected_total == 1);
             assert_nonnull (r3.header ("Retry-After"));
             assert_true ("application/json" in (r3.content_type () ?? ""));
             assert_cmpstr (r3.json_string ("error"), CompareOperator.EQ, "Trop de requêtes");
@@ -4341,6 +4342,14 @@ private void check_trusted_proxies () {
     try {
         // 1. CIDR IPv4 / IPv6 matching & validation.
         var loopback = TrustedProxies.loopback ();
+        assert_null (TrustedProxies.parse (null));
+        assert_null (TrustedProxies.parse (" "));
+        assert_true (TrustedProxies.parse ("loopback").is_trusted ("::1"));
+        assert_true (TrustedProxies.parse ("::1, 10.0.0.0/8").is_trusted ("10.0.0.1"));
+        try {
+            TrustedProxies.parse ("::1,invalid");
+            assert_not_reached ();
+        } catch (IOError.INVALID_ARGUMENT error) {}
         assert_true (loopback.is_trusted ("127.0.0.1"));
         assert_true (loopback.is_trusted ("127.0.1.9"));
         assert_true (loopback.is_trusted ("::1"));
