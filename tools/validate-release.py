@@ -242,6 +242,8 @@ def redis(build_dir, work):
                     time.sleep(0.05)
             run(build_dir / "core-test", "-p", "/redis/cache-round-trip",
                 env={**ENV, "VR_TEST_REDIS_PORT": str(port)})
+            run(build_dir / "core-test", "-p", "/redis/rate-limit-round-trip",
+                env={**ENV, "VR_TEST_REDIS_PORT": str(port)})
             env = {**ENV, "VR_REDIS_HOST": "127.0.0.1", "VR_REDIS_PORT": str(port)}
             demo = build_dir / "valareborn-demo"
             first = free_port()

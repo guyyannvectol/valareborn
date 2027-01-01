@@ -39,6 +39,25 @@ Un paramètre occupe un segment entier et accepte les lettres ASCII, les chiffre
 
 `add_page_route` applique la même mécanique à une fabrique de composants. Elle accepte `GET` et `HEAD`, peut lire les paramètres dans `HttpRequest` et peut retourner `null` pour une réponse `404`. Utilisez `add_page` pour les pages destinées à l’export statique.
 
+## Limitation de débit (`RateLimiter`)
+
+Pour protéger une route sensible (connexion, réinitialisation de mot de passe, API) sans dépendance externe, attachez un `ValaReborn.RateLimiter` comme middleware :
+
+```vala
+// Mono-instance en mémoire bornée (5 requêtes par 60 s) :
+var limiter = new ValaReborn.RateLimiter (5, 60);
+// En multi-instance derrière Nginx, partagez les compteurs via Redis :
+// var limiter = new ValaReborn.RateLimiter (5, 60, redis);
+// limiter.trust_forwarded_for = true; // uniquement derrière un proxy de confiance
+
+var login = app.add_route ("/api/login", { "POST" }, request => {
+    request.respond (200, "application/json; charset=utf-8", "{\"ok\":true}");
+});
+login.use (limiter.middleware ("login"));
+```
+
+Le middleware renseigne `X-RateLimit-Limit`, `X-RateLimit-Remaining` et `X-RateLimit-Reset` sur chaque requête, puis répond `429 Too Many Requests` avec `Retry-After` (en JSON si `Accept: application/json`, sinon en texte brut) lorsque le quota est dépassé. Par défaut, la clé utilise `request.principal.identifier` si l’utilisateur est authentifié, ou l’adresse IP du client. En mode Redis, `fail_open = false` (par défaut) applique une politique stricte si Redis est momentanément injoignable.
+
 ## Page `.vr` avec une fabrique typée
 
 Avec `@page` seule, `NomDePage.register (app)` utilise le constructeur sans

@@ -119,6 +119,70 @@ namespace ValaReborn {
                 throw new IOError.INVALID_DATA ("Confirmation de publication attendue");
         }
 
+        private SocketConnection connect_redis_sync (uint timeout) throws Error {
+            var client = new SocketClient ();
+            client.enable_proxy = false;
+            client.timeout = timeout;
+            return client.connect_to_host (host, port, null);
+        }
+
+        private static void send_sync_command (SocketConnection conn, string[] args) throws Error {
+            var request = new StringBuilder ("*%d\r\n".printf (args.length));
+            foreach (var arg in args)
+                request.append_printf ("$%d\r\n%s\r\n", arg.length, arg);
+            size_t written;
+            conn.output_stream.write_all (request.str.data, out written, null);
+        }
+
+        private static string read_sync_line (DataInputStream input) throws Error {
+            size_t length;
+            string? text = input.read_line (out length, null);
+            if (text == null)
+                throw new IOError.CONNECTION_CLOSED ("Redis a fermé la connexion");
+            if (text.has_prefix ("-"))
+                throw new IOError.FAILED ("Redis : " + text.substring (1));
+            return text;
+        }
+
+        internal int64 rate_limit_increment (string full_key, uint window_seconds, out int64 ttl_seconds) throws Error {
+            const string script = "local c = redis.call('INCR', KEYS[1]) "
+                + "if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end "
+                + "local t = redis.call('TTL', KEYS[1]) "
+                + "if t < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]); t = tonumber(ARGV[1]) end "
+                + "return tostring(c) .. ':' .. tostring(t)";
+            var conn = connect_redis_sync (2);
+            var input = new DataInputStream (conn.input_stream);
+            input.newline_type = DataStreamNewlineType.CR_LF;
+            send_sync_command (conn, { "EVAL", script, "1", full_key, window_seconds.to_string () });
+            string header = read_sync_line (input);
+            int len = 0;
+            if (!header.has_prefix ("$") || !int.try_parse (header.substring (1), out len) || len <= 0 || len > 128)
+                throw new IOError.INVALID_DATA ("Réponse Redis inattendue pour rate_limit");
+            var buf = new uint8[len + 2];
+            size_t read;
+            input.read_all (buf, out read, null);
+            if (read != len + 2 || buf[len] != '\r' || buf[len + 1] != '\n')
+                throw new IOError.INVALID_DATA ("Réponse Redis tronquée pour rate_limit");
+            buf[len] = 0;
+            string[] parts = ((string) buf).split (":", 2);
+            int64 count = 0;
+            int64 ttl = 0;
+            if (parts.length != 2 || !int64.try_parse (parts[0], out count) || !int64.try_parse (parts[1], out ttl))
+                throw new IOError.INVALID_DATA ("Format Redis inattendu pour rate_limit");
+            ttl_seconds = ttl;
+            return count;
+        }
+
+        internal void rate_limit_reset (string full_key) throws Error {
+            var conn = connect_redis_sync (2);
+            var input = new DataInputStream (conn.input_stream);
+            input.newline_type = DataStreamNewlineType.CR_LF;
+            send_sync_command (conn, { "DEL", full_key });
+            string reply = read_sync_line (input);
+            if (!reply.has_prefix (":"))
+                throw new IOError.INVALID_DATA ("Réponse DEL Redis inattendue");
+        }
+
         internal async void subscribe (string channel, ChannelGroup group, Cancellable cancel) throws Error {
             var redis = yield connect_redis (3, cancel);
             string name = "vr:channels:" + channel;
