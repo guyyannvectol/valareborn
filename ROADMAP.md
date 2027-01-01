@@ -217,6 +217,12 @@ proposés jusqu’à la 1.0.
 - Parité multi-fichiers VLS dans l’extension **`ValaReborn Pages 1.1.0`** (`editors/vscodium`, `diagnosticSources` pour diagnostics et complétion VLS avec `-D VR_TEST_BUILD`, validé dans VSCodium avec et sans `VR_TEST_VLS=1`).
 - Règles SemVer 2.0.0 et regroupement des versions mineures formalisées dans `AGENTS.md`.
 
+### 1.6.0 — Recherche plein texte SQL portable, export CSV admin sécurisé et WebAssembly `.vr` enrichi
+- Recherche plein texte SQL portable **`FullTextIndex`** + **`Query.search`** sur **SQLite** (table virtuelle `FTS5` maintenue par déclencheurs + fallback sûr, classement `rank`/`bm25`, `sanitize_query` sans erreur de syntaxe ni injection SQL) et **PostgreSQL** (`to_tsvector('simple', ...)` / `plainto_tsquery('simple', ...)` + index `GIN` via migration additive réversible `FullTextIndex.migration`), composable avec `Filter` et `AccessPolicy` (`tests/core.vala`).
+- Export CSV sécurisé opt-in dans l’administration (**`AdminModelPolicy.enable_csv_export`**, **`AdminModelPolicy.escape_csv_cell`**, routes `export.csv` et `?export=csv`) : contrôle session/permission `<table_name>.view`, filtres actifs et périmètre par enregistrement (`AdminModelPolicy` / `AccessPolicy`), encodage UTF-8 RFC 4180, neutralisation anti-injection de formules tableur (`=`, `+`, `-`, `@`, `\t`, `\r`), en-têtes `Content-Disposition: attachment` et `X-Content-Type-Options: nosniff`, et journalisation `AdminAudit` corrélée par `X-Request-ID` (`tests/core.vala`, `tests/authz_bulk.vala`).
+- Build 100 % propre (0 avertissement `valac` dans `src/`, `examples/` et `tests/`).
+- Enrichissement du sous-ensemble WebAssembly `.vr` automatique (`tools/pages.py`) : prise en charge des champs **`string`** (état canonique préfixé par longueur `valareborn-fields:...`), des interpolations `{{ texte }}`, des conditions `@if champ != ""` / `@if champ == ""`, ainsi que de **`@bind` / `@bind:input` / `@bind:after`** et **`@onsubmit`** avec parité HTML octet pour octet entre `InteractiveServer`, `InteractiveWebAssembly` et `InteractiveAuto` (`/preparation-parite/`, `tests/keyed_lines.vala`, `tests/standalone_app.py`, `tests/browser.cjs`, `tests/vr_lsp.py`, `editors/vscodium`).
+
 ## Pistes suivantes (série 1.x)
 
 - **Cours vidéo** : après fusion sur `main`, validation CI complète (Chromium,
@@ -237,8 +243,8 @@ proposés jusqu’à la 1.0.
 - La production s’appuie sur Nginx pour TLS (en complément de `RateLimiter` côté application pour les quotas par route, utilisateur ou IP). Les métriques SQL exposées sont celles de la démonstration.
 - Le rechargement automatique est prévu pour Linux et WSL 2 ; le code natif
   n’est pas remplacé à chaud.
-- Absents du périmètre actuel : recherche plein texte, conteneur d’injection
-  de dépendances et rendu en streaming.
+- Absents du périmètre actuel : conteneur d’injection de dépendances et rendu
+  en streaming.
 
 ## Historique
 
