@@ -93,8 +93,8 @@ Pour vérifier uniquement l’archive candidate et l’application qu’elle per
 
 ```sh
 bash tools/package-release.sh dist
-(cd dist && sha256sum -c valareborn-1.3.0.tar.gz.sha256)
-python3 tools/validate-release.py --archive dist/valareborn-1.3.0.tar.gz
+(cd dist && sha256sum -c valareborn-1.4.0.tar.gz.sha256)
+python3 tools/validate-release.py --archive dist/valareborn-1.4.0.tar.gz
 ```
 
 Cette vérification utilise les dépendances serveur et ne requiert ni WebAssembly ni services externes.

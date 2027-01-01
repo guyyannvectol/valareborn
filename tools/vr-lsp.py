@@ -845,13 +845,65 @@ class VlsBridge:
         self._send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
         return True
 
+    def _prepare_companions(
+        self,
+        companion_sources: list[Path] | None,
+        open_documents: dict[Path, str] | None,
+    ) -> tuple[list[str], list[Path], dict[str, dict[str, Any]]]:
+        assert self.tmp_dir is not None
+        extra_args: list[str] = []
+        temp_files: list[Path] = []
+        companion_map: dict[str, dict[str, Any]] = {}
+        for idx, dep in enumerate(companion_sources or ()):
+            if dep.suffix == ".vr":
+                try:
+                    raw = (
+                        open_documents[dep]
+                        if open_documents and dep in open_documents
+                        else dep.read_text(encoding="utf-8")
+                    )
+                    comp_vala, comp_mappings = generate_page(
+                        raw, str(dep), for_completion=True, build_browser=False
+                    )
+                except (OSError, UnicodeError, PageError):
+                    continue
+                comp_path = self.tmp_dir / f"companion-{self.sequence}-{idx}.vala"
+                comp_path.write_text(comp_vala, encoding="utf-8")
+                extra_args.append(str(comp_path))
+                temp_files.append(comp_path)
+                companion_map[path_to_uri(comp_path)] = {
+                    "kind": "vr",
+                    "uri": path_to_uri(dep),
+                    "source": raw,
+                    "generated": comp_vala,
+                    "mappings": comp_mappings,
+                }
+            elif dep.suffix == ".vala":
+                if open_documents and dep in open_documents:
+                    comp_path = self.tmp_dir / f"companion-{self.sequence}-{idx}.vala"
+                    comp_path.write_text(open_documents[dep], encoding="utf-8")
+                    extra_args.append(str(comp_path))
+                    temp_files.append(comp_path)
+                    companion_map[path_to_uri(comp_path)] = {
+                        "kind": "vala",
+                        "uri": path_to_uri(dep),
+                    }
+                elif dep.is_file():
+                    extra_args.append(str(dep))
+        return extra_args, temp_files, companion_map
+
     def _project_for_vls(
         self,
         source: str,
         filename: str,
         offset: int,
         vala_opts: list[str],
-    ) -> tuple[str, str, tuple[int, int, int], int, dict[str, int]] | None:
+        companion_sources: list[Path] | None = None,
+        open_documents: dict[Path, str] | None = None,
+    ) -> tuple[
+        str, str, str, list[tuple[int, int, int]], tuple[int, int, int],
+        int, dict[str, int], list[Path], dict[str, dict[str, Any]],
+    ] | None:
         if not vala_opts or not self.ensure_started():
             return None
         generated, mappings = generate_page(source, filename, for_completion=True, build_browser=False)
@@ -861,7 +913,13 @@ class VlsBridge:
         )
         if mapping is None:
             return None
-        quoted_opts = " ".join("'" + arg.replace("'", "'\\''") + "'" for arg in vala_opts)
+        self.sequence += 1
+        assert self.tmp_dir is not None
+        companion_args, temp_files, companion_map = self._prepare_companions(
+            companion_sources, open_documents
+        )
+        all_opts = ["-D", "VR_TEST_BUILD", *vala_opts, *companion_args]
+        quoted_opts = " ".join("'" + arg.replace("'", "'\\''") + "'" for arg in all_opts)
         preamble = f"// valac {quoted_opts}\n"
         projected = preamble + generated
         orig_start, gen_start, length = mapping
@@ -872,10 +930,52 @@ class VlsBridge:
         pos_utf16 = offset_to_position(projected, proj_offset)
         line_idx = pos_utf16["line"]
         codepoint_col = proj_offset - p_starts[line_idx]
-        self.sequence += 1
-        assert self.tmp_dir is not None
         uri = path_to_uri(self.tmp_dir / f"page-{self.sequence}.vala")
-        return uri, projected, mapping, seg_start, {"line": line_idx, "character": codepoint_col}
+        return (
+            uri, projected, generated, mappings, mapping, seg_start,
+            {"line": line_idx, "character": codepoint_col},
+            temp_files, companion_map,
+        )
+
+    @staticmethod
+    def _cleanup_temp_files(temp_files: list[Path]) -> None:
+        for path in temp_files:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _remap_vr_location(
+        target_range: dict[str, Any],
+        target_uri: str,
+        vr_source: str,
+        projected_text: str,
+        mappings: list[tuple[int, int, int]],
+        preamble_len: int = 0,
+        *,
+        fallback_to_component: bool = False,
+    ) -> dict[str, Any] | None:
+        starts = line_starts(projected_text)
+        s_line = target_range["start"]["line"]
+        s_col = target_range["start"]["character"]
+        e_line = target_range["end"]["line"]
+        e_col = target_range["end"]["character"]
+        if s_line < 0 or e_line < 0 or s_line >= len(starts) or e_line >= len(starts):
+            return None
+        proj_start = starts[s_line] + s_col - preamble_len
+        proj_end = starts[e_line] + e_col - preamble_len
+        for orig_s, gen_s, seg_len in mappings:
+            if gen_s <= proj_start <= gen_s + seg_len:
+                os_ = orig_s + max(0, proj_start - gen_s)
+                oe_ = orig_s + min(seg_len, max(0, proj_end - gen_s))
+                return {"uri": target_uri, "range": make_range(vr_source, os_, max(oe_, os_ + 1))}
+        if fallback_to_component:
+            comp_match = re.search(r"^@component[ \t]+([A-Za-z_]\w*)", vr_source, re.M)
+            if comp_match:
+                return {"uri": target_uri, "range": make_range(vr_source, comp_match.start(1), comp_match.end(1))}
+            return {"uri": target_uri, "range": make_range(vr_source, 0, min(1, len(vr_source)))}
+        return None
 
     def _vls_point_to_orig_offset(
         self,
@@ -900,11 +1000,17 @@ class VlsBridge:
         vala_opts: list[str],
         *,
         snippet_support: bool,
+        companion_sources: list[Path] | None = None,
+        open_documents: dict[Path, str] | None = None,
     ) -> list[dict[str, Any]]:
-        proj = self._project_for_vls(source, filename, offset, vala_opts)
+        proj = self._project_for_vls(
+            source, filename, offset, vala_opts,
+            companion_sources=companion_sources,
+            open_documents=open_documents,
+        )
         if proj is None:
             return []
-        uri, projected, (orig_start, _, length), seg_start, position = proj
+        uri, projected, _, _, (orig_start, _, length), seg_start, position, temp_files, _ = proj
         p_starts = line_starts(projected)
         self._send({
             "jsonrpc": "2.0",
@@ -922,6 +1028,7 @@ class VlsBridge:
                 "method": "textDocument/didClose",
                 "params": {"textDocument": {"uri": uri}},
             })
+            self._cleanup_temp_files(temp_files)
         if not result:
             return []
         raw_items = result.get("items", []) if isinstance(result, dict) else result
@@ -960,14 +1067,19 @@ class VlsBridge:
         filename: str,
         offset: int,
         vala_opts: list[str],
+        *,
+        companion_sources: list[Path] | None = None,
+        open_documents: dict[Path, str] | None = None,
     ) -> list[dict[str, Any]]:
-        proj = self._project_for_vls(source, filename, offset, vala_opts)
+        proj = self._project_for_vls(
+            source, filename, offset, vala_opts,
+            companion_sources=companion_sources,
+            open_documents=open_documents,
+        )
         if proj is None:
             return []
-        uri, projected, _, _, position = proj
-        generated, mappings = generate_page(source, filename, for_completion=True, build_browser=False)
+        uri, projected, generated, mappings, _, _, position, temp_files, companion_map = proj
         preamble_len = len(projected) - len(generated)
-        p_starts = line_starts(projected)
         self._send({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -984,6 +1096,7 @@ class VlsBridge:
                 "method": "textDocument/didClose",
                 "params": {"textDocument": {"uri": uri}},
             })
+            self._cleanup_temp_files(temp_files)
         if not result:
             return []
         locations = result if isinstance(result, list) else [result]
@@ -995,23 +1108,30 @@ class VlsBridge:
             target_range = loc.get("range") or loc.get("targetSelectionRange") or loc.get("targetRange")
             if not target_uri or not target_range:
                 continue
-            if target_uri != uri:
-                remapped.append({"uri": target_uri, "range": target_range})
+            if target_uri == uri:
+                mapped = self._remap_vr_location(
+                    target_range, doc_uri, source, projected, mappings, preamble_len=preamble_len
+                )
+                if mapped:
+                    remapped.append(mapped)
                 continue
-            s_line = target_range["start"]["line"]
-            s_col = target_range["start"]["character"]
-            e_line = target_range["end"]["line"]
-            e_col = target_range["end"]["character"]
-            if s_line >= len(p_starts) or e_line >= len(p_starts):
+            companion = companion_map.get(target_uri)
+            if companion is not None:
+                if companion["kind"] == "vala":
+                    remapped.append({"uri": companion["uri"], "range": target_range})
+                else:
+                    mapped = self._remap_vr_location(
+                        target_range,
+                        companion["uri"],
+                        companion["source"],
+                        companion["generated"],
+                        companion["mappings"],
+                        fallback_to_component=True,
+                    )
+                    if mapped:
+                        remapped.append(mapped)
                 continue
-            proj_start = p_starts[s_line] + s_col - preamble_len
-            proj_end = p_starts[e_line] + e_col - preamble_len
-            for orig_s, gen_s, seg_len in mappings:
-                if gen_s <= proj_start <= gen_s + seg_len:
-                    os_ = orig_s + max(0, proj_start - gen_s)
-                    oe_ = orig_s + min(seg_len, max(0, proj_end - gen_s))
-                    remapped.append({"uri": doc_uri, "range": make_range(source, os_, max(oe_, os_ + 1))})
-                    break
+            remapped.append({"uri": target_uri, "range": target_range})
         return remapped
 
     def hover(
@@ -1020,11 +1140,18 @@ class VlsBridge:
         filename: str,
         offset: int,
         vala_opts: list[str],
+        *,
+        companion_sources: list[Path] | None = None,
+        open_documents: dict[Path, str] | None = None,
     ) -> dict[str, Any] | None:
-        proj = self._project_for_vls(source, filename, offset, vala_opts)
+        proj = self._project_for_vls(
+            source, filename, offset, vala_opts,
+            companion_sources=companion_sources,
+            open_documents=open_documents,
+        )
         if proj is None:
             return None
-        uri, projected, _, _, position = proj
+        uri, projected, _, _, _, _, position, temp_files, _ = proj
         self._send({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -1041,6 +1168,7 @@ class VlsBridge:
                 "method": "textDocument/didClose",
                 "params": {"textDocument": {"uri": uri}},
             })
+            self._cleanup_temp_files(temp_files)
         if isinstance(result, dict) and "contents" in result:
             return {"contents": result["contents"]}
         return None
@@ -1100,17 +1228,16 @@ class VrLspServer:
                 mapped[p.resolve()] = text
         return mapped
 
+    def _companions_for(self, path: Path | None) -> list[Path]:
+        return discover_project_sources(
+            self.root_dir, path, self.explicit_sources,
+            auto_discover=self.auto_project_sources,
+        )
+
     def _publish_diagnostics(self, uri: str, text: str, *, run_valac: bool) -> dict[str, Any]:
         path = uri_to_path(uri)
         filename = str(path) if path else "page.vr"
-        companions = (
-            discover_project_sources(
-                self.root_dir, path, self.explicit_sources,
-                auto_discover=self.auto_project_sources,
-            )
-            if (run_valac and self.enable_valac)
-            else []
-        )
+        companions = self._companions_for(path) if (run_valac and self.enable_valac) else []
         diags = compute_diagnostics(
             text, filename, self.vala_opts(),
             run_valac=run_valac and self.enable_valac,
@@ -1145,7 +1272,7 @@ class VrLspServer:
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "serverInfo": {"name": "valareborn-vr-lsp", "version": "1.2.0"},
+                    "serverInfo": {"name": "valareborn-vr-lsp", "version": "1.4.0"},
                     "capabilities": {
                         "textDocumentSync": {
                             "openClose": True,
@@ -1274,6 +1401,8 @@ class VrLspServer:
             return self.vls.complete(
                 source, filename, offset, self.vala_opts(),
                 snippet_support=self.snippet_support,
+                companion_sources=self._companions_for(path),
+                open_documents=self._open_doc_map(),
             )
         return []
 
@@ -1292,7 +1421,11 @@ class VrLspServer:
             return []
         path = uri_to_path(uri)
         filename = str(path) if path else "page.vr"
-        return self.vls.definition(source, uri, filename, offset, self.vala_opts())
+        return self.vls.definition(
+            source, uri, filename, offset, self.vala_opts(),
+            companion_sources=self._companions_for(path),
+            open_documents=self._open_doc_map(),
+        )
 
     def _hover(self, params: dict[str, Any]) -> dict[str, Any] | None:
         td = params.get("textDocument") or {}
@@ -1320,7 +1453,11 @@ class VrLspServer:
         if ctx["kind"] == "vala" and self.vls is not None:
             path = uri_to_path(uri)
             filename = str(path) if path else "page.vr"
-            return self.vls.hover(source, filename, offset, self.vala_opts())
+            return self.vls.hover(
+                source, filename, offset, self.vala_opts(),
+                companion_sources=self._companions_for(path),
+                open_documents=self._open_doc_map(),
+            )
         return None
 
 

@@ -21,12 +21,15 @@ y compris en terminal SSH).
     `@bind`, `@bind:input`, `@bind:after`, `data-vr-*`) ;
   - complétion Vala dans `@code { … }`, `{{ … }}` et `@onclick="…"` (y compris
     pendant la saisie d’une directive, d’une interpolation ou d’un bloc `@code`
-    encore incomplet) via projection vers `vala-language-server` ;
-  - aller à la définition (`textDocument/definition`) et documentation au survol
-    (`textDocument/hover`) ;
+    encore incomplet) via projection vers `vala-language-server`, incluant les
+    symboles déclarés dans `main.vala`, les `.vala` compagnons et les autres
+    `pages/*.vr` ;
+  - aller à la définition (`textDocument/definition`, remappé vers `@code`,
+    les `.vala` compagnons et les autres `pages/*.vr`) et documentation au
+    survol (`textDocument/hover`) ;
   - diagnostics stricts (`pages.py` + `valac`) publiés en LSP avec découverte
-    automatique des fichiers compagnons du projet (`main.vala`, autres
-    `pages/*.vr`, désactivable via `--no-project-sources`).
+    automatique des fichiers compagnons du projet (`--no-project-sources` pour
+    isoler la page courante).
 - Diagnostics `quickfix` hors LSP (`tools/pages.py --check`, `meson compile`,
   `meson test --print-errorlogs`).
 - Intégration LSP pour `.vala` (`vala-language-server`) et `.vr` (`vr-lsp.py`)

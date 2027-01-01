@@ -125,6 +125,14 @@ Voir [Channels et Redis](/docs/channels/) pour les limites et le cycle de vie du
 | `MetricsRegistry` | `MetricsRegistry(app)`, `set_executor(executor)`, `set_job_queue(queue, db = null)`, `format_prometheus() → string`. Réunit les métriques HTTP, circuits, circuits privés, `DatabaseExecutor` et `JobQueue`. |
 | `DatabaseExecutor` | `DatabaseExecutor(workers = DEFAULT_WORKERS, queue_capacity = DEFAULT_QUEUE_CAPACITY)`, `logger`, `close()`, `format_metrics()`. |
 
+## Limitation de débit
+
+| Type | Membres |
+| --- | --- |
+| `RateLimiter` | `RateLimiter(max_requests, window_seconds, redis = null, key_prefix = "vr:ratelimit:")`, `max_requests`, `window_seconds`, `key_prefix`, `max_entries`, `fail_open`, `trust_forwarded_for`, `logger`, `check(key) → RateLimitDecision`, `reset(key)`, `clear()`, `default_client_key(request)`, `middleware(scope = null, key_func = null) → HttpMiddleware`. Fonctionne en mémoire bornée (mono-instance) ou via compteurs atomiques Redis (multi-instance). |
+| `RateLimitDecision` | `allowed`, `limit`, `remaining`, `retry_after_seconds`, `reset_after_seconds`. |
+| `RateLimitKeyFunc` | Délégué `(HttpRequest request) → string` permettant de définir une clé de quota personnalisée. |
+
 ## Tests d’application (`ValaReborn.Testing`)
 
 | Type | Membres |
