@@ -492,6 +492,8 @@ async function preparationParity(browser) {
             await view.getByRole("button", { name: "Emballer un carnet" }).click();
             await view.getByRole("button", { name: "Retirer un carnet" }).click();
             await view.locator("output").getByText("2 / 3 — En cours", { exact: true }).waitFor();
+            await view.locator('input[type="text"]').fill("Note <parité> 🌱");
+            await view.locator("[data-vr-note]").getByText("Note <parité> 🌱", { exact: true }).waitFor();
         }
         const [serverHtml, wasmHtml, autoHtml] = await Promise.all(views.map(view => view.innerHTML()));
         assert.equal(wasmHtml, serverHtml);

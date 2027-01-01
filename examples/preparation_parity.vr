@@ -11,12 +11,17 @@
 @else
 <p>Emballage en cours</p>
 @endif
+<label>Note <input type="text" @bind:input="note"></label>
+@if note != ""
+<p data-vr-note>{{ note }}</p>
+@endif
 <button type="button" @onclick="pack">Emballer un carnet</button>
 <button type="button" @onclick="unpack">Retirer un carnet</button>
 
 @code {
     private int packed;
     private bool ready;
+    private string note = "";
 
     private void pack () {
         if (packed < 3)

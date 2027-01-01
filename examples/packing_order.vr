@@ -38,8 +38,4 @@
             notebooks_mount, pens_mount
         });
     }
-
-    public static ValaReborn.Mount create_order () {
-        return new PackingOrder (0, 0, "Commande 1042").mount_order ();
-    }
 }

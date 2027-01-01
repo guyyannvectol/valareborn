@@ -608,6 +608,57 @@ class VrLspTests(unittest.TestCase):
             else:
                 os.environ["VR_VAPIDIR"] = env_backup
 
+    def test_wasm_string_bind_completion_and_diagnostics(self):
+        client = LspClient(["--no-vls", "--no-valac"])
+        try:
+            client.initialize(snippet_support=True)
+            uri = self._uri("wasm_note.vr")
+
+            # Valid Wasm page with string + @bind:input + @if note != ""
+            valid = (
+                '@component WasmNote\n'
+                '@page "/wasm-note/"\n'
+                '@rendermode InteractiveWebAssembly\n\n'
+                '<input type="text" @bind:input="note">\n'
+                '@if note != ""\n'
+                '<p>{{ note }}</p>\n'
+                '@endif\n'
+                '@code {\n'
+                '    private string note = "";\n'
+                '}\n'
+            )
+            diags = client.notify("textDocument/didOpen", {
+                "textDocument": {"uri": uri, "languageId": "vr", "version": 1, "text": valid},
+            }, expect_diagnostics=True)
+            self.assertEqual(diags, [])
+
+            # Completion on incomplete @bind: attribute inside Wasm page
+            incomplete, pos = position_of(
+                '@component WasmNote\n'
+                '@page "/wasm-note/"\n'
+                '@rendermode InteractiveWebAssembly\n\n'
+                '<input type="text" @bind:|\n'
+                '@if note != ""\n'
+                '<p>{{ note }}</p>\n'
+                '@endif\n'
+                '@code {\n'
+                '    private string note = "";\n'
+                '}\n',
+                "|",
+            )
+            client.notify("textDocument/didChange", {
+                "textDocument": {"uri": uri, "version": 2},
+                "contentChanges": [{"text": incomplete}],
+            }, expect_diagnostics=True)
+            comp = client.request("textDocument/completion", {
+                "textDocument": {"uri": uri}, "position": pos,
+            })["result"]
+            labels = {item["label"] for item in comp["items"]}
+            self.assertIn("@bind:input", labels)
+            self.assertIn("@bind:after", labels)
+        finally:
+            client.close()
+
 
 if __name__ == "__main__":
     unittest.main()

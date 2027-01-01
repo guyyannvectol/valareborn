@@ -41,11 +41,38 @@ namespace ValaReborn {
         private AdminRecordScope? scope;
         internal bool audit;
         internal GenericArray<AdminBulkAction> bulk_actions = new GenericArray<AdminBulkAction> ();
+        public bool csv_export { get; private set; default = false; }
+        public int csv_max_rows { get; private set; default = 10000; }
 
         /** The callback may run on a database worker. Supply an immutable, thread-safe policy. */
         public AdminModelPolicy (owned AdminRecordScope? scope = null, bool audit = false) {
             this.scope = (owned) scope;
             this.audit = audit;
+        }
+
+        /** Opt in to authenticated, scoped RFC 4180 CSV export on this admin model. */
+        public void enable_csv_export (int max_rows = 10000) throws DatabaseError {
+            if (max_rows < 1 || max_rows > 100000)
+                throw new DatabaseError.INVALID_VALUE ("Limite d’export CSV invalide");
+            csv_export = true;
+            csv_max_rows = max_rows;
+        }
+
+        /**
+         * Encode one CSV cell per RFC 4180 while neutralizing spreadsheet formula injection
+         * for values starting with '=', '+', '-', '@', '\t' or '\r'.
+         */
+        public static string escape_csv_cell (string? value) {
+            string cell = value ?? "";
+            if (cell.length > 0) {
+                char first = cell[0];
+                if (first == '=' || first == '+' || first == '-' || first == '@'
+                    || first == '\t' || first == '\r')
+                    cell = "'" + cell;
+            }
+            if (cell.contains (",") || cell.contains ("\"") || cell.contains ("\r") || cell.contains ("\n"))
+                return "\"" + cell.replace ("\"", "\"\"") + "\"";
+            return cell;
         }
 
         /** Register a bulk action evaluated per record inside the same policy and transaction. */
@@ -128,6 +155,23 @@ namespace ValaReborn {
         internal static void append (Database db, AccountSession session, Model model,
                                      string action, int64 id, string? correlation_id = null) throws DatabaseError {
             record (db, session.username, model.table_name, action, id, correlation_id);
+        }
+
+        internal static void append_export (Database db, AccountSession session, Model model,
+                                            int64 row_count, string? correlation_id = null) throws DatabaseError {
+            if (row_count < 0)
+                row_count = 0;
+            string? cid = correlation_id ?? Observability.current_correlation_id ();
+            string ts = new DateTime.now_utc ().to_unix ().to_string ();
+            if (has_correlation_column (db)) {
+                db.query ("INSERT INTO vr_admin_audit (actor, model, action, record_id, occurred_at, correlation_id) "
+                    + "VALUES ($1, $2, $3, $4, $5, $6)",
+                    { session.username, model.table_name, "export_csv", row_count.to_string (), ts, cid });
+            } else {
+                db.query ("INSERT INTO vr_admin_audit (actor, model, action, record_id, occurred_at) "
+                    + "VALUES ($1, $2, $3, $4, $5)",
+                    { session.username, model.table_name, "export_csv", row_count.to_string (), ts });
+            }
         }
 
         /** Query audit entries ordered from newest to oldest. Column 6 is correlation_id (or null). */

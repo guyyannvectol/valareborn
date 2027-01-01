@@ -1178,6 +1178,8 @@ namespace ValaReborn {
         internal bool has_explicit_limit = false;
         internal int row_offset = 0;
         internal bool distinct_rows = false;
+        internal FullTextIndex? search_index = null;
+        internal string? search_terms = null;
 
         public Query (Model model) {
             this.model = model;
@@ -1193,7 +1195,17 @@ namespace ValaReborn {
             copy.has_explicit_limit = has_explicit_limit;
             copy.row_offset = row_offset;
             copy.distinct_rows = distinct_rows;
+            copy.search_index = search_index;
+            copy.search_terms = search_terms;
             return copy;
+        }
+
+        /** Filter and rank rows using a portable FullTextIndex (SQLite FTS5 / PostgreSQL GIN). */
+        public Query search (FullTextIndex index, string terms) {
+            var next = clone ();
+            next.search_index = index;
+            next.search_terms = terms;
+            return next;
         }
 
         public Query filter (Filter condition) {
@@ -1615,9 +1627,8 @@ namespace ValaReborn {
         }
 
         internal GenericArray<Row> execute_query (Database db, Query q) throws DatabaseError {
-            SortOrder[] sort = q.orders.length == 0 ? new SortOrder[] { new SortOrder.desc ("id") } : q.orders;
             return select_rows (db, q.memberships, q.projection, q.row_limit, q.row_offset,
-                q.filters, sort, q.distinct_rows, false);
+                q.filters, q.orders, q.distinct_rows, false, q.search_index, q.search_terms);
         }
 
         internal int64 count_query (Database db, Query q) throws DatabaseError {
@@ -1625,8 +1636,9 @@ namespace ValaReborn {
             var joins = new StringBuilder ();
             string?[] parameters = {};
             uint sub_counter = 0;
-            var where = build_where (q.filters, q.memberships, aliases, joins, ref parameters,
-                false, 0, "", ref sub_counter);
+            string? relevance_order;
+            var where = build_where (db, q.filters, q.memberships, aliases, joins, ref parameters,
+                false, 0, "", ref sub_counter, q.search_index, q.search_terms, out relevance_order);
             string expr = q.distinct_rows ? "COUNT(DISTINCT t0.id)" : "COUNT(*)";
             var rows = db.query ("SELECT " + expr + " FROM " + table + " AS t0" + joins.str + where, parameters);
             return rows.length == 0 ? 0 : (rows[0].get_integer (0) ?? 0);
@@ -1637,15 +1649,18 @@ namespace ValaReborn {
             var joins = new StringBuilder ();
             string?[] parameters = {};
             uint sub_counter = 0;
-            var where = build_where (q.filters, q.memberships, aliases, joins, ref parameters,
-                false, 0, "", ref sub_counter);
+            string? relevance_order;
+            var where = build_where (db, q.filters, q.memberships, aliases, joins, ref parameters,
+                false, 0, "", ref sub_counter, q.search_index, q.search_terms, out relevance_order);
             return db.query ("SELECT 1 FROM " + table + " AS t0" + joins.str + where + " LIMIT 1",
                 parameters).length != 0;
         }
 
         private GenericArray<Row> select_rows (Database db, MembershipFilter[] memberships, string[] projection,
                                               int limit, int offset, Filter[] filters, SortOrder[] orders,
-                                              bool distinct_rows, bool base_only) throws DatabaseError {
+                                              bool distinct_rows, bool base_only,
+                                              FullTextIndex? search_index = null,
+                                              string? search_terms = null) throws DatabaseError {
             if (limit < 1 || limit > 1000 || offset < 0)
                 throw new DatabaseError.INVALID_VALUE ("Pagination invalide");
             var aliases = new HashTable<string, string> (str_hash, str_equal);
@@ -1657,9 +1672,16 @@ namespace ValaReborn {
 
             string?[] parameters = { limit.to_string (), offset.to_string () };
             uint sub_counter = 0;
-            var where = build_where (filters, memberships, aliases, joins, ref parameters,
-                base_only, 0, "", ref sub_counter);
-            var order_sql = format_order_by (orders, aliases, joins, "");
+            string? relevance_order;
+            var where = build_where (db, filters, memberships, aliases, joins, ref parameters,
+                base_only, 0, "", ref sub_counter, search_index, search_terms, out relevance_order);
+            string order_sql;
+            if (orders.length == 0 && relevance_order != null && !distinct_rows)
+                order_sql = relevance_order + ", t0.id DESC";
+            else
+                order_sql = format_order_by (
+                    orders.length == 0 ? new SortOrder[] { new SortOrder.desc ("id") } : orders,
+                    aliases, joins, "");
             return db.query (select.str + " FROM " + table + " AS t0" + joins.str + where
                 + " ORDER BY " + order_sql + " LIMIT $1 OFFSET $2", parameters);
         }
@@ -1711,8 +1733,9 @@ namespace ValaReborn {
             }
             string?[] parameters = {};
             uint sub_counter = 0;
-            var where = build_where (q.filters, q.memberships, aliases, joins, ref parameters,
-                false, 0, "", ref sub_counter);
+            string? relevance_order;
+            var where = build_where (db, q.filters, q.memberships, aliases, joins, ref parameters,
+                false, 0, "", ref sub_counter, q.search_index, q.search_terms, out relevance_order);
             var having_sql = new StringBuilder ();
             foreach (var clause in having) {
                 if (having_sql.len == 0)
@@ -1812,14 +1835,40 @@ namespace ValaReborn {
             return expr + " " + op + " " + bound;
         }
 
-        private string build_where (Filter[] filters, MembershipFilter[] memberships,
+        private string build_where (Database db, Filter[] filters, MembershipFilter[] memberships,
                                     HashTable<string, string> aliases, StringBuilder joins,
                                     ref string?[] parameters, bool base_only, uint depth,
-                                    string prefix, ref uint sub_counter) throws DatabaseError {
+                                    string prefix, ref uint sub_counter,
+                                    FullTextIndex? search_index, string? search_terms,
+                                    out string? relevance_order) throws DatabaseError {
+            relevance_order = null;
             var where = new StringBuilder ();
+            if (search_index != null) {
+                if (search_index.model != this)
+                    throw new DatabaseError.INVALID_MODEL ("L’index plein texte appartient à un autre modèle");
+                string[] tokens = FullTextIndex.tokenize (search_terms ?? "");
+                where.append (" WHERE ");
+                if (tokens.length == 0) {
+                    where.append ("1 = 0");
+                } else if (db.is_postgres) {
+                    string vec = search_index.postgres_vector_sql (prefix + "t0");
+                    string param = bind_filter (string.joinv (" ", tokens), ref parameters);
+                    where.append_printf ("%s @@ plainto_tsquery('simple', %s)", vec, param);
+                    relevance_order = "ts_rank_cd(%s, plainto_tsquery('simple', %s)) DESC".printf (vec, param);
+                } else if (FullTextIndex.sqlite_has_fts5 (db)) {
+                    string fts_alias = prefix + "fts";
+                    joins.append_printf (" JOIN %s AS %s ON %s.rowid = %st0.id",
+                        search_index.quoted_name, fts_alias, fts_alias, prefix);
+                    string param = bind_filter (FullTextIndex.format_fts5_query (tokens), ref parameters);
+                    where.append_printf ("%s.%s MATCH %s", fts_alias, search_index.quoted_name, param);
+                    relevance_order = fts_alias + ".rank ASC";
+                } else {
+                    where.append (search_index.sqlite_fallback_where (prefix + "t0", tokens, ref parameters));
+                }
+            }
             foreach (var filter in filters) {
                 where.append (where.len == 0 ? " WHERE " : " AND ");
-                where.append (filter_sql (filter, aliases, joins, ref parameters, base_only, depth, prefix, ref sub_counter));
+                where.append (filter_sql (db, filter, aliases, joins, ref parameters, base_only, depth, prefix, ref sub_counter));
             }
             foreach (var membership in memberships) {
                 if (membership.relation.source != this)
@@ -1843,20 +1892,20 @@ namespace ValaReborn {
             return field.get_type ().name ();
         }
 
-        private string filter_sql (Filter filter, HashTable<string, string> aliases, StringBuilder joins,
+        private string filter_sql (Database db, Filter filter, HashTable<string, string> aliases, StringBuilder joins,
                                    ref string?[] parameters, bool base_only, uint depth,
                                    string prefix, ref uint sub_counter) throws DatabaseError {
             if (depth > 16)
                 throw new DatabaseError.INVALID_VALUE ("Groupement de filtres trop profond");
             if (filter.negated != null)
-                return "(NOT (" + filter_sql (filter.negated, aliases, joins, ref parameters, base_only,
+                return "(NOT (" + filter_sql (db, filter.negated, aliases, joins, ref parameters, base_only,
                     depth + 1, prefix, ref sub_counter) + "))";
             if (filter.alternatives != null) {
                 var branches = new StringBuilder ();
                 foreach (var alternative in filter.alternatives) {
                     if (branches.len != 0)
                         branches.append (filter.conjunction ? " AND " : " OR ");
-                    branches.append (filter_sql (alternative, aliases, joins, ref parameters, base_only,
+                    branches.append (filter_sql (db, alternative, aliases, joins, ref parameters, base_only,
                         depth + 1, prefix, ref sub_counter));
                 }
                 return branches.len == 0 ? (filter.conjunction ? "1 = 1" : "1 = 0") : "(" + branches.str + ")";
@@ -1875,8 +1924,10 @@ namespace ValaReborn {
                     sub_joins, out sub_field, sub_prefix);
                 if (column_kind (field) != column_kind (sub_field))
                     throw new DatabaseError.INVALID_VALUE ("Types incompatibles entre colonnes de sous-requête");
-                var sub_where = sub.model.build_where (sub.filters, sub.memberships, sub_aliases, sub_joins,
-                    ref parameters, false, depth + 1, sub_prefix, ref sub_counter);
+                string? sub_relevance;
+                var sub_where = sub.model.build_where (db, sub.filters, sub.memberships, sub_aliases, sub_joins,
+                    ref parameters, false, depth + 1, sub_prefix, ref sub_counter,
+                    sub.search_index, sub.search_terms, out sub_relevance);
                 if (filter.exists_check) {
                     string corr = sub_col + " = " + column;
                     string combined_where = sub_where == "" ? " WHERE " + corr
@@ -1954,7 +2005,7 @@ namespace ValaReborn {
             return column + " " + filter.sql_operator () + " " + bind_filter (value, ref parameters);
         }
 
-        private static string bind_filter (string? value, ref string?[] parameters) throws DatabaseError {
+        internal static string bind_filter (string? value, ref string?[] parameters) throws DatabaseError {
             if (parameters.length >= 999)
                 throw new DatabaseError.INVALID_VALUE ("Trop de paramètres de filtre");
             string?[] expanded = new string?[parameters.length + 1];
