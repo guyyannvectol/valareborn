@@ -3,7 +3,7 @@ const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { createMessageConnection } = require('vscode-jsonrpc/node');
+const { createMessageConnection, StreamMessageWriter } = require('vscode-jsonrpc/node');
 const { TextDocument } = require('vscode-languageserver-textdocument');
 
 function timeout(promise, milliseconds) {
@@ -19,22 +19,41 @@ class ValaCompletion {
         this.directory = mkdtempSync(join(tmpdir(), 'valareborn-vls-'));
         this.sequence = 0;
         this.process = spawn(executable, [], { cwd: this.directory });
-        this.connection = createMessageConnection(this.process.stdout, this.process.stdin);
-        this.process.stderr.on('data', data => log.append(data.toString()));
-        this.connection.onError(([error]) => log.appendLine(error.message));
+        const client = this;
+        // jsonrpc 8 rethrows failed writes inside an async Promise executor.
+        // Dispose here to reject pending requests through the connection instead.
+        class Writer extends StreamMessageWriter {
+            async write(message) {
+                if (client.disposed) return;
+                try {
+                    await super.write(message);
+                } catch (error) {
+                    client.stop(error);
+                }
+            }
+        }
+        this.stop = error => {
+            if (!this.disposed && error) log.appendLine(error.message);
+            this.dispose();
+        };
+        this.connection = createMessageConnection(this.process.stdout, new Writer(this.process.stdin));
+        this.process.stderr.on('data', data => !this.disposed && log.append(data.toString()));
+        this.connection.onError(([error]) => this.stop(error));
+        this.connection.onClose(() => this.dispose());
+        this.process.once('error', this.stop);
+        this.process.once('exit', () => this.dispose());
         this.connection.listen();
-        const startupError = new Promise((_, reject) => this.process.once('error', reject));
         const initialize = this.connection.sendRequest('initialize', {
             processId: process.pid,
             rootUri: pathToFileURL(this.directory).href,
             capabilities: { textDocument: { completion: { completionItem: { snippetSupport: true } } } },
         });
-        this.ready = timeout(Promise.race([initialize, startupError]), 5000).then(async () => {
+        this.ready = timeout(initialize, 5000).then(async () => {
+            if (this.disposed) return false;
             await this.connection.sendNotification('initialized', {});
-            return true;
+            return !this.disposed;
         }).catch(error => {
-            log.appendLine(error.message);
-            this.dispose();
+            this.stop(error);
             return false;
         });
     }
@@ -42,7 +61,7 @@ class ValaCompletion {
     async complete(analysis, offset, token) {
         const mapping = analysis.mappings.find(([start, , length]) =>
             start <= offset && offset <= start + length);
-        if (!mapping || !analysis.valaOptions.length || !(await this.ready) || token.isCancellationRequested) {
+        if (!mapping || !analysis.valaOptions.length || !(await this.ready) || this.disposed || token.isCancellationRequested) {
             return [];
         }
         const seq = ++this.sequence;
@@ -71,10 +90,11 @@ class ValaCompletion {
         // VLS 0.48 uses Unicode character columns for completion (not UTF-16).
         position.character = Array.from(linePrefix).length;
         const textDocument = { uri };
-        await this.connection.sendNotification('textDocument/didOpen', {
-            textDocument: { uri, languageId: 'vala', version: 1, text: projected.getText() },
-        });
         try {
+            await this.connection.sendNotification('textDocument/didOpen', {
+                textDocument: { uri, languageId: 'vala', version: 1, text: projected.getText() },
+            });
+            if (this.disposed) return [];
             const result = await timeout(this.connection.sendRequest(
                 'textDocument/completion', { textDocument, position }, token,
             ), 5000);
@@ -102,9 +122,16 @@ class ValaCompletion {
                 const range = mapRange(edit.range ?? edit.replace);
                 return range ? [{ ...item, textEdit: { newText: edit.newText, range } }] : [];
             });
+        } catch (error) {
+            if (this.disposed) return [];
+            throw error;
         } finally {
             if (!this.disposed) {
-                await this.connection.sendNotification('textDocument/didClose', { textDocument });
+                try {
+                    await this.connection.sendNotification('textDocument/didClose', { textDocument });
+                } catch (error) {
+                    this.stop(error);
+                }
             }
             for (const file of tempFiles) {
                 rmSync(file, { force: true });

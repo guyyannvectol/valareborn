@@ -28,7 +28,7 @@ Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --v
 Téléchargez le `.vsix` de l’extension **ValaReborn Pages** depuis la
 [page des versions GitHub](https://github.com/guyyannvectol/valareborn/releases)
 (version publiée actuelle :
-[ValaReborn Pages 0.1.9 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v0.15.0/valareborn-pages-0.1.9.vsix)).
+[ValaReborn Pages 1.4.0 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.9.0/valareborn-pages-1.4.0.vsix)).
 Dans VSCodium, ouvrez la vue **Extensions** → **…** → **Installer à partir
 de VSIX…**, puis sélectionnez le fichier téléchargé. Vous pouvez aussi
 l’installer depuis un terminal :

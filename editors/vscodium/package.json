@@ -13,7 +13,7 @@
   "activationEvents": ["onLanguage:valareborn"],
   "scripts": {
     "build": "node build.cjs",
-    "test": "python3 -B test/test_pages.py",
+    "test": "python3 -B test/test_pages.py && node --unhandled-rejections=strict test/vls-stop.cjs",
     "test:codium": "node test/run-codium.cjs",
     "vscode:prepublish": "npm run build",
     "package": "vsce package --no-dependencies"
