@@ -3736,9 +3736,11 @@ private void check_private_circuit_hardening_with_db (Database db, bool postgres
 
             var page = client.get ("/priv/");
             assert_cmpuint (page.status, CompareOperator.EQ, 200);
+            // MatchInfo borrows its subject; page.body returns a fresh owned string.
+            string body = page.body;
             MatchInfo info;
             var re = new Regex ("data-vr-ticket=\"(p\\.v1\\.priv-v1\\.[^\"]+)\"");
-            assert_true (re.match (page.body, 0, out info));
+            assert_true (re.match (body, 0, out info));
             string ticket = info.fetch (1);
 
             // 1. Connect with custom X-Request-ID and perform normal event + optimistic save-race conflict!
