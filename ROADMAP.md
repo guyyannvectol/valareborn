@@ -1,8 +1,90 @@
 # Feuille de route ValaReborn
 
-Cette feuille de route décrit les prochaines étapes de ValaReborn.
-Les numéros de version sont indicatifs : une version n’est publiée qu’après
-validation complète et revue de la proposition.
+## Décisions proposées au 1er janvier 2027
+
+Dernière version vérifiée : **[1.10.0](https://github.com/guyyannvectol/valareborn/releases/tag/v1.10.0)**,
+`aba191f`, Pages 1.5.0. Les résultats et leurs limites sont dans
+[AUDIT.md](AUDIT.md) ; les écarts et l’arbitrage par domaine dans
+[la comparaison](AUDIT-DJANGO-BLAZOR.md). Les numéros suivants sont
+conditionnels. Aucun calendrier de publication n’est engagé.
+
+### 1.10.x — Fiabiliser avant extension (P0/P1, faible à moyenne)
+
+1. Corriger la valeur du compteur HTTP (`src/observability.vala`), vérifier
+   les deltas exacts dans `tests/observability.vala` et `tests/core.vala`.
+   Exiger zéro diagnostic de format sur ce chemin en compilation propre.
+2. Documenter les options de confiance des proxys et la configuration TLS
+   (`site/content/api.md`, `site/content/deploiement.md`), tester les
+   configurations avec et sans liste explicite. Clarifier dans `README.md`
+   le statut des circuits privés et les capacités Wasm de la 1.10.
+3. Selon résultats, isoler les corrections de durée de vie ou de blocage
+   démontrées par les [tests proposés](TECHNICAL-DEBT.md). Séparer les
+   réorganisations internes des corrections urgentes.
+
+Régression sur les deux moteurs, métriques concurrentes et deux architectures
+natives ; comparer la VAPI avant/après, aucune différence de signature.
+Aucun ajout de syntaxe, commande, dépendance publique ni migration. Mise à
+niveau par recompilation et redéploiement ; réinitialiser les alertes et
+repères historiques du compteur. Ne pas modifier implicitement les valeurs
+par défaut des applications existantes.
+
+### 1.11.0 — Droits d’équipe dans l’administration (P1, élevée)
+
+Regrouper gestion des groupes, droits effectifs explicables, révocation,
+interface protégée et audit atomique. Condition : pilote nécessitant plusieurs
+utilisateurs par fonction et correction P0 validée. [Plan détaillé](NEXT-MILESTONE.md)
+pour API, fichiers, limites, migration et seuils. Une seule mineure pour le
+parcours complet. Aucun couplage aux identités publiques.
+
+### 1.12.0 éventuelle — Saisie de plusieurs lignes (P1, élevée)
+
+Valider d’abord un bon de commande accessible avec les outils actuels. Si le
+besoin se répète, proposer une collection bornée de `FormSchema` avec clés
+stables, erreurs par ligne et règles globales, puis un seul niveau d’édition
+en ligne facultative dans l’admin. L’ancienne exclusion des inlines de toute
+la série 1.x devient une hypothèse à réexaminer avec ce pilote.
+
+- `src/forms.vala`, `src/admin.vala`, `src/admin_policy.vala`,
+  `src/authorization.vala`, `examples/interactive_form.vr` ; API candidates
+  `FormSet`, `FormSetResult`, montage dédié. Dépend des règles de portée et
+  du contrôle de concurrence ; aucun besoin d’imposer les groupes.
+- `tests/forms_http.vala`, `tests/authz_bulk.vala`, `tests/browser.cjs` :
+  0, 1, 50 lignes et rejet avant écriture de la 51e pour une limite de 50 ;
+  clés dupliquées, parent incorrect, retrait de droit, ligne invalide,
+  conflit 409, échec en milieu de lot : zéro écriture partielle sur les deux
+  moteurs. Même résultat au clavier et sans JS ; garder valeurs et erreurs.
+- Opt-in sur relations existantes, aucun schéma système imposé. Risques :
+  requêtes par ligne, coût HTML, mauvais rattachement. Mesurer requêtes,
+  p95 et RSS à 1 et 50 lignes. Exclure récursion, éditeur générique de graphe,
+  synchronisation hors ligne et génération Wasm automatique des formsets.
+
+### Après ces pilotes — Composition et portabilité (P2, élevée)
+
+Sans réserver de 1.13, choisir une seule tranche après retour d’usage :
+layouts `.vr` imbriqués et capture locale d’erreurs, ou extension portable
+bornée d’un type de donnée. D’abord partager la représentation interne des
+expressions (`tools/pages.py`, `tools/vr-lsp.py`), ensuite mesurer sur
+`src/render.vala`, `web/runtime.js`, `tests/keyed_lines.vala`,
+`tests/browser.cjs` et les tests des deux éditeurs. API éventuelle de
+composition ou directive additive seulement après prototype. Exiger zéro
+import Wasm, relecture des anciens états, parité octet par octet sur les
+parcours communs, rejet documenté des cas incompatibles, pas de changement
+d’hôte en cours de montage ni d’outil Wasm en SSR. Risque : dérive entre
+éditeurs et hôtes. Conserver les anciens chemins ; exclure portage GLib,
+conteneur de services complet et streaming généralisé.
+
+**2.0.0 : aucun besoin établi.** Suppression d’un symbole, changement de
+résolution des modes, format d’état illisible ou nouvelle sémantique des
+permissions existantes exigeraient une analyse de rupture et la procédure
+de [dépréciation](COMPATIBILITY.md). Préférer un lecteur compatible et des
+options explicites. Le cours vidéo est un chantier éditorial à réévaluer
+sur la version publiée au moment du tournage.
+
+## Archives — lire chaque section à la date du jalon
+
+Les limites ci-dessous décrivent les versions citées. Le pilote 0.15 a été
+réalisé ; la reprise privée est stable depuis 1.7. Les restrictions de
+requêtes de 0.11 ont évolué dès 0.18.
 
 ## État dans la 0.14.0
 
@@ -250,15 +332,7 @@ proposés jusqu’à la 1.0.
 - Liaison `int` sur `<input>` et conditions groupées en WebAssembly automatique.
   Pages 1.5.0 embarque le compilateur et gère la fermeture ou l’absence de VLS.
 
-## Pistes suivantes (série 1.x)
-
-- **Cours vidéo** : après fusion sur `main`, validation CI complète (Chromium,
-  `.deb` Debian 13 vierge, Compose multi-instance) et publication du tag
-  `v1.0.0`, dégel et mise à jour du cours vidéo (0.10.0 → 1.0.0).
-- **Évolutions rétrocompatibles 1.x** : enrichissements additifs sans rupture
-  d’API ni de schéma obligatoire.
-
-## Limites connues
+## Limites connues en 1.10.0
 
 - Les conversions de colonnes qui ne peuvent pas être effectuées sans perte
   nécessitent une reprise de données préalable. La reconstruction SQLite
