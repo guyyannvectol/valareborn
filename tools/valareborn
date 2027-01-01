@@ -7,7 +7,9 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -290,6 +292,155 @@ def vim_plugin_path():
     if not path.is_dir():
         raise RuntimeError(f"plugin Vim/Neovim introuvable : {path}")
     return path
+
+
+def _tool_version(command):
+    try:
+        res = subprocess.run(command, capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    line = (res.stdout or res.stderr).strip().splitlines()
+    return line[0].strip() if line else "ok"
+
+
+def _find_first_binary(candidates):
+    for name in candidates:
+        found = shutil.which(name)
+        if found:
+            return name, found
+    return None, None
+
+
+def run_doctor(as_json=False):
+    def check_bin(name, candidates, version_flag="--version", *, required=False, hint=""):
+        chosen, path = _find_first_binary(candidates)
+        if not path:
+            return {"name": name, "ok": False, "required": required, "detail": "absent", "hint": hint}
+        ver = _tool_version([chosen, version_flag]) if version_flag else path
+        return {"name": name, "ok": True, "required": required, "detail": ver or path, "path": path}
+
+    # Required SSR toolchain
+    ssr = [
+        check_bin("valac", ["valac"], "--version", required=True, hint="sudo apt install valac"),
+        check_bin("meson", ["meson"], "--version", required=True, hint="sudo apt install meson"),
+        check_bin("ninja", ["ninja"], "--version", required=True, hint="sudo apt install ninja-build"),
+        check_bin("pkg-config", ["pkg-config"], "--version", required=True, hint="sudo apt install pkg-config"),
+    ]
+    vr_ver = _tool_version(["pkg-config", "--modversion", "valareborn"])
+    if vr_ver:
+        vr_entry = {"name": "valareborn (pkg-config)", "ok": True, "required": True, "detail": vr_ver}
+    elif os.environ.get("VR_VAPIDIR") and (Path(os.environ["VR_VAPIDIR"]) / "valareborn.vapi").is_file():
+        vr_entry = {"name": "valareborn (VR_VAPIDIR)", "ok": True, "required": True, "detail": os.environ["VR_VAPIDIR"]}
+    elif (Path.cwd() / "subprojects" / "valareborn" / "meson.build").is_file():
+        vr_entry = {"name": "valareborn (subproject)", "ok": True, "required": True, "detail": "subprojects/valareborn"}
+    elif (Path.cwd() / "build" / "valareborn.vapi").is_file():
+        vr_entry = {"name": "valareborn (build local)", "ok": True, "required": True, "detail": "build/valareborn.vapi"}
+    else:
+        vr_entry = {
+            "name": "valareborn (VAPI/pkg-config)",
+            "ok": False,
+            "required": True,
+            "detail": "introuvable",
+            "hint": "installez le paquet .deb valareborn ou fournissez subprojects/valareborn",
+        }
+    ssr.append(vr_entry)
+
+    # Editor / Vim / Neovim / LSP (optional)
+    editors = []
+    try:
+        vpath = str(vim_plugin_path())
+        editors.append({"name": "plugin Vim/Neovim", "ok": True, "required": False, "detail": vpath})
+    except RuntimeError as error:
+        editors.append({"name": "plugin Vim/Neovim", "ok": False, "required": False, "detail": str(error)})
+    vrlsp = tools_root() / "vr-lsp.py"
+    editors.append({
+        "name": "vr-lsp.py",
+        "ok": vrlsp.is_file(),
+        "required": False,
+        "detail": str(vrlsp) if vrlsp.is_file() else "absent",
+    })
+    editors.append(check_bin(
+        "vala-language-server", ["vala-language-server"], "--version", required=False,
+        hint="facultatif (ajoute la complétion Vala dans @code et {{ … }} ; voir /docs/vim-neovim/)",
+    ))
+    editors.append(check_bin("vim / nvim", ["nvim", "vim"], "--version", required=False))
+
+    # Optional WebAssembly toolchain
+    wasi_dirs = [Path("/usr/share/wasm32-wasi"), Path("/usr/include/wasm32-wasi"), Path("/usr/lib/wasm32-wasi")]
+    wasi_found = next((str(p) for p in wasi_dirs if p.is_dir()), None)
+    if not wasi_found:
+        wasi_lib = next(iter(Path("/usr/lib").glob("wasm32-wasi*/libc.a")), None)
+        if wasi_lib:
+            wasi_found = str(wasi_lib.parent)
+    wasm = [
+        check_bin("clang", ["clang"], "--version", required=False, hint="sudo apt install clang lld wasi-libc"),
+        check_bin("wasm-ld", ["wasm-ld", "wasm-ld-19", "wasm-ld-18", "wasm-ld-17"], "--version", required=False,
+                  hint="sudo apt install lld"),
+        {
+            "name": "wasi-libc",
+            "ok": bool(wasi_found),
+            "required": False,
+            "detail": wasi_found or "absent",
+            "hint": "sudo apt install wasi-libc (uniquement pour InteractiveWebAssembly/Auto)",
+        },
+    ]
+
+    # Optional multi-instance services
+    pg_bins = [shutil.which("psql")] + [str(p) for p in sorted(Path("/usr/lib/postgresql").glob("*/bin/postgres"))]
+    pg_found = next((p for p in pg_bins if p), None)
+    services = [
+        {
+            "name": "PostgreSQL",
+            "ok": bool(pg_found),
+            "required": False,
+            "detail": pg_found or "absent",
+            "hint": "facultatif (SQLite intégré par défaut ; PostgreSQL conseillé en multi-instance)",
+        },
+        check_bin("Redis", ["redis-server"], "--version", required=False,
+                  hint="facultatif (cache partagé, Channels, reprise publique et RateLimiter multi-instance)"),
+    ]
+
+    ssr_ready = all(item["ok"] for item in ssr)
+    wasm_ready = all(item["ok"] for item in wasm)
+    report = {
+        "platform": platform.platform(),
+        "machine": platform.machine(),
+        "ssr_ready": ssr_ready,
+        "wasm_ready": wasm_ready,
+        "sections": {
+            "ssr": ssr,
+            "editors": editors,
+            "wasm": wasm,
+            "services": services,
+        },
+    }
+    if as_json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"ValaReborn doctor — {platform.system()} {platform.machine()}")
+        labels = [
+            ("Socle SSR (requis)", ssr),
+            ("Éditeurs (Vim / Neovim / LSP — facultatif)", editors),
+            ("WebAssembly / Auto (facultatif)", wasm),
+            ("Services multi-instance (facultatif)", services),
+        ]
+        for title, entries in labels:
+            print(f"\n[{title}]")
+            for item in entries:
+                tag = "OK " if item["ok"] else ("ERR" if item["required"] else "OPT")
+                line = f"  [{tag}] {item['name']}: {item['detail']}"
+                if not item["ok"] and item.get("hint"):
+                    line += f" — {item['hint']}"
+                print(line)
+        print()
+        if ssr_ready:
+            summary = "Socle SSR prêt" + (" · WebAssembly prêt" if wasm_ready else " · WebAssembly non installé (facultatif)")
+            print(summary + ".")
+        else:
+            print("Socle SSR incomplet : installez les éléments marqués [ERR].", file=sys.stderr)
+    return 0 if ssr_ready else 1
 
 
 def run_project(no_reload):
@@ -1034,6 +1185,8 @@ def main():
     tests.add_argument("-j", "--jobs", metavar="N", type=positive_jobs,
                        help="limiter le parallélisme de compilation et d’exécution (ex. -j 1 sur machine modeste)")
     commands.add_parser("vim-path", help="afficher le chemin du plugin Vim/Neovim installé")
+    doctor = commands.add_parser("doctor", help="vérifier l’environnement ValaReborn (SSR, éditeurs, WebAssembly, services)")
+    doctor.add_argument("--json", action="store_true", help="afficher le diagnostic au format JSON")
     check = commands.add_parser("check", help="valider les pages .vr sans compiler le projet")
     check.add_argument("fichiers", nargs="*", type=Path,
                        help="fichier(s) .vr à vérifier (par défaut : toutes les pages .vr du projet)")
@@ -1081,6 +1234,8 @@ def main():
             test_project(args.nom, args.jobs)
         elif args.command == "vim-path":
             print(vim_plugin_path())
+        elif args.command == "doctor":
+            sys.exit(run_doctor(args.json))
         elif args.command == "check":
             check_pages(args.fichiers)
         elif args.command == "add-page":
