@@ -366,7 +366,7 @@ def check_wasm(page, port, log, node):
     wait_for(lambda: "le WebAssembly automatique attend une interpolation" in log_text(log))
     assert mixed_module in request(port, "GET", "/")
 
-    # Automatic WebAssembly with string field, @bind:input, @bind:after, @bind checkbox, @onsubmit and @if note != "".
+    # Automatic WebAssembly with string field, <select @bind>, <textarea @bind:input>, @if int comparisons, @bind checkbox, @onsubmit and @if note != "".
     bound_wasm = """\
 @component HomePage
 @page "/"
@@ -375,20 +375,32 @@ def check_wasm(page, port, log, node):
 <form @onsubmit="save">
   <label>Note <input type="text" @bind:input="note" @bind:after="bump"></label>
   <label><input type="checkbox" @bind="urgent"> Urgent</label>
+  <label>Priorité <select @bind="priority"><option value="normal">Normal</option><option value="haute">Haute</option></select></label>
+  <label>Détails <textarea @bind:input="details"></textarea></label>
   <button type="submit">Enregistrer</button>
 </form>
 <output>{{ edits.to_string () }} — {{ urgent ? "Urgent" : "Normal" }}</output>
+@if edits == 0
+<p class="no-edits">Aucune édition</p>
+@endif
+@if edits > 0
+<p class="has-edits">Modifié</p>
+@endif
 @if note != ""
 <p class="preview">{{ note }}</p>
 @else
 <p class="empty">Vide</p>
 @endif
+<p class="priority">{{ priority }}</p>
+<p class="details">{{ details }}</p>
 <p class="saved">{{ saved }}</p>
 
 @code {
     private int edits = 0;
     private bool urgent = false;
     private string note = "";
+    private string priority = "normal";
+    private string details = "";
     private string saved = "aucune";
 
     private void bump () {
@@ -406,39 +418,56 @@ def check_wasm(page, port, log, node):
     assert 'data-vr-mode="wasm"' in bound_html
     assert 'data-vr-bind="input"' in bound_html
     assert 'data-vr-bind="change"' in bound_html
+    assert 'data-vr-value="normal"' in bound_html
     bound_module = run_scalar_module(node, port, bound_html, """
-        assert.ok(initial.startsWith("valareborn-fields:edits=int,urgent=bool,note=string,saved=string:"));
-        assert.equal(api.vr_text_validate(put("valareborn-fields:edits=int,urgent=bool,note=string,saved=string:0,0,99:ab,0:")), 0);
-        assert.equal(api.vr_text_validate(put("valareborn-fields:edits=int,urgent=bool,note=string,saved=string:0,0,01:a,0:")), 0);
+        assert.ok(initial.startsWith("valareborn-fields:edits=int,urgent=bool,note=string,priority=string,details=string,saved=string:"));
+        assert.equal(api.vr_text_validate(put("valareborn-fields:edits=int,urgent=bool,note=string,priority=string,details=string,saved=string:0,0,99:ab,6:normal,0:,0:")), 0);
+        assert.equal(api.vr_text_validate(put("valareborn-fields:edits=int,urgent=bool,note=string,priority=string,details=string,saved=string:0,0,01:a,6:normal,0:,0:")), 0);
         assert.equal(api.vr_text_validate(put(initial + "extra")), 0);
         let state = put(initial);
         assert.match(view(state), /<p class="empty">Vide<\\/p>/);
-        // Event 1: @onsubmit="save", Event 2: @bind:input="note" + @bind:after="bump", Event 3: @bind="urgent"
+        assert.match(view(state), /<p class="no-edits">Aucune édition<\\/p>/);
+        // Event 1: @onsubmit="save", Event 2: @bind:input="note" + @bind:after="bump",
+        // Event 3: @bind="urgent", Event 4: @bind="priority" (<select>), Event 5: @bind:input="details" (<textarea>)
         state = api.vr_text_dispatch(state, 2, put("Café, <A & B>"));
         assert.notEqual(state, 0);
         let html = view(state);
         assert.ok(html.includes("<output>1 — Normal</output>"));
+        assert.ok(html.includes('<p class="has-edits">Modifié</p>'));
+        assert.ok(!html.includes('class="no-edits"'));
         assert.ok(html.includes('<p class="preview">Café, &lt;A &amp; B&gt;</p>'));
         assert.ok(html.includes('value="Café, &lt;A &amp; B&gt;"'));
         state = api.vr_text_dispatch(state, 3, put("1"));
         assert.notEqual(state, 0);
         assert.ok(view(state).includes("<output>1 — Urgent</output>"));
         assert.ok(view(state).includes(" checked>"));
+        state = api.vr_text_dispatch(state, 4, put("haute"));
+        assert.notEqual(state, 0);
+        assert.ok(view(state).includes('data-vr-value="haute"'));
+        assert.ok(view(state).includes('<p class="priority">haute</p>'));
+        state = api.vr_text_dispatch(state, 5, put("Ligne 1\\nLigne <2>"));
+        assert.notEqual(state, 0);
+        assert.ok(view(state).includes('Ligne 1\\nLigne &lt;2&gt;</textarea>'));
+        assert.ok(view(state).includes('<p class="details">Ligne 1\\nLigne &lt;2&gt;</p>'));
         state = api.vr_text_dispatch(state, 1, put(""));
         assert.notEqual(state, 0);
         assert.ok(view(state).includes('<p class="saved">Café, &lt;A &amp; B&gt;</p>'));
         assert.equal(api.vr_text_dispatch(state, 3, put("invalid")), 0);
     """)
 
-    # Strict diagnostics for mismatched @bind field types in automatic Wasm.
+    # Strict diagnostics for mismatched @bind field types & invalid @if comparisons in automatic Wasm.
     page.write_text(bound_wasm.replace('@bind:input="note"', '@bind:input="edits"'), encoding="utf-8")
     wait_for(lambda: "@bind sur un champ texte attend un champ string" in log_text(log))
     assert bound_module in request(port, "GET", "/")
     page.write_text(bound_wasm.replace('@bind="urgent"', '@bind="note"'), encoding="utf-8")
     wait_for(lambda: "@bind sur une case à cocher attend un champ bool" in log_text(log))
     assert bound_module in request(port, "GET", "/")
+    page.write_text(bound_wasm.replace('@if edits > 0', '@if note > 0'), encoding="utf-8")
+    wait_for(lambda: "comparaison entière" in log_text(log))
+    assert bound_module in request(port, "GET", "/")
 
-    # Pure @state component preserves the existing valareborn-list:<version>\n state format.
+    # Pure @state component preserves the existing valareborn-list:<version>\n state format
+    # and supports @if items.length comparisons + {{ items.length.to_string () }} without WASI imports.
     pure_state_wasm = """\
 @component HomePage
 @page "/"
@@ -446,6 +475,13 @@ def check_wasm(page, port, log, node):
 @state items v1
 
 <form @onsubmit="add_item"><input name="vr-payload"><button type="submit">Ajouter</button></form>
+<output>{{ items.length.to_string () }}</output>
+@if items.length == 0
+<p class="pure-empty">Vide</p>
+@endif
+@if items.length > 0
+<p class="pure-nonempty">Peuplée</p>
+@endif
 <ul>
 @foreach item in items
   <li>{{ item.text }}</li>
@@ -462,15 +498,19 @@ def check_wasm(page, port, log, node):
 }
 """
     page.write_text(pure_state_wasm, encoding="utf-8")
-    wait_for(lambda: 'name="vr-payload"' in request(port, "GET", "/"))
+    wait_for(lambda: 'class="pure-empty"' in request(port, "GET", "/"))
     pure_html = request(port, "GET", "/")
     run_scalar_module(node, port, pure_html, """
         assert.equal(initial, "valareborn-list:v1\\n");
         let state = put(initial);
+        assert.ok(view(state).includes('<p class="pure-empty">Vide</p>'));
+        assert.ok(view(state).includes("<output>0</output>"));
         state = api.vr_text_dispatch(state, 1, put("Premier"));
         assert.notEqual(state, 0);
         assert.equal(read(state), "valareborn-list:v1\\n0\\tPremier\\n");
         assert.ok(view(state).includes("<li>Premier</li>"));
+        assert.ok(view(state).includes('<p class="pure-nonempty">Peuplée</p>'));
+        assert.ok(view(state).includes("<output>1</output>"));
     """)
 
     # Combined @state + scalar fields (int, bool, string) in automatic WebAssembly.

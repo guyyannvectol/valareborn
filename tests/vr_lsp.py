@@ -657,14 +657,22 @@ class VrLspTests(unittest.TestCase):
             self.assertIn("@bind:input", labels)
             self.assertIn("@bind:after", labels)
 
-            # Valid Wasm page combining @state + scalar fields + @bind:input + @foreach + @if
+            # Valid Wasm page combining @state + scalar fields + <select @bind> + <textarea @bind:input> + @if int comparisons
             combined = (
                 '@component FilteredWasm\n'
                 '@page "/filtered-wasm/"\n'
                 '@rendermode InteractiveAuto\n'
                 '@state items v1\n\n'
                 '<input type="text" @bind:input="filter">\n'
+                '<select @bind="priority"><option value="normal">Normal</option></select>\n'
+                '<textarea @bind:input="memo"></textarea>\n'
                 '<output>{{ edits.to_string () }}</output>\n'
+                '@if edits > 0\n'
+                '<p>Modifié</p>\n'
+                '@endif\n'
+                '@if items.length == 0\n'
+                '<p>Vide</p>\n'
+                '@endif\n'
                 '<ul>\n'
                 '@foreach item in items\n'
                 '  @if matches (item.text)\n'
@@ -675,6 +683,8 @@ class VrLspTests(unittest.TestCase):
                 '@code {\n'
                 '    private int edits = 0;\n'
                 '    private string filter = "";\n'
+                '    private string priority = "normal";\n'
+                '    private string memo = "";\n'
                 '    private bool matches (string text) { return filter == "" || text == filter; }\n'
                 '}\n'
             )
@@ -683,6 +693,23 @@ class VrLspTests(unittest.TestCase):
                 "contentChanges": [{"text": combined}],
             }, expect_diagnostics=True)
             self.assertEqual(diags_combined, [])
+
+            # Completion on <select @bi and <textarea @bi in a Wasm page
+            for tag_snippet in (
+                '@component W\n@page "/w/"\n@rendermode InteractiveWebAssembly\n\n<select @bi|>\n',
+                '@component W\n@page "/w/"\n@rendermode InteractiveWebAssembly\n\n<textarea @bi|>\n',
+            ):
+                s_tag, p_tag = position_of(tag_snippet, "|")
+                client.notify("textDocument/didChange", {
+                    "textDocument": {"uri": uri, "version": 4},
+                    "contentChanges": [{"text": s_tag}],
+                }, expect_diagnostics=True)
+                comp_tag = client.request("textDocument/completion", {
+                    "textDocument": {"uri": uri}, "position": p_tag,
+                })["result"]
+                tag_labels = {item["label"] for item in comp_tag["items"]}
+                self.assertIn("@bind", tag_labels)
+                self.assertIn("@bind:input", tag_labels)
         finally:
             client.close()
 

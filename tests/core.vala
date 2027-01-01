@@ -3885,6 +3885,287 @@ private void check_private_circuit_hardening () {
     }
 }
 
+private void check_session_management (Database db) throws Error {
+    db.migrate ({ AuthStore.migration (1), PublicAccountStore.migration (2) });
+
+    // 1. AuthStore active session listing, selective revocation, and revoke_other_sessions.
+    var auth = new AuthStore (db);
+    auth.bootstrap_admin ("admin", "admin-mot-de-passe-123");
+    auth.create_account ("bob", "bob-mot-de-passe-456");
+
+    string? a1 = auth.sign_in ("admin", "admin-mot-de-passe-123");
+    string? a2 = auth.sign_in ("admin", "admin-mot-de-passe-123");
+    string? a3 = auth.sign_in ("admin", "admin-mot-de-passe-123");
+    string? b1 = auth.sign_in ("bob", "bob-mot-de-passe-456");
+    assert_nonnull (a1);
+    assert_nonnull (a2);
+    assert_nonnull (a3);
+    assert_nonnull (b1);
+
+    // Insert an already-expired session for admin to ensure it is never listed.
+    string expired_hash = Checksum.compute_for_string (ChecksumType.SHA256, "expired-admin-token");
+    db.query ("INSERT INTO vr_sessions (token_hash, username, csrf_token, expires_at) VALUES ($1, $2, $3, 1)",
+        { expired_hash, "admin", string.nfill (64, '0') });
+
+    string a1_hash = Checksum.compute_for_string (ChecksumType.SHA256, a1);
+    var admin_sessions = auth.list_sessions ("admin", a1);
+    assert_cmpuint (admin_sessions.length, CompareOperator.EQ, 3);
+    int current_count = 0;
+    string? non_current_id = null;
+    for (uint i = 0; i < admin_sessions.length; i++) {
+        var info = admin_sessions[i];
+        assert_cmpstr (info.account, CompareOperator.EQ, "admin");
+        assert_cmpint (info.id.length, CompareOperator.EQ, 24);
+        // Never expose raw token or stored token_hash (not even as prefix).
+        assert_false (info.id in a1);
+        assert_false (info.id in a1_hash);
+        assert_true (info.expires_at > info.created_at);
+        assert_cmpint ((int) (info.expires_at - info.created_at), CompareOperator.EQ, AuthStore.SESSION_SECONDS);
+        if (info.is_current)
+            current_count++;
+        else if (non_current_id == null)
+            non_current_id = info.id;
+    }
+    assert_cmpint (current_count, CompareOperator.EQ, 1);
+    assert_nonnull (non_current_id);
+
+    // Cross-account isolation: bob cannot revoke admin's session; invalid IDs fail cleanly.
+    assert_false (auth.revoke_session ("bob", non_current_id));
+    assert_false (auth.revoke_session ("admin", "not-a-valid-id"));
+    assert_false (auth.revoke_session ("admin", string.nfill (24, 'f')));
+    assert_cmpuint (auth.list_sessions ("admin", a1).length, CompareOperator.EQ, 3);
+
+    // Selective revocation of one non-current admin session keeps a1 valid and revokes that exact session.
+    assert_true (auth.revoke_session ("admin", non_current_id));
+    assert_false (auth.revoke_session ("admin", non_current_id));
+    assert_nonnull (auth.find_session (a1));
+    assert_cmpuint (auth.list_sessions ("admin", a1).length, CompareOperator.EQ, 2);
+
+    // revoke_other_sessions revokes remaining other admin session, keeps a1 and bob's b1 intact.
+    assert_cmpint (auth.revoke_other_sessions (a1), CompareOperator.EQ, 1);
+    assert_cmpint (auth.revoke_other_sessions (a1), CompareOperator.EQ, 0);
+    assert_nonnull (auth.find_session (a1));
+    assert_null (auth.find_session (a2));
+    assert_null (auth.find_session (a3));
+    assert_nonnull (auth.find_session (b1));
+    assert_cmpuint (auth.list_sessions ("admin", a1).length, CompareOperator.EQ, 1);
+
+    // 2. PublicAccountStore active session listing, selective revocation, and revoke_other_sessions.
+    var pub = new PublicAccountStore (db);
+    assert_true (pub.register ("alice@example.test", "alice-mot-de-passe-123"));
+    assert_true (pub.register ("bob@example.test", "bob-mot-de-passe-456"));
+
+    string? p1 = pub.sign_in ("alice@example.test", "alice-mot-de-passe-123");
+    string? p2 = pub.sign_in ("alice@example.test", "alice-mot-de-passe-123");
+    string? p3 = pub.sign_in ("alice@example.test", "alice-mot-de-passe-123");
+    string? pb1 = pub.sign_in ("bob@example.test", "bob-mot-de-passe-456");
+    assert_nonnull (p1);
+    assert_nonnull (p2);
+    assert_nonnull (p3);
+    assert_nonnull (pb1);
+
+    // Insert an expired public session to confirm exclusion.
+    string expired_pub_hash = Checksum.compute_for_string (ChecksumType.SHA256, "expired-pub-token");
+    db.query ("INSERT INTO vr_public_sessions (token_hash, email, credential_version, expires_at) VALUES ($1, $2, 0, 1)",
+        { expired_pub_hash, "alice@example.test" });
+
+    string p1_hash = Checksum.compute_for_string (ChecksumType.SHA256, p1);
+    var pub_sessions = pub.list_sessions ("ALICE@example.test", p1);
+    assert_cmpuint (pub_sessions.length, CompareOperator.EQ, 3);
+    int pub_cur = 0;
+    string? pub_other_id = null;
+    for (uint i = 0; i < pub_sessions.length; i++) {
+        var info = pub_sessions[i];
+        assert_cmpstr (info.account, CompareOperator.EQ, "alice@example.test");
+        assert_cmpint (info.id.length, CompareOperator.EQ, 24);
+        assert_false (info.id in p1);
+        assert_false (info.id in p1_hash);
+        if (info.is_current)
+            pub_cur++;
+        else if (pub_other_id == null)
+            pub_other_id = info.id;
+    }
+    assert_cmpint (pub_cur, CompareOperator.EQ, 1);
+    assert_nonnull (pub_other_id);
+
+    // Cross-account isolation & selective revocation.
+    assert_false (pub.revoke_session ("bob@example.test", pub_other_id));
+    assert_true (pub.revoke_session ("alice@example.test", pub_other_id));
+    assert_false (pub.revoke_session ("alice@example.test", pub_other_id));
+    assert_cmpuint (pub.list_sessions ("alice@example.test", p1).length, CompareOperator.EQ, 2);
+
+    // revoke_other_sessions keeps p1 and bob's session intact.
+    assert_cmpint (pub.revoke_other_sessions (p1), CompareOperator.EQ, 1);
+    assert_nonnull (pub.find_session (p1));
+    assert_null (pub.find_session (p2));
+    assert_null (pub.find_session (p3));
+    assert_nonnull (pub.find_session (pb1));
+    assert_cmpuint (pub.list_sessions ("alice@example.test", p1).length, CompareOperator.EQ, 1);
+}
+
+private void check_public_account_rate_limit () {
+    try {
+        var app = new ValaReborn.Application ();
+        var limiter = new RateLimiter (2, 60);
+        app.add_route ("/public-login/", { "POST" }, request => {
+            if (!PublicAccountHttp.check_rate_limit (request.message, limiter, "login"))
+                return;
+            request.respond (200, "text/plain; charset=utf-8", "ok");
+        });
+        app.add_route ("/public-unlimited/", { "POST" }, request => {
+            if (!PublicAccountHttp.check_rate_limit (request.message, null, "login"))
+                return;
+            request.respond (200, "text/plain; charset=utf-8", "ok");
+        });
+        var server = new ValaReborn.Testing.TestServer (app);
+        try {
+            var client = server.client ();
+            var r1 = client.post_form ("/public-login/", {});
+            assert_cmpuint (r1.status, CompareOperator.EQ, 200);
+            assert_cmpstr (r1.header ("X-RateLimit-Limit"), CompareOperator.EQ, "2");
+            assert_cmpstr (r1.header ("X-RateLimit-Remaining"), CompareOperator.EQ, "1");
+
+            var r2 = client.post_form ("/public-login/", {});
+            assert_cmpuint (r2.status, CompareOperator.EQ, 200);
+            assert_cmpstr (r2.header ("X-RateLimit-Remaining"), CompareOperator.EQ, "0");
+
+            var r3 = client.post_form ("/public-login/", {});
+            assert_cmpuint (r3.status, CompareOperator.EQ, 429);
+            assert_cmpstr (r3.header ("Cache-Control"), CompareOperator.EQ, "no-store");
+            assert_nonnull (r3.header ("Retry-After"));
+            assert_true (r3.contains ("Trop de tentatives"));
+
+            // Null limiter always passes.
+            assert_cmpuint (client.post_form ("/public-unlimited/", {}).status, CompareOperator.EQ, 200);
+        } finally {
+            server.stop ();
+        }
+    } catch (Error error) {
+        Test.fail_printf ("check_public_account_rate_limit: %s", error.message);
+    }
+}
+
+private void check_admin_audit_viewer_with_db (Database db) throws Error {
+    db.migrate ({ AuthStore.migration (1), AdminAudit.migration (2) });
+    var store = new AuthStore (db);
+    store.bootstrap_admin ("admin", "admin-mot-de-passe-123");
+    store.create_account ("auditor", "auditor-mot-de-passe-123");
+    store.create_account ("viewer", "viewer-mot-de-passe-123");
+    store.set_permission ("auditor", "vr_admin_audit.view", true);
+    store.set_permission ("viewer", "custom_audit.read", true);
+
+    // Seed 23 audit rows to verify pagination (20 per page), HTML escaping, formula neutralization & filtering.
+    for (int i = 1; i <= 22; i++) {
+        AdminAudit.record (db, i % 2 == 0 ? "alice" : "bob", i % 3 == 0 ? "projects" : "tasks",
+            "update", i, "cid-%d".printf (i));
+    }
+    AdminAudit.record (db, "=EVIL<b>", "tasks", "bulk:<script>x</script>", 99, "cid-xss");
+
+    var app = new ValaReborn.Application ();
+    var executor = new DatabaseExecutor (2, 8);
+    var auth = new AdminAuth.with_executor (app, store, "/admin/", executor);
+    mount_admin_audit (app, "/admin/audit/", db, auth, "vr_admin_audit.view", true);
+    mount_admin_audit (app, "/admin/audit-nocsv/", db, auth, "custom_audit.read", false);
+    var sync_auth = new AdminAuth (app, store, "/sync-admin/");
+    mount_admin_audit (app, "/sync-admin/audit/", db, sync_auth, "vr_admin_audit.view", false);
+
+    var server = new ValaReborn.Testing.TestServer (app);
+    try {
+        var anon = server.client ();
+        assert_cmpuint (anon.get ("/admin/audit/").status, CompareOperator.EQ, 303);
+        assert_cmpuint (anon.get ("/admin/audit/export.csv").status, CompareOperator.EQ, 303);
+
+        string? auditor_token = store.sign_in ("auditor", "auditor-mot-de-passe-123");
+        string? viewer_token = store.sign_in ("viewer", "viewer-mot-de-passe-123");
+        assert_nonnull (auditor_token);
+        assert_nonnull (viewer_token);
+
+        var auditor = server.client ();
+        auditor.set_cookie ("vr_session", auditor_token, "/admin/");
+        auditor.set_cookie ("vr_session", auditor_token, "/sync-admin/");
+        var viewer = server.client ();
+        viewer.set_cookie ("vr_session", viewer_token, "/admin/");
+
+        // Permission enforcement.
+        assert_cmpuint (viewer.get ("/admin/audit/").status, CompareOperator.EQ, 403);
+        assert_cmpuint (auditor.get ("/admin/audit-nocsv/").status, CompareOperator.EQ, 403);
+        assert_cmpuint (viewer.get ("/admin/audit-nocsv/").status, CompareOperator.EQ, 200);
+        // Sync AdminAuth path works identically.
+        var sync_page = auditor.get ("/sync-admin/audit/?correlation_id=cid-xss");
+        assert_cmpuint (sync_page.status, CompareOperator.EQ, 200);
+        assert_true (sync_page.contains ("cid-xss"));
+        // CSV disabled -> 404 even when authorized.
+        assert_cmpuint (viewer.get ("/admin/audit-nocsv/export.csv").status, CompareOperator.EQ, 404);
+        assert_cmpuint (viewer.get ("/admin/audit-nocsv/?export=csv").status, CompareOperator.EQ, 404);
+        assert_false (viewer.get ("/admin/audit-nocsv/").contains ("export.csv"));
+
+        // Page 1 (20 newest rows including row 23 with hostile HTML/formula), plus Suivant link.
+        var page1 = auditor.get ("/admin/audit/");
+        assert_cmpuint (page1.status, CompareOperator.EQ, 200);
+        assert_cmpstr (page1.header ("Cache-Control"), CompareOperator.EQ, "no-store");
+        assert_true (page1.contains ("&lt;script&gt;x&lt;/script&gt;"));
+        assert_false (page1.contains ("<script>x</script>"));
+        assert_true (page1.contains ("=EVIL&lt;b&gt;"));
+        assert_true (page1.contains ("?offset=20"));
+        assert_false (page1.contains ("Précédent"));
+
+        // Page 2 (remaining 3 rows) with Précédent link and no Suivant link.
+        var page2 = auditor.get ("/admin/audit/?offset=20");
+        assert_cmpuint (page2.status, CompareOperator.EQ, 200);
+        assert_true (page2.contains ("Précédent"));
+        assert_false (page2.contains ("Suivant"));
+        assert_true (page2.contains ("cid-1"));
+        assert_false (page2.contains ("cid-xss"));
+
+        // Invalid offset -> 400.
+        assert_cmpuint (auditor.get ("/admin/audit/?offset=-5").status, CompareOperator.EQ, 400);
+
+        // Filters by model, actor, correlation_id.
+        var by_cid = auditor.get ("/admin/audit/?correlation_id=cid-xss");
+        assert_cmpuint (by_cid.status, CompareOperator.EQ, 200);
+        assert_true (by_cid.contains ("cid-xss"));
+        assert_false (by_cid.contains ("cid-22"));
+
+        var by_model = auditor.get ("/admin/audit/?model=projects&actor=alice");
+        assert_cmpuint (by_model.status, CompareOperator.EQ, 200);
+        assert_true (by_model.contains ("cid-6"));
+        assert_false (by_model.contains ("cid-3"));
+
+        // CSV export neutralizes leading '=' formula injection.
+        var csv = auditor.get ("/admin/audit/export.csv?correlation_id=cid-xss");
+        assert_cmpuint (csv.status, CompareOperator.EQ, 200);
+        assert_true ("'=EVIL<b>,tasks,bulk:<script>x</script>,99," in csv.body);
+        assert_false ("cid-22" in csv.body);
+
+        // Read-only enforcement.
+        assert_cmpuint (auditor.post_form ("/admin/audit/", {}).status, CompareOperator.EQ, 405);
+    } finally {
+        server.stop ();
+    }
+}
+
+private void check_admin_audit_viewer () {
+    try {
+        if (ValaReborn.Testing.TestPostgresDatabase.is_configured ("VR_TEST_POSTGRES")) {
+            var pg = ValaReborn.Testing.TestPostgresDatabase.from_environment ("VR_TEST_POSTGRES");
+            try {
+                check_admin_audit_viewer_with_db (pg.database);
+            } finally {
+                pg.cleanup ();
+            }
+        } else {
+            var tmp = new ValaReborn.Testing.TempSqliteDatabase ("vr-audit-viewer");
+            try {
+                check_admin_audit_viewer_with_db (tmp.database);
+            } finally {
+                tmp.cleanup ();
+            }
+        }
+    } catch (Error error) {
+        Test.fail_printf ("check_admin_audit_viewer: %s", error.message);
+    }
+}
+
 public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/render/modes", render_modes);
@@ -3914,11 +4195,15 @@ public int main (string[] args) {
     Test.add_func ("/database/column-changes", () => check_database_in_isolation (check_column_changes));
     Test.add_func ("/database/public-account-migration",
         () => check_database_in_isolation ((db) => public_account_migration (db)));
+    Test.add_func ("/auth/session-management",
+        () => check_database_in_isolation (check_session_management));
+    Test.add_func ("/auth/public-account-rate-limit", check_public_account_rate_limit);
     Test.add_func ("/database/worker-pool", database_pool);
     Test.add_func ("/rate-limit/local-and-http-middleware", check_rate_limiter);
     Test.add_func ("/security/headers-cors-admin-limiter", check_security_headers_cors_and_admin_limiter);
     Test.add_func ("/admin/csv-export-escaping", check_admin_csv_export);
     Test.add_func ("/admin/full-text-search", () => check_database_in_isolation (check_admin_full_text_search));
+    Test.add_func ("/admin/audit-viewer", check_admin_audit_viewer);
     Test.add_func ("/private-circuits/hardening-and-correlation", check_private_circuit_hardening);
     Test.add_func ("/redis/cache-round-trip", redis_cache);
     Test.add_func ("/redis/rate-limit-round-trip", redis_rate_limit);

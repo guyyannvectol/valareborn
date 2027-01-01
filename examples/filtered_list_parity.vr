@@ -15,6 +15,12 @@
 @if filter != ""
 <p data-vr-filter>{{ filter }}</p>
 @endif
+@if items.length == 0
+<p data-vr-empty>Liste vide</p>
+@endif
+@if items.length >= 2
+<p data-vr-multi>Plusieurs éléments</p>
+@endif
 <ul>
 @foreach item in items
   @if matches (item.text)
@@ -22,11 +28,14 @@
   @endif
 @endforeach
 </ul>
+<label>Catégorie <select @bind="category"><option value="tous">Tous</option><option value="urgent">Urgent</option></select></label>
+<p data-vr-category>{{ category }}</p>
 
 @code {
     private int edits = 0;
     private bool only_long = false;
     private string filter = "";
+    private string category = "tous";
 
     private void bump () {
         edits++;

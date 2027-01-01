@@ -4,6 +4,7 @@ using DemoTest;
 
 private const string POLICY_ADMIN = "/admin/taches-politique/";
 private const string POLICY_API = "/api/politique/taches/";
+private const string AUDIT_ADMIN = "/admin/audit/";
 
 private GenericArray<Row> fetch_audit (DemoServer demo, string actor) throws DatabaseError {
     var db = demo.open_database ();
@@ -290,6 +291,65 @@ int main (string[] args) {
             assert_cmpuint (charlie.http.get (POLICY_ADMIN + "?q=vala").status, CompareOperator.EQ, 403);
             assert_cmpuint (charlie.http.get (POLICY_ADMIN + "export.csv?q=vala").status, CompareOperator.EQ, 403);
             assert_cmpuint (anon.http.get (POLICY_ADMIN + "?q=vala").status, CompareOperator.EQ, 303);
+
+            // 10. Read-only AdminAudit back-office viewer (/admin/audit/).
+            assert_cmpuint (anon.http.get (AUDIT_ADMIN).status, CompareOperator.EQ, 303);
+            assert_cmpuint (anon.http.get (AUDIT_ADMIN + "export.csv").status, CompareOperator.EQ, 303);
+            // Alice and Charlie do not have vr_admin_audit.view.
+            assert_cmpuint (alice.http.get (AUDIT_ADMIN).status, CompareOperator.EQ, 403);
+            assert_cmpuint (alice.http.get (AUDIT_ADMIN + "export.csv").status, CompareOperator.EQ, 403);
+            assert_cmpuint (charlie.http.get (AUDIT_ADMIN).status, CompareOperator.EQ, 403);
+            // Read-only: POST is rejected with 405 Allow: GET, HEAD.
+            var post_audit = admin.http.post_form (AUDIT_ADMIN, {});
+            assert_cmpuint (post_audit.status, CompareOperator.EQ, 405);
+            assert_cmpstr (post_audit.header ("Allow"), CompareOperator.EQ, "GET, HEAD");
+
+            // Superuser admin can view, filter and export the audit log.
+            var audit_page = admin.http.get (AUDIT_ADMIN);
+            assert_cmpuint (audit_page.status, CompareOperator.EQ, 200);
+            assert_cmpstr (audit_page.header ("Cache-Control"), CompareOperator.EQ, "no-store");
+            assert_cmpstr (audit_page.header ("X-Frame-Options"), CompareOperator.EQ, "DENY");
+            assert_true (audit_page.contains ("<h1>Journal d’audit</h1>"));
+            assert_true (audit_page.contains ("bulk:mark_done"));
+            assert_true (audit_page.contains ("export_csv"));
+            assert_true (audit_page.contains (csv_req_id));
+            assert_true (audit_page.contains ("export.csv"));
+
+            // Filter by correlation_id narrows down to the exact CSV export entry.
+            var cid_page = admin.http.get (AUDIT_ADMIN + "?correlation_id=" + Uri.escape_string (csv_req_id, null, false));
+            assert_cmpuint (cid_page.status, CompareOperator.EQ, 200);
+            assert_true (cid_page.contains ("export_csv"));
+            assert_false (cid_page.contains ("bulk:mark_done"));
+
+            // Filter by actor & model, plus HTML escaping of hostile filter input.
+            var escaped_page = admin.http.get (AUDIT_ADMIN + "?actor=" + Uri.escape_string ("<script>alert(1)</script>", null, false));
+            assert_cmpuint (escaped_page.status, CompareOperator.EQ, 200);
+            assert_false (escaped_page.contains ("<script>alert(1)</script>"));
+            assert_true (escaped_page.contains ("&lt;script&gt;alert(1)&lt;/script&gt;"));
+            assert_true (escaped_page.contains ("Aucune entrée d’audit."));
+
+            // CSV export of audit log respects filters and RFC 4180 headers.
+            var audit_csv = admin.http.get (AUDIT_ADMIN + "export.csv?actor=alice&model=tasks&correlation_id="
+                + Uri.escape_string (csv_req_id, null, false));
+            assert_cmpuint (audit_csv.status, CompareOperator.EQ, 200);
+            assert_cmpstr (audit_csv.header ("Content-Type"), CompareOperator.EQ, "text/csv; charset=utf-8");
+            assert_cmpstr (audit_csv.header ("Content-Disposition"), CompareOperator.EQ,
+                "attachment; filename=\"admin-audit.csv\"");
+            assert_cmpstr (audit_csv.header ("Cache-Control"), CompareOperator.EQ, "no-store");
+            assert_cmpstr (audit_csv.header ("X-Content-Type-Options"), CompareOperator.EQ, "nosniff");
+            assert_true (audit_csv.body.has_prefix ("id,actor,model,action,record_id,occurred_at,correlation_id\r\n"));
+            assert_true ("alice,tasks,export_csv,2," in audit_csv.body);
+            assert_true (csv_req_id in audit_csv.body);
+            assert_false ("bulk:mark_done" in audit_csv.body);
+
+            // Grant vr_admin_audit.view explicitly to Charlie -> now authorized.
+            demo.account ({ "grant", "charlie", "vr_admin_audit.view" }, false);
+            var charlie_audit = charlie.http.get (AUDIT_ADMIN + "?actor=alice");
+            assert_cmpuint (charlie_audit.status, CompareOperator.EQ, 200);
+            assert_true (charlie_audit.contains ("bulk:mark_done"));
+            var charlie_csv = charlie.http.get (AUDIT_ADMIN + "?export=csv&actor=alice");
+            assert_cmpuint (charlie_csv.status, CompareOperator.EQ, 200);
+            assert_true ("bulk:mark_done" in charlie_csv.body);
         } finally {
             demo.stop ();
         }

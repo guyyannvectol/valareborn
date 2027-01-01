@@ -253,7 +253,15 @@ class PageTests(unittest.TestCase):
 <form @onsubmit="save">
   <input type="text" @bind:input="note" @bind:after="touch">
   <input type="checkbox" @bind="done">
+  <select @bind="priority"><option value="normal">Normal</option></select>
+  <textarea @bind:input="memo"></textarea>
 </form>
+@if count > 0
+<p>Modifié</p>
+@endif
+@if count == 0
+<p>Initial</p>
+@endif
 @if note != ""
 <p>{{ note }}</p>
 @endif
@@ -263,6 +271,8 @@ class PageTests(unittest.TestCase):
     private int count = 0;
     private bool done = false;
     private string note = "";
+    private string priority = "normal";
+    private string memo = "";
 
     private void touch () { count++; }
     private void save (string payload) { note = payload; }
@@ -270,7 +280,10 @@ class PageTests(unittest.TestCase):
 """
         generated, mappings = generate_page(source, "wasm_note.vr")
         self.assertIn('if ((note != "")) {', generated)
+        self.assertIn('if ((count > 0)) {', generated)
         self.assertIn("this.note = payload;", generated)
+        self.assertIn("this.priority = payload;", generated)
+        self.assertIn("this.memo = payload;", generated)
         self.assertIn("this.touch ();", generated)
         self.assertEqual(analyze(source, vala_options())["diagnostics"], [])
 
@@ -279,15 +292,24 @@ class PageTests(unittest.TestCase):
         with self.assertRaises(PageError) as wrong_bind:
             generate_page(source.replace('@bind:input="note"', '@bind:input="count"'), "wasm_note.vr", build_browser=True)
         self.assertIn("attend un champ string", str(wrong_bind.exception))
+        with self.assertRaises(PageError) as wrong_select:
+            generate_page(source.replace('@bind="priority"', '@bind="count"'), "wasm_note.vr", build_browser=True)
+        self.assertIn("attend un champ string", str(wrong_select.exception))
+        with self.assertRaises(PageError) as wrong_textarea:
+            generate_page(source.replace('@bind:input="memo"', '@bind:input="done"'), "wasm_note.vr", build_browser=True)
+        self.assertIn("attend un champ string", str(wrong_textarea.exception))
         with self.assertRaises(PageError) as wrong_check:
             generate_page(source.replace('@bind="done"', '@bind="note"'), "wasm_note.vr", build_browser=True)
         self.assertIn("attend un champ bool", str(wrong_check.exception))
         with self.assertRaises(PageError) as wrong_if:
-            generate_page(source.replace('@if note != ""', '@if count > 0'), "wasm_note.vr", build_browser=True)
-        self.assertIn("@if attend un champ booléen", str(wrong_if.exception))
+            generate_page(source.replace('@if count > 0', '@if note > 0'), "wasm_note.vr", build_browser=True)
+        self.assertIn("comparaison entière", str(wrong_if.exception))
+        with self.assertRaises(PageError) as wrong_if_expr:
+            generate_page(source.replace('@if count > 0', '@if count + 1 > 0'), "wasm_note.vr", build_browser=True)
+        self.assertIn("comparaison entière", str(wrong_if_expr.exception))
 
-        # Completion recovery during incomplete typing in a Wasm page with string + @bind:input
-        partial = source.replace("{{ note }}", "{{ no").replace('@if note != ""', '@if note !=')
+        # Completion recovery during incomplete typing in a Wasm page with string + @bind:input + @if int
+        partial = source.replace("{{ note }}", "{{ no").replace('@if count > 0', '@if count >')
         result = analyze(partial, [])
         self.assertIn("this.note = payload;", result["generated"])
         self.assertIn(" no", [partial[start:start + size] for start, _, size in result["mappings"]])
@@ -342,9 +364,9 @@ class PageTests(unittest.TestCase):
                           "filtered_wasm.vr", build_browser=True)
         self.assertIn("attend un champ string", str(wrong_bind.exception))
         with self.assertRaises(PageError) as wrong_if:
-            generate_page(source.replace("@if matches (item.text)", "@if edits > 0"),
+            generate_page(source.replace("@if matches (item.text)", "@if edits > items.length"),
                           "filtered_wasm.vr", build_browser=True)
-        self.assertIn("@if attend un champ booléen", str(wrong_if.exception))
+        self.assertIn("comparaison entière", str(wrong_if.exception))
         with self.assertRaises(PageError) as bad_field:
             generate_page(source.replace("private int edits = 0;", "private double ratio = 1.0;"),
                           "filtered_wasm.vr", build_browser=True)

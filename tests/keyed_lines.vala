@@ -125,10 +125,14 @@ private void check_preparation_parity (TestClient client, string node) throws Er
     assert_cmpuint (wasm_resp.status, CompareOperator.EQ, 200);
     assert_true ((wasm_resp.content_type () ?? "").has_prefix ("application/wasm"));
 
-    // Collect HTML after each step on Server (both @onclick and @bind:input with HTML/UTF-8 text).
-    // Event IDs in PreparationParity: 1 = @bind:input="note", 2 = @onclick="pack", 3 = @onclick="unpack".
-    int[] step_events = { 3, 2, 1, 2, 2, 1, 2, 3, 1 };
-    string[] step_payloads = { "", "", "Urgent <café> & \"urgent\"", "", "", "Note finale 🌱", "", "", "" };
+    // Collect HTML after each step on Server (@onclick, @bind:input on <input>/<textarea>, @bind on <select>, @if int comparisons).
+    // Event IDs in PreparationParity: 1 = @bind:input="note", 2 = @onclick="pack", 3 = @onclick="unpack",
+    // 4 = @bind="priority" (<select>), 5 = @bind:input="details" (<textarea>).
+    int[] step_events = { 3, 2, 1, 4, 5, 2, 2, 1, 2, 3, 1, 5 };
+    string[] step_payloads = {
+        "", "", "Urgent <café> & \"urgent\"", "express", "Ligne 1\nLigne <2> & \"ok\"",
+        "", "", "Note finale 🌱", "", "", "", ""
+    };
     string[] server_views = {};
     var ws = client.connect_websocket ("/_vr/socket?" + ticket);
     try {
@@ -146,9 +150,18 @@ private void check_preparation_parity (TestClient client, string node) throws Er
     } finally {
         ws.close ();
     }
+    assert_true ("<p data-vr-empty>Aucun carnet emballé</p>" in server_views[0]);
+    assert_false ("data-vr-progress" in server_views[0]);
+    assert_true ("<p data-vr-progress>Progression en cours</p>" in server_views[2]);
+    assert_false ("data-vr-empty" in server_views[2]);
     assert_true ("Urgent &lt;café&gt; &amp; &quot;urgent&quot;" in server_views[3]);
-    assert_true ("<p data-vr-note>Note finale 🌱</p>" in server_views[6]);
-    assert_false ("data-vr-note" in server_views[9]);
+    assert_true ("data-vr-value=\"express\"" in server_views[4]);
+    assert_true ("<p data-vr-priority>express</p>" in server_views[4]);
+    assert_true ("Ligne 1\nLigne &lt;2&gt; &amp; &quot;ok&quot;</textarea>" in server_views[5]);
+    assert_true ("<p data-vr-details>Ligne 1\nLigne &lt;2&gt; &amp; &quot;ok&quot;</p>" in server_views[5]);
+    assert_true ("<p data-vr-note>Note finale 🌱</p>" in server_views[8]);
+    assert_false ("data-vr-note" in server_views[11]);
+    assert_false ("data-vr-details" in server_views[12]);
 
     // Build JSON payload for Node WebAssembly parity check.
     var builder = new Json.Builder ();
@@ -236,7 +249,7 @@ private void check_filtered_list_parity (TestClient client, string node) throws 
         Memory.copy (init_buf, decoded, decoded.length);
     init_buf[decoded.length] = 0;
     string initial_state = (string) init_buf;
-    assert_true (initial_state.has_prefix ("valareborn-state:v1:edits=int,only_long=bool,filter=string:"));
+    assert_true (initial_state.has_prefix ("valareborn-state:v1:edits=int,only_long=bool,filter=string,category=string:"));
 
     var wasm_resp = client.get (module_url);
     assert_cmpuint (wasm_resp.status, CompareOperator.EQ, 200);
@@ -244,11 +257,13 @@ private void check_filtered_list_parity (TestClient client, string node) throws 
 
     // Event IDs in FilteredListParity:
     // 1 = @onsubmit="add_item", 2 = @bind:input="filter" + @bind:after="bump",
-    // 3 = @bind="only_long", 4 = @onclick="clear_filter", 5 = @onclick="remove_item"
-    int[] step_events = { 1, 1, 1, 2, 3, 4, 5, 2 };
+    // 3 = @bind="only_long", 4 = @onclick="clear_filter", 5 = @onclick="remove_item",
+    // 6 = @bind="category" (<select>)
+    int[] step_events = { 1, 1, 6, 1, 2, 3, 4, 5, 2 };
     string[] step_payloads = {
         "Court",
         "Carnet <café> & \"notes\"",
+        "urgent",
         "Serveur Vala 🌱",
         "café",
         "1",
@@ -273,11 +288,17 @@ private void check_filtered_list_parity (TestClient client, string node) throws 
     } finally {
         ws.close ();
     }
-    assert_true ("Carnet &lt;café&gt; &amp; &quot;notes&quot;" in server_views[4]);
-    assert_false ("Court" in server_views[4]);
-    assert_true ("<p data-vr-filter>café</p>" in server_views[4]);
-    assert_true ("Serveur Vala 🌱" in server_views[8]);
-    assert_false ("Carnet &lt;café&gt;" in server_views[8]);
+    assert_true ("<p data-vr-empty>Liste vide</p>" in server_views[0]);
+    assert_false ("data-vr-multi" in server_views[0]);
+    assert_false ("data-vr-empty" in server_views[1]);
+    assert_true ("<p data-vr-multi>Plusieurs éléments</p>" in server_views[2]);
+    assert_true ("data-vr-value=\"urgent\"" in server_views[3]);
+    assert_true ("<p data-vr-category>urgent</p>" in server_views[3]);
+    assert_true ("Carnet &lt;café&gt; &amp; &quot;notes&quot;" in server_views[5]);
+    assert_false ("Court" in server_views[5]);
+    assert_true ("<p data-vr-filter>café</p>" in server_views[5]);
+    assert_true ("Serveur Vala 🌱" in server_views[9]);
+    assert_false ("Carnet &lt;café&gt;" in server_views[9]);
 
     var builder = new Json.Builder ();
     builder.begin_object ();
@@ -317,9 +338,9 @@ private void check_filtered_list_parity (TestClient client, string node) throws 
         }
         // Reject corrupted, old-version, or non-canonical combined @state payloads.
         assert.equal(api.vr_text_validate(put("valareborn-list:v1\n")), 0);
-        assert.equal(api.vr_text_validate(put("valareborn-state:v2:edits=int,only_long=bool,filter=string:0,0,0:\n")), 0);
-        assert.equal(api.vr_text_validate(put("valareborn-state:v1:edits=int,only_long=bool,filter=string:0,0,0:")), 0);
-        assert.equal(api.vr_text_validate(put("valareborn-state:v1:edits=int,only_long=bool,filter=string:00,0,0:\n")), 0);
+        assert.equal(api.vr_text_validate(put("valareborn-state:v2:edits=int,only_long=bool,filter=string,category=string:0,0,0:,4:tous\n")), 0);
+        assert.equal(api.vr_text_validate(put("valareborn-state:v1:edits=int,only_long=bool,filter=string,category=string:0,0,0:,4:tous")), 0);
+        assert.equal(api.vr_text_validate(put("valareborn-state:v1:edits=int,only_long=bool,filter=string,category=string:00,0,0:,4:tous\n")), 0);
 
         let state = put(initial);
         assert.equal(api.vr_text_validate(state), 1);

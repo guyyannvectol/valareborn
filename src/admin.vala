@@ -23,6 +23,51 @@ namespace ValaReborn {
         mount_model_admin (app, path, database, relation.source, auth, relation, label, policy);
     }
 
+    /**
+     * Mounts a read-only back-office viewer for AdminAudit entries under the given admin path.
+     * Protected by an active AdminAuth session and explicit permission (default "vr_admin_audit.view"),
+     * supporting AdminAuth.with_executor, offset pagination, model/actor/correlation_id filters,
+     * and optional opt-in RFC 4180 CSV export.
+     */
+    public static void mount_admin_audit (Application app, string path, Database database,
+                                          AdminAuth auth,
+                                          string permission = "vr_admin_audit.view",
+                                          bool enable_csv_export = false,
+                                          int csv_max_rows = 10000) {
+        return_if_fail (Regex.match_simple ("^/(?:[a-zA-Z0-9_-]+/)+\\z", path));
+        return_if_fail (auth.covers (path));
+        return_if_fail (permission.length <= 128
+            && Regex.match_simple ("^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)+\\z", permission));
+        return_if_fail (csv_max_rows >= 1 && csv_max_rows <= 100000);
+        app.add_handler (path, (server, message, request_path, query) => {
+            bool is_csv_path = request_path == path + "export.csv";
+            if (request_path != path && !is_csv_path) {
+                message.set_status (404, null);
+                return;
+            }
+            admin_headers (message);
+            string cid = Observability.resolve_correlation_id (message, app.accept_incoming_request_id);
+            string? prev_cid = Observability.current_correlation_id ();
+            Observability.set_current_correlation_id (cid);
+            try {
+                string method = message.get_method ();
+                bool wants_csv = is_csv_path || (query != null && query.lookup ("export") == "csv");
+                if (wants_csv && !enable_csv_export) {
+                    message.set_status (404, null);
+                    return;
+                }
+                if (method != "GET" && method != "HEAD") {
+                    admin_method_not_allowed (message, "GET, HEAD");
+                    return;
+                }
+                handle_admin_audit (app, message, path, database, query, auth, permission,
+                    wants_csv, enable_csv_export, csv_max_rows);
+            } finally {
+                Observability.set_current_correlation_id (prev_cid);
+            }
+        });
+    }
+
     private static void mount_model_admin (Application app, string path, Database database, Model model,
                                            AdminAuth auth, ManyToMany? relation, string relation_label,
                                            AdminModelPolicy? policy = null) {
@@ -924,5 +969,181 @@ namespace ValaReborn {
                     Markup.escape_text (option.get (0)), Markup.escape_text (option.get (label_index)));
             html.append ("</datalist>");
         }
+    }
+
+    internal class AdminAuditQuery : Object {
+        public string? offset;
+        public string model = "";
+        public string actor = "";
+        public string correlation_id = "";
+
+        public AdminAuditQuery (HashTable<string, string>? query) {
+            if (query == null)
+                return;
+            offset = query.lookup ("offset");
+            model = (query.lookup ("model") ?? "").strip ();
+            actor = (query.lookup ("actor") ?? "").strip ();
+            correlation_id = (query.lookup ("correlation_id") ?? "").strip ();
+        }
+    }
+
+    private static void handle_admin_audit (Application app, Soup.ServerMessage message, string path,
+                                            Database database, HashTable<string, string>? query,
+                                            AdminAuth auth, string permission, bool wants_csv,
+                                            bool enable_csv_export, int csv_max_rows) {
+        string? token = AdminAuth.session_token (message);
+        if (!valid_token (token)) {
+            auth.require_login (message);
+            return;
+        }
+        var input = new AdminAuditQuery (query);
+        if (auth.executor != null && database == auth.database) {
+            app.run_database (message, auth.executor, database,
+                admin_audit_work (path, input, auth, token, permission, wants_csv, enable_csv_export, csv_max_rows),
+                (message, result, error) => {
+                    if (error != null)
+                        admin_error (message, error);
+                    else
+                        reply_admin_model (message, auth, (AdminModelResult) result);
+                });
+            return;
+        }
+        try {
+            var session = auth.session (message);
+            reply_admin_model (message, auth,
+                load_admin_audit (path, database, input, auth, session, permission,
+                    wants_csv, enable_csv_export, csv_max_rows));
+        } catch (DatabaseError error) {
+            admin_error (message, error);
+        }
+    }
+
+    private static DatabaseWork admin_audit_work (string path, AdminAuditQuery query, AdminAuth auth,
+                                                  string token, string permission, bool wants_csv,
+                                                  bool enable_csv_export, int csv_max_rows) {
+        return db => load_admin_audit (path, db, query, auth, new AuthStore (db).find_session (token),
+            permission, wants_csv, enable_csv_export, csv_max_rows);
+    }
+
+    private static AdminModelResult load_admin_audit (string path, Database database, AdminAuditQuery query,
+                                                      AdminAuth auth, AccountSession? session, string permission,
+                                                      bool wants_csv, bool enable_csv_export, int csv_max_rows)
+                                                      throws DatabaseError {
+        if (session == null)
+            return new AdminModelResult (303);
+        if (!session.allows (permission))
+            return new AdminModelResult (403, session);
+        if (!query.model.validate () || query.model.length > 256
+            || !query.actor.validate () || query.actor.length > 256
+            || !query.correlation_id.validate () || query.correlation_id.length > 256)
+            throw new DatabaseError.INVALID_VALUE ("Filtre d’audit invalide");
+
+        string? model_filter = query.model != "" ? query.model : null;
+        string? actor_filter = query.actor != "" ? query.actor : null;
+        string? cid_filter = query.correlation_id != "" ? query.correlation_id : null;
+
+        if (wants_csv) {
+            var csv = new StringBuilder ("id,actor,model,action,record_id,occurred_at,correlation_id\r\n");
+            int exported = 0;
+            int remaining = csv_max_rows;
+            while (remaining > 0) {
+                int batch_size = int.min (1000, remaining);
+                var batch = AdminAudit.list (database, model_filter, actor_filter, batch_size, exported, cid_filter);
+                for (uint r = 0; r < batch.length; r++) {
+                    var row = batch[r];
+                    for (int c = 0; c < 7; c++) {
+                        if (c != 0)
+                            csv.append_c (',');
+                        csv.append (AdminModelPolicy.escape_csv_cell (row.get (c)));
+                    }
+                    csv.append ("\r\n");
+                    exported++;
+                }
+                if (batch.length < batch_size)
+                    break;
+                remaining -= (int) batch.length;
+            }
+            return new AdminModelResult.csv_download (csv.str, "admin-audit.csv");
+        }
+
+        int offset = 0;
+        if (query.offset != null && (!int.try_parse (query.offset, out offset) || offset < 0
+            || offset > int.MAX - 20))
+            return new AdminModelResult (400);
+
+        var rows = AdminAudit.list (database, model_filter, actor_filter, 21, offset, cid_filter);
+        return new AdminModelResult (200, null,
+            admin_audit_page (path, rows, offset, query, auth, session, enable_csv_export));
+    }
+
+    private static string admin_audit_page (string path, GenericArray<Row> rows, int offset,
+                                            AdminAuditQuery query, AdminAuth auth, AccountSession session,
+                                            bool enable_csv_export) {
+        var html = new StringBuilder ();
+        auth.append_navigation (html, session);
+        html.append ("<h1>Journal d’audit</h1>");
+        html.append_printf ("<form method=\"get\" action=\"%s\">", path);
+        html.append_printf ("<label>Modèle <input name=\"model\" value=\"%s\"></label>",
+            Markup.escape_text (query.model));
+        html.append_printf ("<label>Acteur <input name=\"actor\" value=\"%s\"></label>",
+            Markup.escape_text (query.actor));
+        html.append_printf ("<label>Corrélation (X-Request-ID) <input name=\"correlation_id\" value=\"%s\"></label>",
+            Markup.escape_text (query.correlation_id));
+        html.append_printf ("<button>Filtrer</button> <a href=\"%s\">Effacer</a></form>", path);
+
+        var filter_query = new StringBuilder ();
+        if (query.model != "")
+            filter_query.append ("model=" + Uri.escape_string (query.model, null, false));
+        if (query.actor != "") {
+            if (filter_query.len > 0)
+                filter_query.append ("&amp;");
+            filter_query.append ("actor=" + Uri.escape_string (query.actor, null, false));
+        }
+        if (query.correlation_id != "") {
+            if (filter_query.len > 0)
+                filter_query.append ("&amp;");
+            filter_query.append ("correlation_id=" + Uri.escape_string (query.correlation_id, null, false));
+        }
+        if (enable_csv_export) {
+            string suffix = filter_query.len > 0 ? ("?" + filter_query.str) : "";
+            html.append_printf ("<p><a href=\"%sexport.csv%s\" data-vr-full-load>Exporter en CSV</a></p>",
+                path, suffix);
+        }
+
+        uint page_size = uint.min (rows.length, 20);
+        if (page_size == 0) {
+            html.append ("<p>Aucune entrée d’audit.</p>");
+        } else {
+            html.append ("<table><thead><tr><th>#</th><th>Date (UTC)</th><th>Acteur</th><th>Modèle</th>"
+                + "<th>Action</th><th>Enregistrement</th><th>Corrélation</th></tr></thead><tbody>");
+            for (uint i = 0; i < page_size; i++) {
+                var row = rows[i];
+                string raw_ts = row.get (5) ?? "";
+                string formatted_ts = raw_ts;
+                int64 unix_ts = 0;
+                if (parse_decimal (raw_ts, out unix_ts)) {
+                    var dt = new DateTime.from_unix_utc (unix_ts);
+                    formatted_ts = dt.format ("%Y-%m-%d %H:%M:%S UTC");
+                }
+                string cid = row.get (6) ?? "—";
+                html.append_printf (
+                    "<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>",
+                    Markup.escape_text (row.get (0) ?? ""),
+                    Markup.escape_text (formatted_ts),
+                    Markup.escape_text (row.get (1) ?? ""),
+                    Markup.escape_text (row.get (2) ?? ""),
+                    Markup.escape_text (row.get (3) ?? ""),
+                    Markup.escape_text (row.get (4) ?? ""),
+                    Markup.escape_text (cid));
+            }
+            html.append ("</tbody></table>");
+        }
+
+        string page_suffix = filter_query.len > 0 ? ("&amp;" + filter_query.str) : "";
+        if (offset > 0)
+            html.append_printf ("<a href=\"?offset=%d%s\">Précédent</a> ", int.max (offset - 20, 0), page_suffix);
+        if (rows.length > 20 && offset <= int.MAX - 40)
+            html.append_printf ("<a href=\"?offset=%d%s\">Suivant</a>", offset + 20, page_suffix);
+        return admin_document (html.str);
     }
 }

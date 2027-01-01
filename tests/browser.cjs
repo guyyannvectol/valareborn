@@ -494,6 +494,11 @@ async function preparationParity(browser) {
             await view.locator("output").getByText("2 / 3 — En cours", { exact: true }).waitFor();
             await view.locator('input[type="text"]').fill("Note <parité> 🌱");
             await view.locator("[data-vr-note]").getByText("Note <parité> 🌱", { exact: true }).waitFor();
+            await view.locator("select").selectOption("express");
+            await view.locator("[data-vr-priority]").getByText("express", { exact: true }).waitFor();
+            await view.locator("textarea").fill("Ligne 1\nLigne 2");
+            await view.locator("[data-vr-details]").getByText("Ligne 1\nLigne 2", { exact: true }).waitFor();
+            await view.locator("[data-vr-progress]").waitFor();
         }
         const [serverHtml, wasmHtml, autoHtml] = await Promise.all(views.map(view => view.innerHTML()));
         assert.equal(wasmHtml, serverHtml);
