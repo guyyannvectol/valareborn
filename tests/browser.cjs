@@ -499,6 +499,8 @@ async function preparationParity(browser) {
             await view.locator("textarea").fill("Ligne 1\nLigne 2");
             await view.locator("[data-vr-details]").getByText("Ligne 1\nLigne 2", { exact: true }).waitFor();
             await view.locator("[data-vr-progress]").waitFor();
+            await view.locator("[data-vr-remaining]").waitFor();
+            await view.locator("[data-vr-dispatch-badge]").waitFor();
         }
         const [serverHtml, wasmHtml, autoHtml] = await Promise.all(views.map(view => view.innerHTML()));
         assert.equal(wasmHtml, serverHtml);

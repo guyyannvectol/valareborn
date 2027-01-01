@@ -410,6 +410,9 @@ def template_parts(markup, markup_start, state_field, *, for_completion):
     return parts, bindings
 
 
+SAFE_STRING_LITERAL = r'"([^"\\\x00-\x1f\x7f-\x9f]*)"'
+
+
 def _scalar_int_operand(expr, fields, state_field):
     if state_field:
         if re.fullmatch(rf"(?:this\s*\.\s*)?{re.escape(state_field)}\s*\.\s*length", expr):
@@ -429,25 +432,82 @@ def _scalar_int_literal(expr):
     return "int.MIN" if value == -2147483648 else str(value)
 
 
-def scalar_condition(text, fields, offset, *, state_field=None, loop_vars=(), method_names=None):
+def _split_logical_terms(text, offset):
+    """Split a flat @if condition on top-level && or || without crossing string literals or parentheses."""
+    in_quotes = False
+    paren_depth = 0
+    found_ops = set()
+    terms = []
+    start = 0
+    i = 0
+    length = len(text)
+    while i < length:
+        ch = text[i]
+        if in_quotes:
+            if ch == "\\" and i + 1 < length:
+                i += 2
+                continue
+            if ch == '"':
+                in_quotes = False
+            i += 1
+            continue
+        if ch == '"':
+            in_quotes = True
+            i += 1
+            continue
+        if ch == "(":
+            paren_depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+            i += 1
+            continue
+        if paren_depth == 0 and i + 1 < length and text[i:i + 2] in ("&&", "||"):
+            op = text[i:i + 2]
+            found_ops.add(op)
+            terms.append(text[start:i].strip())
+            i += 2
+            start = i
+            continue
+        i += 1
+    if len(found_ops) > 1:
+        raise PageError(
+            "en WebAssembly automatique, ne mélangez pas && et || dans la même condition @if",
+            offset, offset + len(text),
+        )
+    if not found_ops:
+        return None, [text.strip()]
+    terms.append(text[start:].strip())
+    op = next(iter(found_ops))
+    if any(not term for term in terms):
+        raise PageError(
+            f"en WebAssembly automatique, chaque opérande autour de {op} dans @if doit être une condition valide",
+            offset, offset + len(text),
+        )
+    return op, terms
+
+
+def _scalar_atomic_condition(text, fields, offset, *, state_field=None, loop_vars=(), method_names=None):
     match = re.fullmatch(rf"(?:(!)\s*)?(?:this\s*\.\s*)?({IDENTIFIER})", text)
     if match and fields.get(match[2]) == "bool":
         negated = "!" if match[1] else ""
-        return f"if ({negated}this.{match[2]}) {{"
-    cmp_empty = re.fullmatch(rf'(?:this\s*\.\s*)?({IDENTIFIER})\s*([=!]=)\s*""', text)
-    if cmp_empty and fields.get(cmp_empty[1]) == "string":
-        return f'if (this.{cmp_empty[1]} {cmp_empty[2]} "") {{'
+        return f"{negated}this.{match[2]}"
+    cmp_str = re.fullmatch(rf"(?:this\s*\.\s*)?({IDENTIFIER})\s*([=!]=)\s*{SAFE_STRING_LITERAL}", text)
+    if cmp_str and fields.get(cmp_str[1]) == "string":
+        return f"this.{cmp_str[1]} {cmp_str[2]} {vala_string(cmp_str[3])}"
+    cmp_str_rev = re.fullmatch(rf"{SAFE_STRING_LITERAL}\s*([=!]=)\s*(?:this\s*\.\s*)?({IDENTIFIER})", text)
+    if cmp_str_rev and fields.get(cmp_str_rev[3]) == "string":
+        return f"{vala_string(cmp_str_rev[1])} {cmp_str_rev[2]} this.{cmp_str_rev[3]}"
     cmp_int = re.fullmatch(r"(.+?)\s*(==|!=|<=|>=|<|>)\s*(.+)", text)
     if cmp_int:
         left_raw, op, right_raw = cmp_int[1].strip(), cmp_int[2], cmp_int[3].strip()
         left_operand = _scalar_int_operand(left_raw, fields, state_field)
-        right_literal = _scalar_int_literal(right_raw)
-        if left_operand is not None and right_literal is not None:
-            return f"if ({left_operand} {op} {right_literal}) {{"
-        left_literal = _scalar_int_literal(left_raw)
         right_operand = _scalar_int_operand(right_raw, fields, state_field)
-        if left_literal is not None and right_operand is not None:
-            return f"if ({left_literal} {op} {right_operand}) {{"
+        left_expr = left_operand if left_operand is not None else _scalar_int_literal(left_raw)
+        right_expr = right_operand if right_operand is not None else _scalar_int_literal(right_raw)
+        if (left_operand is not None or right_operand is not None) and left_expr is not None and right_expr is not None:
+            return f"{left_expr} {op} {right_expr}"
     if method_names:
         call = re.fullmatch(rf"(?:(!)\s*)?(?:this\s*\.\s*)?({IDENTIFIER})\s*\(([^()]*)\)", text)
         if call and call[2] in method_names:
@@ -469,11 +529,25 @@ def scalar_condition(text, fields, offset, *, state_field=None, loop_vars=(), me
                         valid_args = False
                         break
             if valid_args:
-                return f"if ({negated}this.{call[2]} ({', '.join(formatted_args)})) {{"
+                return f"{negated}this.{call[2]} ({', '.join(formatted_args)})"
     raise PageError('en WebAssembly automatique, @if attend un champ booléen (@if champ / @if !champ), '
-                    'une comparaison entière (@if champ > 0 / @if collection.length == 0) '
-                    'ou une comparaison de texte vide (@if champ != "" / @if champ == "")',
+                    'une comparaison entière (@if a < b / @if collection.length == 0), '
+                    'une comparaison de texte (@if champ == "valeur" / @if champ != ""), '
+                    'ou une combinaison logique plate avec && ou ||',
                     offset, offset + len(text))
+
+
+def scalar_condition(text, fields, offset, *, state_field=None, loop_vars=(), method_names=None):
+    logical_op, terms = _split_logical_terms(text, offset)
+    compiled = [
+        _scalar_atomic_condition(
+            term, fields, offset,
+            state_field=state_field, loop_vars=loop_vars, method_names=method_names,
+        )
+        for term in terms
+    ]
+    joined = compiled[0] if logical_op is None else f" {logical_op} ".join(compiled)
+    return f"if ({joined}) {{"
 
 
 def scalar_expression(text, fields, offset, *, state_field=None, loop_vars=()):

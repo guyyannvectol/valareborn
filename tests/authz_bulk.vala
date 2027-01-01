@@ -5,6 +5,7 @@ using DemoTest;
 private const string POLICY_ADMIN = "/admin/taches-politique/";
 private const string POLICY_API = "/api/politique/taches/";
 private const string AUDIT_ADMIN = "/admin/audit/";
+private const string SESSIONS_ADMIN = "/admin/sessions/";
 
 private GenericArray<Row> fetch_audit (DemoServer demo, string actor) throws DatabaseError {
     var db = demo.open_database ();
@@ -350,6 +351,36 @@ int main (string[] args) {
             var charlie_csv = charlie.http.get (AUDIT_ADMIN + "?export=csv&actor=alice");
             assert_cmpuint (charlie_csv.status, CompareOperator.EQ, 200);
             assert_true ("bulk:mark_done" in charlie_csv.body);
+
+            // Admin sessions back-office (/admin/sessions/): Charlie can inspect & revoke their own extra session.
+            var charlie2 = new AdminClient (demo.port);
+            var charlie2_login = charlie2.http.get (LOGIN);
+            assert_cmpuint (charlie2_login.status, CompareOperator.EQ, 200);
+            assert_cmpuint (charlie2.http.post_form (LOGIN, {
+                "username", "charlie",
+                "password", PASSWORD,
+                "csrf", extract_csrf (charlie2_login.body)
+            }).status, CompareOperator.EQ, 303);
+            var sess_page = charlie.http.get (SESSIONS_ADMIN);
+            assert_cmpuint (sess_page.status, CompareOperator.EQ, 200);
+            assert_true ("Sessions actives" in sess_page.body);
+            assert_true ("Session courante" in sess_page.body);
+            assert_true ("Révoquer les autres sessions" in sess_page.body);
+            // Navigation link appears on admin pages.
+            assert_true ("href=\"/admin/sessions/\"" in sess_page.body);
+            // Charlie revokes other sessions -> charlie2 gets redirected to login, charlie stays signed in.
+            var rev = charlie.http.post_form (SESSIONS_ADMIN, {
+                "csrf", extract_csrf (sess_page.body),
+                "action", "revoke_others"
+            });
+            assert_cmpuint (rev.status, CompareOperator.EQ, 303);
+            assert_cmpstr (rev.location (), CompareOperator.EQ, SESSIONS_ADMIN);
+            assert_cmpuint (charlie.http.get (SESSIONS_ADMIN).status, CompareOperator.EQ, 200);
+            assert_cmpuint (charlie2.http.get (SESSIONS_ADMIN).status, CompareOperator.EQ, 303);
+            // Audit trail recorded charlie's session revocation.
+            var sess_audit = charlie.http.get (AUDIT_ADMIN + "?model=vr_sessions&actor=charlie");
+            assert_cmpuint (sess_audit.status, CompareOperator.EQ, 200);
+            assert_true ("revoke_other_sessions" in sess_audit.body);
         } finally {
             demo.stop ();
         }

@@ -613,6 +613,7 @@ private void admin (ValaReborn.Application app) throws Error {
     tasks_policy.add_bulk_action (new AdminBulkAction.delete ());
     mount_admin_with_policy (app, "/admin/taches-politique/", database, tasks, auth, tasks_policy);
     mount_admin_audit (app, "/admin/audit/", database, auth, "vr_admin_audit.view", true);
+    mount_admin_sessions (app, "/admin/sessions/", database, auth, true);
 
     PrincipalResolver resolve_admin_principal = request => {
         try {

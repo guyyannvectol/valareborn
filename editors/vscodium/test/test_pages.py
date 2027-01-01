@@ -256,11 +256,14 @@ class PageTests(unittest.TestCase):
   <select @bind="priority"><option value="normal">Normal</option></select>
   <textarea @bind:input="memo"></textarea>
 </form>
-@if count > 0
-<p>Modifié</p>
+@if count > 0 && count < limit
+<p>En progression</p>
 @endif
-@if count == 0
-<p>Initial</p>
+@if count == 0 || priority == "express"
+<p>Initial ou express</p>
+@endif
+@if priority != "brouillon"
+<p>Actif</p>
 @endif
 @if note != ""
 <p>{{ note }}</p>
@@ -269,6 +272,7 @@ class PageTests(unittest.TestCase):
 
 @code {
     private int count = 0;
+    private int limit = 5;
     private bool done = false;
     private string note = "";
     private string priority = "normal";
@@ -280,7 +284,8 @@ class PageTests(unittest.TestCase):
 """
         generated, mappings = generate_page(source, "wasm_note.vr")
         self.assertIn('if ((note != "")) {', generated)
-        self.assertIn('if ((count > 0)) {', generated)
+        self.assertIn('if ((count > 0 && count < limit)) {', generated)
+        self.assertIn('if ((count == 0 || priority == "express")) {', generated)
         self.assertIn("this.note = payload;", generated)
         self.assertIn("this.priority = payload;", generated)
         self.assertIn("this.memo = payload;", generated)
@@ -288,7 +293,34 @@ class PageTests(unittest.TestCase):
         self.assertEqual(analyze(source, vala_options())["diagnostics"], [])
 
         # Strict Wasm diagnostics when build_browser=True
-        from pages import PageError
+        from pages import PageError, scalar_condition
+        fields = {"count": "int", "limit": "int", "done": "bool", "note": "string", "priority": "string"}
+        self.assertEqual(
+            scalar_condition('priority == "express" || done', fields, 0),
+            'if (this.priority == "express" || this.done) {',
+        )
+        self.assertEqual(
+            scalar_condition('count > 0 && count < limit && !done', fields, 0),
+            'if (this.count > 0 && this.count < this.limit && !this.done) {',
+        )
+        self.assertEqual(
+            scalar_condition('note == "a && b" || priority != "brouillon"', fields, 0),
+            'if (this.note == "a && b" || this.priority != "brouillon") {',
+        )
+        self.assertEqual(
+            scalar_condition('items.length < limit && edits >= items.length',
+                             {"edits": "int", "limit": "int"}, 0, state_field="items"),
+            'if (this.items.length < this.limit && this.edits >= this.items.length) {',
+        )
+        with self.assertRaises(PageError) as mixed_ops:
+            scalar_condition('priority == "express" || done && count > 0', fields, 0)
+        self.assertIn("ne mélangez pas && et ||", str(mixed_ops.exception))
+        with self.assertRaises(PageError) as escaped_lit:
+            scalar_condition(r'priority == "a\nb"', fields, 0)
+        self.assertIn("comparaison de texte", str(escaped_lit.exception))
+        with self.assertRaises(PageError) as trailing_op:
+            scalar_condition('count > 0 &&', fields, 0)
+        self.assertIn("opérande autour de &&", str(trailing_op.exception))
         with self.assertRaises(PageError) as wrong_bind:
             generate_page(source.replace('@bind:input="note"', '@bind:input="count"'), "wasm_note.vr", build_browser=True)
         self.assertIn("attend un champ string", str(wrong_bind.exception))
@@ -302,14 +334,18 @@ class PageTests(unittest.TestCase):
             generate_page(source.replace('@bind="done"', '@bind="note"'), "wasm_note.vr", build_browser=True)
         self.assertIn("attend un champ bool", str(wrong_check.exception))
         with self.assertRaises(PageError) as wrong_if:
-            generate_page(source.replace('@if count > 0', '@if note > 0'), "wasm_note.vr", build_browser=True)
+            generate_page(source.replace('@if count > 0 && count < limit', '@if note > 0'), "wasm_note.vr", build_browser=True)
         self.assertIn("comparaison entière", str(wrong_if.exception))
         with self.assertRaises(PageError) as wrong_if_expr:
-            generate_page(source.replace('@if count > 0', '@if count + 1 > 0'), "wasm_note.vr", build_browser=True)
+            generate_page(source.replace('@if count > 0 && count < limit', '@if count + 1 > 0'), "wasm_note.vr", build_browser=True)
         self.assertIn("comparaison entière", str(wrong_if_expr.exception))
+        with self.assertRaises(PageError) as mixed_if_page:
+            generate_page(source.replace('@if count == 0 || priority == "express"', '@if count == 0 || priority == "express" && done'),
+                          "wasm_note.vr", build_browser=True)
+        self.assertIn("ne mélangez pas && et ||", str(mixed_if_page.exception))
 
-        # Completion recovery during incomplete typing in a Wasm page with string + @bind:input + @if int
-        partial = source.replace("{{ note }}", "{{ no").replace('@if count > 0', '@if count >')
+        # Completion recovery during incomplete typing in a Wasm page with string + @bind:input + enriched @if
+        partial = source.replace("{{ note }}", "{{ no").replace('@if count > 0 && count < limit', '@if priority == "express" && ')
         result = analyze(partial, [])
         self.assertIn("this.note = payload;", result["generated"])
         self.assertIn(" no", [partial[start:start + size] for start, _, size in result["mappings"]])
@@ -364,7 +400,7 @@ class PageTests(unittest.TestCase):
                           "filtered_wasm.vr", build_browser=True)
         self.assertIn("attend un champ string", str(wrong_bind.exception))
         with self.assertRaises(PageError) as wrong_if:
-            generate_page(source.replace("@if matches (item.text)", "@if edits > items.length"),
+            generate_page(source.replace("@if matches (item.text)", "@if edits + 1 > items.length"),
                           "filtered_wasm.vr", build_browser=True)
         self.assertIn("comparaison entière", str(wrong_if.exception))
         with self.assertRaises(PageError) as bad_field:

@@ -12,6 +12,7 @@ namespace ValaReborn {
         public uint hsts_max_age_seconds { get; set; default = 0; }
         public bool hsts_include_subdomains { get; set; default = false; }
         public bool trust_forwarded_proto { get; set; default = false; }
+        public TrustedProxies? trusted_proxies { get; set; default = null; }
 
         public SecurityHeaders () {}
 
@@ -69,6 +70,8 @@ namespace ValaReborn {
         }
 
         private bool is_https_request (Soup.ServerMessage message) {
+            if (trusted_proxies != null)
+                return trusted_proxies.is_https (message);
             string? scheme = message.get_uri ()?.get_scheme ();
             if (scheme != null && scheme.ascii_casecmp ("https") == 0)
                 return true;

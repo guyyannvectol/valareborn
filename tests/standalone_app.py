@@ -386,6 +386,15 @@ def check_wasm(page, port, log, node):
 @if edits > 0
 <p class="has-edits">Modifié</p>
 @endif
+@if edits > 0 && edits < limit
+<p class="under-limit">Sous la limite</p>
+@endif
+@if priority == "haute" || urgent
+<p class="high-priority">Prioritaire</p>
+@endif
+@if priority != "normal"
+<p class="non-normal">Non normal</p>
+@endif
 @if note != ""
 <p class="preview">{{ note }}</p>
 @else
@@ -397,6 +406,7 @@ def check_wasm(page, port, log, node):
 
 @code {
     private int edits = 0;
+    private int limit = 3;
     private bool urgent = false;
     private string note = "";
     private string priority = "normal";
@@ -420,13 +430,16 @@ def check_wasm(page, port, log, node):
     assert 'data-vr-bind="change"' in bound_html
     assert 'data-vr-value="normal"' in bound_html
     bound_module = run_scalar_module(node, port, bound_html, """
-        assert.ok(initial.startsWith("valareborn-fields:edits=int,urgent=bool,note=string,priority=string,details=string,saved=string:"));
-        assert.equal(api.vr_text_validate(put("valareborn-fields:edits=int,urgent=bool,note=string,priority=string,details=string,saved=string:0,0,99:ab,6:normal,0:,0:")), 0);
-        assert.equal(api.vr_text_validate(put("valareborn-fields:edits=int,urgent=bool,note=string,priority=string,details=string,saved=string:0,0,01:a,6:normal,0:,0:")), 0);
+        assert.ok(initial.startsWith("valareborn-fields:edits=int,limit=int,urgent=bool,note=string,priority=string,details=string,saved=string:"));
+        assert.equal(api.vr_text_validate(put("valareborn-fields:edits=int,limit=int,urgent=bool,note=string,priority=string,details=string,saved=string:0,3,0,99:ab,6:normal,0:,0:")), 0);
+        assert.equal(api.vr_text_validate(put("valareborn-fields:edits=int,limit=int,urgent=bool,note=string,priority=string,details=string,saved=string:0,3,0,01:a,6:normal,0:,0:")), 0);
         assert.equal(api.vr_text_validate(put(initial + "extra")), 0);
         let state = put(initial);
         assert.match(view(state), /<p class="empty">Vide<\\/p>/);
         assert.match(view(state), /<p class="no-edits">Aucune édition<\\/p>/);
+        assert.ok(!view(state).includes('class="under-limit"'));
+        assert.ok(!view(state).includes('class="high-priority"'));
+        assert.ok(!view(state).includes('class="non-normal"'));
         // Event 1: @onsubmit="save", Event 2: @bind:input="note" + @bind:after="bump",
         // Event 3: @bind="urgent", Event 4: @bind="priority" (<select>), Event 5: @bind:input="details" (<textarea>)
         state = api.vr_text_dispatch(state, 2, put("Café, <A & B>"));
@@ -434,17 +447,21 @@ def check_wasm(page, port, log, node):
         let html = view(state);
         assert.ok(html.includes("<output>1 — Normal</output>"));
         assert.ok(html.includes('<p class="has-edits">Modifié</p>'));
+        assert.ok(html.includes('<p class="under-limit">Sous la limite</p>'));
+        assert.ok(!html.includes('class="high-priority"'));
         assert.ok(!html.includes('class="no-edits"'));
         assert.ok(html.includes('<p class="preview">Café, &lt;A &amp; B&gt;</p>'));
         assert.ok(html.includes('value="Café, &lt;A &amp; B&gt;"'));
         state = api.vr_text_dispatch(state, 3, put("1"));
         assert.notEqual(state, 0);
         assert.ok(view(state).includes("<output>1 — Urgent</output>"));
+        assert.ok(view(state).includes('<p class="high-priority">Prioritaire</p>'));
         assert.ok(view(state).includes(" checked>"));
         state = api.vr_text_dispatch(state, 4, put("haute"));
         assert.notEqual(state, 0);
         assert.ok(view(state).includes('data-vr-value="haute"'));
         assert.ok(view(state).includes('<p class="priority">haute</p>'));
+        assert.ok(view(state).includes('<p class="non-normal">Non normal</p>'));
         state = api.vr_text_dispatch(state, 5, put("Ligne 1\\nLigne <2>"));
         assert.notEqual(state, 0);
         assert.ok(view(state).includes('Ligne 1\\nLigne &lt;2&gt;</textarea>'));
@@ -464,6 +481,9 @@ def check_wasm(page, port, log, node):
     assert bound_module in request(port, "GET", "/")
     page.write_text(bound_wasm.replace('@if edits > 0', '@if note > 0'), encoding="utf-8")
     wait_for(lambda: "comparaison entière" in log_text(log))
+    assert bound_module in request(port, "GET", "/")
+    page.write_text(bound_wasm.replace('@if priority == "haute" || urgent', '@if priority == "haute" || urgent && edits > 0'), encoding="utf-8")
+    wait_for(lambda: "ne mélangez pas && et ||" in log_text(log))
     assert bound_module in request(port, "GET", "/")
 
     # Pure @state component preserves the existing valareborn-list:<version>\n state format

@@ -4166,6 +4166,351 @@ private void check_admin_audit_viewer () {
     }
 }
 
+private void check_admin_sessions_ui_with_db (Database db) throws Error {
+    db.migrate ({ AuthStore.migration (1), AdminAudit.migration (2) });
+    var store = new AuthStore (db);
+    store.bootstrap_admin ("admin", "admin-mot-de-passe-123");
+    store.create_account ("alice", "alice-mot-de-passe-123");
+    store.create_account ("bob", "bob-mot-de-passe-123");
+
+    var app = new ValaReborn.Application ();
+    var executor = new DatabaseExecutor (2, 8);
+    var auth = new AdminAuth.with_executor (app, store, "/admin/", executor);
+    mount_admin_sessions (app, "/admin/sessions/", db, auth, true);
+    var sync_auth = new AdminAuth (app, store, "/sync-admin/");
+    mount_admin_sessions (app, "/sync-admin/sessions/", db, sync_auth, false);
+
+    var server = new ValaReborn.Testing.TestServer (app);
+    try {
+        // Unauthenticated requests redirect to login.
+        var anon = server.client ();
+        var anon_get = anon.get ("/admin/sessions/");
+        assert_cmpuint (anon_get.status, CompareOperator.EQ, 303);
+        assert_cmpstr (anon_get.location (), CompareOperator.EQ, "/admin/login/");
+        assert_cmpuint (anon.post_form ("/admin/sessions/", { "action", "revoke_others" }).status, CompareOperator.EQ, 303);
+
+        string? alice_t1 = store.sign_in ("alice", "alice-mot-de-passe-123");
+        string? alice_t2 = store.sign_in ("alice", "alice-mot-de-passe-123");
+        string? alice_t3 = store.sign_in ("alice", "alice-mot-de-passe-123");
+        string? bob_t1 = store.sign_in ("bob", "bob-mot-de-passe-123");
+        assert_nonnull (alice_t1);
+        assert_nonnull (alice_t2);
+        assert_nonnull (alice_t3);
+        assert_nonnull (bob_t1);
+
+        string alice_h1 = Checksum.compute_for_string (ChecksumType.SHA256, alice_t1);
+        string alice_h2 = Checksum.compute_for_string (ChecksumType.SHA256, alice_t2);
+        var alice_list = store.list_sessions ("alice", alice_t1);
+        assert_cmpuint (alice_list.length, CompareOperator.EQ, 3);
+        string alice_id1 = "";
+        string alice_id2 = "";
+        for (uint i = 0; i < alice_list.length; i++) {
+            if (alice_list[i].is_current)
+                alice_id1 = alice_list[i].id;
+            else if (alice_id2 == "")
+                alice_id2 = alice_list[i].id;
+        }
+        var bob_list = store.list_sessions ("bob", bob_t1);
+        assert_cmpuint (bob_list.length, CompareOperator.EQ, 1);
+        string bob_id1 = bob_list[0].id;
+
+        var alice = server.client ();
+        alice.set_cookie ("vr_session", alice_t1, "/admin/");
+        alice.set_cookie ("vr_session", alice_t1, "/sync-admin/");
+
+        // GET & HEAD on async executor path: security headers, session ids, current badge, zero token/hash leak.
+        var page = alice.get ("/admin/sessions/");
+        assert_cmpuint (page.status, CompareOperator.EQ, 200);
+        assert_cmpstr (page.header ("Cache-Control"), CompareOperator.EQ, "no-store");
+        assert_cmpstr (page.header ("X-Frame-Options"), CompareOperator.EQ, "DENY");
+        assert_true (page.contains ("Sessions actives"));
+        assert_true (page.contains ("Session courante"));
+        assert_true (page.contains (alice_id1));
+        assert_true (page.contains (alice_id2));
+        assert_false (page.contains (bob_id1));
+        assert_false (page.contains (alice_t1));
+        assert_false (page.contains (alice_t2));
+        assert_false (page.contains (alice_h1));
+        assert_false (page.contains (alice_h2));
+        assert_true (page.contains ("/admin/sessions/"));
+        assert_cmpuint (alice.head ("/admin/sessions/").status, CompareOperator.EQ, 200);
+
+        // Sync AdminAuth mode works identically.
+        var sync_page = alice.get ("/sync-admin/sessions/");
+        assert_cmpuint (sync_page.status, CompareOperator.EQ, 200);
+        assert_true (sync_page.contains (alice_id1));
+
+        // Extract CSRF token.
+        var alice_sess = store.find_session (alice_t1);
+        assert_nonnull (alice_sess);
+        string csrf = alice_sess.csrf_token;
+
+        // CSRF and same-origin protection.
+        assert_cmpuint (alice.post_form ("/admin/sessions/", {
+            "csrf", "mauvais-jeton", "action", "revoke", "session_id", alice_id2
+        }).status, CompareOperator.EQ, 403);
+        assert_cmpuint (alice.post_form ("/admin/sessions/", {
+            "csrf", csrf, "action", "revoke", "session_id", alice_id2
+        }, { "Origin", "https://evil.example" }).status, CompareOperator.EQ, 403);
+
+        // Invalid session_id or unknown action -> 400; unsupported method -> 405.
+        assert_cmpuint (alice.post_form ("/admin/sessions/", {
+            "csrf", csrf, "action", "revoke", "session_id", "bad"
+        }).status, CompareOperator.EQ, 400);
+        assert_cmpuint (alice.post_form ("/admin/sessions/", {
+            "csrf", csrf, "action", "unknown"
+        }).status, CompareOperator.EQ, 400);
+        assert_cmpuint (alice.delete ("/admin/sessions/").status, CompareOperator.EQ, 405);
+
+        // Strict cross-account isolation: Alice cannot revoke Bob's session_id.
+        assert_cmpuint (alice.post_form ("/admin/sessions/", {
+            "csrf", csrf, "action", "revoke", "session_id", bob_id1
+        }).status, CompareOperator.EQ, 404);
+        assert_nonnull (store.find_session (bob_t1));
+
+        // Revoke one specific other session of Alice -> 303 back to /admin/sessions/ + audit entry.
+        var rev_one = alice.post_form ("/admin/sessions/", {
+            "csrf", csrf, "action", "revoke", "session_id", alice_id2
+        }, { "X-Request-ID", "sess-revoke-one-42" });
+        assert_cmpuint (rev_one.status, CompareOperator.EQ, 303);
+        assert_cmpstr (rev_one.location (), CompareOperator.EQ, "/admin/sessions/");
+        assert_cmpuint (store.list_sessions ("alice", alice_t1).length, CompareOperator.EQ, 2);
+
+        // Revoke all other sessions -> keeps current session active, logs audit entry.
+        var rev_others = alice.post_form ("/admin/sessions/", {
+            "csrf", csrf, "action", "revoke_others"
+        }, { "X-Request-ID", "sess-revoke-others-43" });
+        assert_cmpuint (rev_others.status, CompareOperator.EQ, 303);
+        assert_cmpstr (rev_others.location (), CompareOperator.EQ, "/admin/sessions/");
+        assert_cmpuint (store.list_sessions ("alice", alice_t1).length, CompareOperator.EQ, 1);
+        assert_nonnull (store.find_session (alice_t1));
+        assert_null (store.find_session (alice_t2));
+        assert_null (store.find_session (alice_t3));
+
+        // Verify audit entries were recorded with correlation IDs.
+        var audit_one = AdminAudit.list (db, "vr_sessions", "alice", 10, 0, "sess-revoke-one-42");
+        assert_cmpuint (audit_one.length, CompareOperator.EQ, 1);
+        assert_cmpstr (audit_one[0].get (3), CompareOperator.EQ, "revoke_session");
+        var audit_others = AdminAudit.list (db, "vr_sessions", "alice", 10, 0, "sess-revoke-others-43");
+        assert_cmpuint (audit_others.length, CompareOperator.EQ, 1);
+        assert_cmpstr (audit_others[0].get (3), CompareOperator.EQ, "revoke_other_sessions");
+
+        // Revoking the current session clears vr_session cookie and redirects to login.
+        var rev_self = alice.post_form ("/admin/sessions/", {
+            "csrf", csrf, "action", "revoke", "session_id", alice_id1
+        });
+        assert_cmpuint (rev_self.status, CompareOperator.EQ, 303);
+        assert_cmpstr (rev_self.location (), CompareOperator.EQ, "/admin/login/");
+        assert_null (store.find_session (alice_t1));
+        bool cleared = false;
+        foreach (string header in rev_self.header_values ("Set-Cookie")) {
+            if ("vr_session=;" in header && "Max-Age=0" in header)
+                cleared = true;
+        }
+        assert_true (cleared);
+        // Bob's session remained untouched throughout.
+        assert_nonnull (store.find_session (bob_t1));
+    } finally {
+        server.stop ();
+    }
+}
+
+private void check_admin_sessions_ui () {
+    try {
+        if (ValaReborn.Testing.TestPostgresDatabase.is_configured ("VR_TEST_POSTGRES")) {
+            var pg = ValaReborn.Testing.TestPostgresDatabase.from_environment ("VR_TEST_POSTGRES");
+            try {
+                check_admin_sessions_ui_with_db (pg.database);
+            } finally {
+                pg.cleanup ();
+            }
+        } else {
+            var tmp = new ValaReborn.Testing.TempSqliteDatabase ("vr-admin-sessions");
+            try {
+                check_admin_sessions_ui_with_db (tmp.database);
+            } finally {
+                tmp.cleanup ();
+            }
+        }
+    } catch (Error error) {
+        Test.fail_printf ("check_admin_sessions_ui: %s", error.message);
+    }
+}
+
+private void check_trusted_proxies () {
+    try {
+        // 1. CIDR IPv4 / IPv6 matching & validation.
+        var loopback = TrustedProxies.loopback ();
+        assert_true (loopback.is_trusted ("127.0.0.1"));
+        assert_true (loopback.is_trusted ("127.0.1.9"));
+        assert_true (loopback.is_trusted ("::1"));
+        assert_true (loopback.is_trusted ("[::1]"));
+        assert_true (loopback.is_trusted ("::ffff:127.0.0.1"));
+        assert_false (loopback.is_trusted ("10.0.0.1"));
+        assert_false (loopback.is_trusted ("198.51.100.10"));
+        assert_false (loopback.is_trusted ("2001:db8::1"));
+        assert_false (loopback.is_trusted ("not-an-ip"));
+        assert_false (loopback.is_trusted (null));
+
+        var custom = new TrustedProxies ({ "10.0.0.0/8", "192.168.1.5", "fd00::/8", "2001:db8:abcd::1/128" });
+        assert_true (custom.is_trusted ("10.24.0.9"));
+        assert_true (custom.is_trusted ("192.168.1.5"));
+        assert_false (custom.is_trusted ("192.168.1.6"));
+        assert_true (custom.is_trusted ("fd12:3456::1"));
+        assert_true (custom.is_trusted ("2001:db8:abcd::1"));
+        assert_false (custom.is_trusted ("2001:db8:abcd::2"));
+        assert_false (custom.is_trusted ("127.0.0.1"));
+
+        bool bad_cidr_rejected = false;
+        try {
+            new TrustedProxies ({ "999.999.999.999/8" });
+        } catch (IOError.INVALID_ARGUMENT expected) {
+            bad_cidr_rejected = true;
+        }
+        assert_true (bad_cidr_rejected);
+
+        // 2. Trusted multi-hop proxy server (127.0.0.0/8 + 10.0.0.0/8 + fd00::/8).
+        var db_tmp = new ValaReborn.Testing.TempSqliteDatabase ("vr-trusted-proxies");
+        try {
+            db_tmp.migrate ({ AuthStore.migration (1) });
+            var auth_store = new AuthStore (db_tmp.database);
+
+            var trusted_chain = TrustedProxies.loopback ();
+            trusted_chain.add ("10.0.0.0/8");
+            trusted_chain.add ("fd00::/8");
+
+            var trusted_app = new ValaReborn.Application ();
+            trusted_app.trusted_proxies = trusted_chain;
+            var trusted_headers = new SecurityHeaders.strict (false, 86400, false);
+            trusted_headers.trusted_proxies = trusted_chain;
+            trusted_app.security_headers = trusted_headers;
+            new AdminAuth (trusted_app, auth_store, "/admin/");
+
+            var trusted_limiter = new RateLimiter (2, 60);
+            trusted_limiter.trusted_proxies = trusted_chain;
+            trusted_app.add_route ("/whoami", { "GET" }, request => {
+                string resolved = trusted_chain.resolve_client_ip (request.message);
+                bool https = trusted_chain.is_https (request.message);
+                request.respond (200, "text/plain; charset=utf-8",
+                    "%s|%s".printf (resolved, https ? "https" : "http"));
+            }).use (trusted_limiter.middleware ("trusted"));
+
+            var trusted_server = new ValaReborn.Testing.TestServer (trusted_app);
+            try {
+                var client = trusted_server.client ();
+                // Right-to-left walk stops at first untrusted hop (ignores spoofed 9.9.9.9).
+                var r1 = client.get ("/whoami", {
+                    "X-Forwarded-For", "9.9.9.9, 198.51.100.42, 10.0.0.5",
+                    "X-Forwarded-Proto", "https"
+                });
+                assert_cmpuint (r1.status, CompareOperator.EQ, 200);
+                assert_cmpstr (r1.body, CompareOperator.EQ, "198.51.100.42|https");
+                assert_cmpstr (r1.header ("Strict-Transport-Security"), CompareOperator.EQ, "max-age=86400");
+
+                // Rotating spoofed leftmost hop still hits the same 198.51.100.42 rate-limit bucket!
+                var r2 = client.get ("/whoami", {
+                    "X-Forwarded-For", "8.8.8.8, 198.51.100.42, 10.0.0.9",
+                    "X-Forwarded-Proto", "https, http"
+                });
+                assert_cmpuint (r2.status, CompareOperator.EQ, 200);
+                assert_cmpstr (r2.body, CompareOperator.EQ, "198.51.100.42|http");
+                assert_null (r2.header ("Strict-Transport-Security"));
+
+                var r3 = client.get ("/whoami", {
+                    "X-Forwarded-For", "7.7.7.7, 198.51.100.42"
+                });
+                assert_cmpuint (r3.status, CompareOperator.EQ, 429);
+
+                // Distinct IPv6 client behind trusted IPv6 proxy gets its own bucket.
+                var r_v6 = client.get ("/whoami", {
+                    "X-Forwarded-For", "2001:db8::99, fd00::5"
+                });
+                assert_cmpuint (r_v6.status, CompareOperator.EQ, 200);
+                assert_cmpstr (r_v6.body, CompareOperator.EQ, "2001:db8::99|http");
+
+                // Malformed X-Forwarded-For falls back safely to peer IP.
+                var r_bad = client.get ("/whoami", { "X-Forwarded-For", "not-an-ip" });
+                assert_cmpuint (r_bad.status, CompareOperator.EQ, 200);
+                assert_cmpstr (r_bad.body, CompareOperator.EQ, "127.0.0.1|http");
+
+                // All-trusted X-Forwarded-For returns leftmost trusted hop.
+                var r_all = client.get ("/whoami", { "X-Forwarded-For", "10.0.0.2, 10.0.0.5" });
+                assert_cmpuint (r_all.status, CompareOperator.EQ, 200);
+                assert_cmpstr (r_all.body, CompareOperator.EQ, "10.0.0.2|http");
+
+                // Application.uses_https emits Secure cookie when trusted proxy sends X-Forwarded-Proto: https.
+                var login_https = client.get ("/admin/login/", { "X-Forwarded-Proto", "https" });
+                assert_cmpuint (login_https.status, CompareOperator.EQ, 200);
+                bool has_secure = false;
+                foreach (string set_cookie in login_https.header_values ("Set-Cookie")) {
+                    if ("vr_login_csrf=" in set_cookie && "; Secure" in set_cookie)
+                        has_secure = true;
+                }
+                assert_true (has_secure);
+            } finally {
+                trusted_server.stop ();
+            }
+
+            // 3. Untrusted peer (127.0.0.1 NOT in trusted list) forging X-Forwarded-For and X-Forwarded-Proto.
+            var untrusted_policy = new TrustedProxies ({ "10.0.0.0/8" });
+            var strict_app = new ValaReborn.Application ();
+            strict_app.trusted_proxies = untrusted_policy;
+            var strict_headers = new SecurityHeaders.strict (false, 86400, true);
+            strict_headers.trusted_proxies = untrusted_policy;
+            strict_app.security_headers = strict_headers;
+            new AdminAuth (strict_app, auth_store, "/admin/");
+
+            var strict_limiter = new RateLimiter (2, 60);
+            strict_limiter.trust_forwarded_for = true;
+            strict_limiter.trusted_proxies = untrusted_policy;
+            strict_app.add_route ("/ping", { "GET" }, request => {
+                request.respond (200, "text/plain; charset=utf-8",
+                    untrusted_policy.resolve_client_ip (request.message));
+            }).use (strict_limiter.middleware ("strict"));
+
+            var strict_server = new ValaReborn.Testing.TestServer (strict_app);
+            try {
+                var attacker = strict_server.client ();
+                // Forged X-Forwarded-For + X-Forwarded-Proto are completely ignored.
+                var a1 = attacker.get ("/ping", {
+                    "X-Forwarded-For", "198.51.100.1",
+                    "X-Forwarded-Proto", "https"
+                });
+                assert_cmpuint (a1.status, CompareOperator.EQ, 200);
+                assert_cmpstr (a1.body, CompareOperator.EQ, "127.0.0.1");
+                assert_null (a1.header ("Strict-Transport-Security"));
+
+                var a2 = attacker.get ("/ping", {
+                    "X-Forwarded-For", "198.51.100.2",
+                    "X-Forwarded-Proto", "https"
+                });
+                assert_cmpuint (a2.status, CompareOperator.EQ, 200);
+
+                // 3rd request with yet another forged IP still triggers 429 on real peer 127.0.0.1!
+                var a3 = attacker.get ("/ping", {
+                    "X-Forwarded-For", "198.51.100.3",
+                    "X-Forwarded-Proto", "https"
+                });
+                assert_cmpuint (a3.status, CompareOperator.EQ, 429);
+
+                // Forged X-Forwarded-Proto does NOT cause Secure cookie flag.
+                var forged_login = attacker.get ("/admin/login/", { "X-Forwarded-Proto", "https" });
+                assert_cmpuint (forged_login.status, CompareOperator.EQ, 200);
+                foreach (string set_cookie in forged_login.header_values ("Set-Cookie")) {
+                    if ("vr_login_csrf=" in set_cookie)
+                        assert_false ("; Secure" in set_cookie);
+                }
+            } finally {
+                strict_server.stop ();
+            }
+        } finally {
+            db_tmp.cleanup ();
+        }
+    } catch (Error error) {
+        Test.fail_printf ("check_trusted_proxies: %s", error.message);
+    }
+}
+
 public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/render/modes", render_modes);
@@ -4201,9 +4546,11 @@ public int main (string[] args) {
     Test.add_func ("/database/worker-pool", database_pool);
     Test.add_func ("/rate-limit/local-and-http-middleware", check_rate_limiter);
     Test.add_func ("/security/headers-cors-admin-limiter", check_security_headers_cors_and_admin_limiter);
+    Test.add_func ("/security/trusted-proxies", check_trusted_proxies);
     Test.add_func ("/admin/csv-export-escaping", check_admin_csv_export);
     Test.add_func ("/admin/full-text-search", () => check_database_in_isolation (check_admin_full_text_search));
     Test.add_func ("/admin/audit-viewer", check_admin_audit_viewer);
+    Test.add_func ("/admin/sessions-ui", check_admin_sessions_ui);
     Test.add_func ("/private-circuits/hardening-and-correlation", check_private_circuit_hardening);
     Test.add_func ("/redis/cache-round-trip", redis_cache);
     Test.add_func ("/redis/rate-limit-round-trip", redis_rate_limit);

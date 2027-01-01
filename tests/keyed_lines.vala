@@ -152,14 +152,21 @@ private void check_preparation_parity (TestClient client, string node) throws Er
     }
     assert_true ("<p data-vr-empty>Aucun carnet emballé</p>" in server_views[0]);
     assert_false ("data-vr-progress" in server_views[0]);
+    assert_false ("data-vr-remaining" in server_views[0]);
+    assert_false ("data-vr-dispatch-badge" in server_views[0]);
     assert_true ("<p data-vr-progress>Progression en cours</p>" in server_views[2]);
+    assert_true ("<p data-vr-remaining>Emballage partiel</p>" in server_views[2]);
+    assert_false ("data-vr-dispatch-badge" in server_views[2]);
     assert_false ("data-vr-empty" in server_views[2]);
     assert_true ("Urgent &lt;café&gt; &amp; &quot;urgent&quot;" in server_views[3]);
     assert_true ("data-vr-value=\"express\"" in server_views[4]);
     assert_true ("<p data-vr-priority>express</p>" in server_views[4]);
+    assert_true ("<p data-vr-dispatch-badge>Expédition prioritaire ou prête</p>" in server_views[4]);
     assert_true ("Ligne 1\nLigne &lt;2&gt; &amp; &quot;ok&quot;</textarea>" in server_views[5]);
     assert_true ("<p data-vr-details>Ligne 1\nLigne &lt;2&gt; &amp; &quot;ok&quot;</p>" in server_views[5]);
+    assert_false ("data-vr-remaining" in server_views[7]);
     assert_true ("<p data-vr-note>Note finale 🌱</p>" in server_views[8]);
+    assert_true ("<p data-vr-remaining>Emballage partiel</p>" in server_views[10]);
     assert_false ("data-vr-note" in server_views[11]);
     assert_false ("data-vr-details" in server_views[12]);
 
@@ -290,11 +297,16 @@ private void check_filtered_list_parity (TestClient client, string node) throws 
     }
     assert_true ("<p data-vr-empty>Liste vide</p>" in server_views[0]);
     assert_false ("data-vr-multi" in server_views[0]);
+    assert_false ("data-vr-urgent-list" in server_views[0]);
+    assert_false ("data-vr-edited" in server_views[0]);
     assert_false ("data-vr-empty" in server_views[1]);
     assert_true ("<p data-vr-multi>Plusieurs éléments</p>" in server_views[2]);
+    assert_false ("data-vr-urgent-list" in server_views[2]);
     assert_true ("data-vr-value=\"urgent\"" in server_views[3]);
     assert_true ("<p data-vr-category>urgent</p>" in server_views[3]);
+    assert_true ("<p data-vr-urgent-list>Liste urgente active</p>" in server_views[3]);
     assert_true ("Carnet &lt;café&gt; &amp; &quot;notes&quot;" in server_views[5]);
+    assert_true ("<p data-vr-edited>Historique modifié</p>" in server_views[5]);
     assert_false ("Court" in server_views[5]);
     assert_true ("<p data-vr-filter>café</p>" in server_views[5]);
     assert_true ("Serveur Vala 🌱" in server_views[9]);
