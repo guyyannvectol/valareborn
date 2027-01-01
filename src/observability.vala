@@ -256,9 +256,9 @@ namespace ValaReborn {
             keys.sort (strcmp);
             foreach (unowned string key in keys) {
                 string[] parts = key.split ("|", 2);
-                uint64? count = request_counts.lookup (key);
+                uint64 count = request_counts.lookup (key) ?? 0;
                 output.append_printf ("vr_http_requests_total{method=\"%s\",status=\"%s\"} %" + uint64.FORMAT + "\n",
-                    parts[0], parts.length > 1 ? parts[1] : "0", count ?? 0);
+                    parts[0], parts.length > 1 ? parts[1] : "0", count);
             }
             durations.append_metrics (output, "vr_http_request_duration_microseconds");
             metrics_lock.unlock ();

@@ -67,9 +67,10 @@ les pages `.vr` en composants Vala pendant la compilation.
 Pour exécuter ce même compteur dans le navigateur, remplacez seulement
 `@rendermode InteractiveServer` par `@rendermode InteractiveWebAssembly`.
 Sur Debian, installez au préalable `clang`, `lld` et `wasi-libc`. Le build
-compile et sert le module automatiquement. Cette première version prend en
-charge `@onclick`, des méthodes Vala portables et plusieurs champs `int` ou
-`bool` affichés avec `{{ champ.to_string () }}`. Les composants qui fournissent
+compile et sert le module automatiquement. Le [sous-ensemble portable](site/content/webassembly.md)
+accepte notamment `int`, `bool`, `string`, `@state`, `@onclick`, `@onsubmit`,
+les liaisons texte et entier signé 32 bits et les conditions `@if` avec
+parenthèses (obligatoires pour mélanger `&&` et `||`). Les composants qui fournissent
 leur propre `wasm_module` peuvent toujours utiliser le contrat manuel.
 
 Laissez `valareborn run` ouvert et modifiez `pages/home.vr` ou un fichier
@@ -1080,7 +1081,7 @@ circuit sur l’instance disponible ; l’état interactif en mémoire est perdu
 Le [guide de déploiement](site/content/deploiement.md#vérifier-les-deux-instances)
 détaille le test d’affinité, d’Auto, de diffusion Redis et de panne.
 
-## Périmètre de ValaReborn 1.0.0
+## Périmètre de ValaReborn 1.10.0
 
 - **Rendu et composants `.vr`** : quatre modes (`Static`, `InteractiveServer`,
   `InteractiveWebAssembly`, `InteractiveAuto`), layouts à slots, enfants
@@ -1091,7 +1092,7 @@ détaille le test d’affinité, d’Auto, de diffusion Redis et de panne.
 - **Reprise et temps réel** : les circuits ordinaires vivent en mémoire ; Redis
   diffuse les groupes `ChannelGroup` et conserve les instantanés des pages
   publiques résumables (`enable_circuit_recovery`) ; les circuits privés SQL
-  (expérimentaux) se reconstruisent depuis SQL avec révision optimiste.
+  (stables depuis 1.7) se reconstruisent depuis SQL avec révision optimiste.
 - **ORM, migrations et autorisation** : SQLite et PostgreSQL, relations
   multi-niveaux (`list_related`), `ManyToMany`, constructeur composable `Query`
   (`SortOrder`, `HavingFilter`, sous-requêtes), plans de migration lecture seule
