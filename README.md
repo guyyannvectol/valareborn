@@ -67,9 +67,10 @@ les pages `.vr` en composants Vala pendant la compilation.
 Pour exécuter ce même compteur dans le navigateur, remplacez seulement
 `@rendermode InteractiveServer` par `@rendermode InteractiveWebAssembly`.
 Sur Debian, installez au préalable `clang`, `lld` et `wasi-libc`. Le build
-compile et sert le module automatiquement. Cette première version prend en
-charge `@onclick`, des méthodes Vala portables et plusieurs champs `int` ou
-`bool` affichés avec `{{ champ.to_string () }}`. Les composants qui fournissent
+compile et sert le module automatiquement. Le [sous-ensemble portable](site/content/webassembly.md)
+accepte notamment `int`, `bool`, `string`, `@state`, `@onclick`, `@onsubmit`,
+les liaisons texte et entier signé 32 bits et les conditions `@if` avec
+parenthèses (obligatoires pour mélanger `&&` et `||`). Les composants qui fournissent
 leur propre `wasm_module` peuvent toujours utiliser le contrat manuel.
 
 Laissez `valareborn run` ouvert et modifiez `pages/home.vr` ou un fichier
@@ -129,7 +130,7 @@ Avec l’archive et son fichier `.sha256` dans le dossier courant (ajustez le
 nom du fichier au besoin) :
 
 ```sh
-archive=valareborn-0.1.0.tar.gz
+archive=valareborn-1.11.0.tar.gz
 sha256sum -c "$archive.sha256"
 work=$(mktemp -d)
 tar -xzf "$archive" -C "$work"
@@ -708,6 +709,22 @@ Le test modifie temporairement la page et la feuille de style, puis les rétabli
 
 ## Administration, base de données et Channels
 
+Pour essayer les droits d’équipe sur une base neuve,
+exportez `VR_ADMIN_GROUPS=1` avant les commandes `account` et le démarrage
+de la démo. Le superutilisateur dispose de `/admin/groups/`. Consultez le
+[scénario de préparation](site/content/administration.md) et les
+[consignes de migration](site/content/donnees.md) avant de modifier une base
+existante. Les projets utilisant `AuthStore (db)` gardent leurs droits directs.
+`AuthStore.with_groups (db)` ajoute les droits des groupes sans les recopier.
+Renommer le libellé conserve la clé. La suppression confirmée retire les
+attributions et réserve la clé. Les droits restants sont visibles dans
+« Origine des droits ». Pour désactiver après migration, utilisez `schema`
+sur toutes les instances, commandes comprises.
+
+La démo exige `vr_admin_audit.view` pour le journal HTML, CSV et JSON.
+Réservez ce droit global aux auditeurs. Écartez les anciennes valeurs
+erronées de `vr_http_requests_total` de vos calculs de débit.
+
 Créer le premier administrateur depuis un shell Bash, puis démarrer la démo :
 
 ```bash
@@ -1080,7 +1097,7 @@ circuit sur l’instance disponible ; l’état interactif en mémoire est perdu
 Le [guide de déploiement](site/content/deploiement.md#vérifier-les-deux-instances)
 détaille le test d’affinité, d’Auto, de diffusion Redis et de panne.
 
-## Périmètre de ValaReborn 1.0.0
+## Périmètre de ValaReborn 1.11.0
 
 - **Rendu et composants `.vr`** : quatre modes (`Static`, `InteractiveServer`,
   `InteractiveWebAssembly`, `InteractiveAuto`), layouts à slots, enfants
@@ -1091,13 +1108,14 @@ détaille le test d’affinité, d’Auto, de diffusion Redis et de panne.
 - **Reprise et temps réel** : les circuits ordinaires vivent en mémoire ; Redis
   diffuse les groupes `ChannelGroup` et conserve les instantanés des pages
   publiques résumables (`enable_circuit_recovery`) ; les circuits privés SQL
-  (expérimentaux) se reconstruisent depuis SQL avec révision optimiste.
+  (stables depuis 1.7) se reconstruisent depuis SQL avec révision optimiste.
 - **ORM, migrations et autorisation** : SQLite et PostgreSQL, relations
   multi-niveaux (`list_related`), `ManyToMany`, constructeur composable `Query`
   (`SortOrder`, `HavingFilter`, sous-requêtes), plans de migration lecture seule
   (`plan_migrations`, `plan_rollback`), retour arrière (`rollback_to`),
   sauvegardes (`DatabaseBackup`, `backup_sqlite`), autorisation transversale
-  `AccessPolicy` et actions groupées atomiques `AdminBulkAction` / `AdminAudit`.
+  `AccessPolicy`, groupes facultatifs `AdminGroups` et actions groupées atomiques
+  `AdminBulkAction` / `AdminAudit`.
 - **Services applicatifs et observabilité** : file durable `JobQueue`
   (`FOR UPDATE SKIP LOCKED` / `BEGIN IMMEDIATE`), médias privés `MediaStore` /
   `LocalMediaBackend`, internationalisation `I18n` / `MessageCatalog`,

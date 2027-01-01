@@ -5,18 +5,20 @@
 Téléchargez le paquet `.deb` pour Debian 13 (`amd64` ou `arm64`) depuis la
 [page des versions GitHub](https://github.com/guyyannvectol/valareborn/releases) :
 
-- [ValaReborn 1.10.0 pour Debian 13 `amd64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.10.0/valareborn_1.10.0_amd64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.10.0/valareborn_1.10.0_amd64.deb.sha256))
-- [ValaReborn 1.10.0 pour Debian 13 `arm64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.10.0/valareborn_1.10.0_arm64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.10.0/valareborn_1.10.0_arm64.deb.sha256))
+- [ValaReborn 1.11.0 pour Debian 13 `amd64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.11.0/valareborn_1.11.0_amd64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.11.0/valareborn_1.11.0_amd64.deb.sha256))
+- [ValaReborn 1.11.0 pour Debian 13 `arm64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.11.0/valareborn_1.11.0_arm64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.11.0/valareborn_1.11.0_arm64.deb.sha256))
 
-Dans le dossier qui contient le paquet téléchargé :
+Dans le dossier qui contient le paquet et son empreinte :
 
 ```sh
+sha256sum -c "valareborn_1.11.0_$(dpkg --print-architecture).deb.sha256"
 sudo apt update
-sudo apt install "./valareborn_1.10.0_$(dpkg --print-architecture).deb"
+sudo apt install "./valareborn_1.11.0_$(dpkg --print-architecture).deb"
 ```
 
-La même commande met à niveau les paquets 0.15.0, 1.0.0, 1.1.0 et 1.2.0. Les projets existants
-ne nécessitent pas de migration de données pour continuer à fonctionner.
+Les projets existants conservent leurs droits directs. Pour activer les
+[groupes administratifs](/docs/administration/), appliquez la
+[migration facultative](/docs/donnees/) avant de changer de résolveur.
 
 APT installe aussi les outils Vala et les bibliothèques nécessaires. Vous pouvez
 créer votre projet dans le dossier de votre choix.

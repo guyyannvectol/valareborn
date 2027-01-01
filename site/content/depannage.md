@@ -16,6 +16,12 @@ Vérifiez que la route est marquée exportable, que son chemin se termine par `/
 
 Vérifiez que `account bootstrap` et `serve` utilisent la même base. Derrière un proxy, comparez `VR_ORIGIN` à l’URL exacte affichée dans le navigateur et vérifiez le `Host` transmis. En cas de refus sur un formulaire, rechargez pour obtenir un jeton valide, puis vérifiez les droits `.view` et ceux de l’action. Vérifiez également `.view` sur le modèle cible si une liste de suggestions reste vide.
 
+## Les compteurs HTTP semblent incohérents
+
+La 1.11.0 corrige la valeur numérique de `vr_http_requests_total`.
+Excluez les anciennes séries erronées des calculs de débit et des alertes.
+Réservez les routes de collecte au réseau de supervision.
+
 ## La connexion de groupe se ferme
 
 Une fermeture `1013` peut signaler un groupe indisponible ou occupé. Vérifiez que Redis répond et que les processus utilisent le même serveur et le même nom de groupe. En cas de rupture, le client doit rouvrir sa connexion ; Pub/Sub ne rejoue pas les messages manqués.
@@ -29,7 +35,7 @@ Testez en `serve` ou sur l’export, sur localhost ou en HTTPS. Vérifiez dans l
 Chaque réponse porte un en-tête `X-Request-ID`. Pour suivre une requête ou un événement sur toute la chaîne :
 
 1. Filtrez le journal structuré (`StructuredLogger`, `VR_LOG_FILE`) sur `"correlation_id":"<id>"` pour retrouver la requête HTTP, les exécutions `DatabaseExecutor`, les événements de circuit (`<id>:e1`, `<id>:e2`, …) et les tâches `JobQueue`.
-2. Interrogez `AdminAudit.list(db, null, null, 100, 0, "<id>")` (ou `/api/politique/audit/?correlation_id=<id>` dans la démo) pour lister les mutations d’administration déclenchées par cette requête.
+2. Interrogez `AdminAudit.list(db, null, null, 100, 0, "<id>")` (ou `/api/politique/audit/?correlation_id=<id>` avec `vr_admin_audit.view` dans la démo) pour lister les mutations d’administration déclenchées par cette requête.
 3. Interrogez `JobQueue.find_by_correlation(db, "<id>")` pour inspecter l’état et `last_error` des tâches différées associées.
 
 ## Le serveur répond `503 Serveur occupé` ou ferme un circuit en `1011`

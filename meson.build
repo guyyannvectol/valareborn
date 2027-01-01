@@ -22,7 +22,7 @@ framework = static_library('valareborn',
   'src/circuits.vala', 'src/private_circuits.vala', 'src/admin_policy.vala', 'src/column_change.vala',
   'src/migration_plan.vala', 'src/authorization.vala', 'src/jobs.vala', 'src/media.vala', 'src/i18n.vala',
   'src/observability.vala', 'src/rate_limit.vala', 'src/security_headers.vala', 'src/trusted_proxies.vala',
-  'src/search.vala', 'src/testing.vala',
+  'src/search.vala', 'src/testing.vala', 'src/admin_groups.vala', 'src/admin_groups_ui.vala',
   runtime_resources,
   dependencies: core_dependencies,
   include_directories: include_directories('.'),
@@ -171,6 +171,9 @@ if build_tests
   test('testing-integration', testing_integration)
   python = find_program('python3')
   test_env = ['PYTHONDONTWRITEBYTECODE=1']
+  groups_test = executable('admin-groups-test', 'tests/admin_groups.vala', 'tests/query_counter.c',
+    dependencies: valareborn_dep, link_args: ['-Wl,--wrap=vala_reborn_database_query'])
+  test('admin-groups', groups_test, timeout: 60)
   account_pages = []
   foreach page : ['portal', 'verification', 'member']
     account_pages += custom_target('Accounts page ' + page,
@@ -204,6 +207,7 @@ if build_tests
     keyed_lines_test = executable('keyed-lines-test', 'tests/keyed_lines.vala', 'tests/demo_test_helpers.vala',
       dependencies: [valareborn_dep, json])
     test('async-admin', python, args: [files('tests/async_admin.py'), demo], env: test_env)
+    test('groups-http', python, args: [files('tests/groups_http.py'), demo], env: test_env, timeout: 60)
     test('authz-bulk', authz_bulk_test, args: [demo], timeout: 60)
     test('jobs-media-i18n', jobs_media_i18n_test, args: [demo], timeout: 60)
     test('observability', observability_test, args: [demo], timeout: 60)

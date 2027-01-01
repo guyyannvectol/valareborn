@@ -16,6 +16,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CCACHE_DISABLE: '1'
+
 jobs:
   validate:
     name: Validation complète (Compose/Nginx inclus) et archive source
@@ -110,11 +113,13 @@ jobs:
               vr.run("meson", "test", "-C", build_dir, "--print-errorlogs")
               with vr.postgres(work / "pg") as dsn:
                   vr.run("meson", "test", "-C", build_dir, "core", "testing-integration", "async-admin", "authz-bulk",
-                         "jobs-media-i18n", "observability", "migration-proposals", "public-accounts",
+                         "jobs-media-i18n", "observability", "migration-proposals", "public-accounts", "admin-groups", "groups-http",
                          "--print-errorlogs", env={**vr.ENV,
                              "VR_TEST_POSTGRES": dsn["core"],
                              "VR_TEST_ASYNC_POSTGRES": dsn["async_admin"],
                              "VR_TEST_AUTHZ_POSTGRES": dsn["authz_bulk"],
+                             "VR_TEST_GROUPS_POSTGRES": dsn["admin_groups"],
+                             "VR_TEST_GROUPS_HTTP_POSTGRES": dsn["groups_http"],
                              "VR_TEST_JOBS_MEDIA_POSTGRES": dsn["jobs_media"],
                              "VR_TEST_OBSERVABILITY_POSTGRES": dsn["observability"],
                              "VR_ACCOUNTS_POSTGRES": dsn["public_accounts"]})
@@ -415,7 +420,14 @@ jobs:
           npm ci
           npm test
           framework_version=$(cat ../../VERSION)
-          if [[ "$GITHUB_REF" != refs/tags/pages-v* && "$version" == 0.1.8 && (
+          if [[ "$GITHUB_REF" != refs/tags/pages-v* && "$version" == 1.5.0 && "$framework_version" == 1.11.0 ]]; then
+            # Keep the byte-identical extension tested with both VLS configurations.
+            curl --fail --silent --show-error --location \
+              "https://github.com/guyyannvectol/valareborn/releases/download/v1.10.0/$editor" \
+              --output "$output/$editor"
+            printf '%s  %s\n' 9dce15e052bb10d88d1262afc6a8158f2b584389615ff36de66c2ad6c29fbeba "$editor" \
+              | (cd "$output" && sha256sum --check --strict)
+          elif [[ "$GITHUB_REF" != refs/tags/pages-v* && "$version" == 0.1.8 && (
             "$framework_version" == 0.3.0 || "$framework_version" == 0.4.0 ||
             "$framework_version" == 0.5.0 || "$framework_version" == 0.6.0 ||
             "$framework_version" == 0.7.0 || "$framework_version" == 0.8.0
