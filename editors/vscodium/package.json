@@ -3,7 +3,7 @@
   "displayName": "ValaReborn Pages",
   "description": "Completions and diagnostics for ValaReborn .vr pages.",
   "publisher": "valareborn",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "license": "MIT",
   "repository": "https://github.com/guyyannvectol/valareborn.git",
   "engines": { "vscode": "^1.85.0" },
@@ -13,7 +13,7 @@
   "activationEvents": ["onLanguage:valareborn"],
   "scripts": {
     "build": "node build.cjs",
-    "test": "python3 -B test/test_pages.py",
+    "test": "python3 -B test/test_pages.py && node --unhandled-rejections=strict test/vls-stop.cjs",
     "test:codium": "node test/run-codium.cjs",
     "vscode:prepublish": "npm run build",
     "package": "vsce package --no-dependencies"

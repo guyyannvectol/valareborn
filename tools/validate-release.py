@@ -463,9 +463,11 @@ def main():
 
         def postgresql_tests():
             with postgres(work / "pg") as dsn:
+                # PostgreSQL NOTICEs can fill Meson's 100-line failure excerpt
+                # and hide the failing GLib test and its diagnostic on stdout.
                 run("meson", "test", "-C", build_dir, "core", "async-admin", "authz-bulk", "jobs-media-i18n",
                     "observability", "migration-proposals", "public-accounts",
-                    "--print-errorlogs", env={**ENV, "VR_TEST_POSTGRES": dsn["core"],
+                    "--verbose", env={**ENV, "VR_TEST_POSTGRES": dsn["core"],
                                              "VR_TEST_ASYNC_POSTGRES": dsn["async_admin"],
                                              "VR_TEST_AUTHZ_POSTGRES": dsn["authz_bulk"],
                                              "VR_TEST_JOBS_MEDIA_POSTGRES": dsn["jobs_media"],

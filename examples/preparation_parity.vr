@@ -4,8 +4,8 @@
 @rendermode InteractiveAuto
 
 <h1>Commande 1042</h1>
-<p>Articles à emballer : 3 carnets</p>
-<output>{{ packed.to_string () }} / 3 — {{ ready ? "Prête" : "En cours" }}</output>
+<p>Articles à emballer : {{ target.to_string () }} carnets</p>
+<output>{{ packed.to_string () }} / {{ target.to_string () }} — {{ ready ? "Prête" : "En cours" }}</output>
 @if ready
 <p>Prête pour expédition</p>
 @else
@@ -35,6 +35,10 @@
 @if details != ""
 <p data-vr-details>{{ details }}</p>
 @endif
+<label>Objectif <input type="number" @bind:input="target" @bind:after="refresh"></label>
+@if (priority == "express" || ready) && packed < target
+<p data-vr-expedite>Emballage prioritaire</p>
+@endif
 
 @code {
     private int packed;
@@ -43,6 +47,10 @@
     private string note = "";
     private string priority = "normal";
     private string details = "";
+
+    private void refresh () {
+        ready = packed == target;
+    }
 
     private void pack () {
         if (packed < target)

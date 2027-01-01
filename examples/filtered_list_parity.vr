@@ -24,6 +24,9 @@
 @if category == "urgent" && items.length > 0
 <p data-vr-urgent-list>Liste urgente active</p>
 @endif
+@if (filter != "" || only_long) && items.length > 0
+<p data-vr-filtered>Filtrage actif</p>
+@endif
 @if edits > items.length
 <p data-vr-edited>Historique modifié</p>
 @endif

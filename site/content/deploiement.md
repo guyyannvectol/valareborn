@@ -193,6 +193,13 @@ de `compose.multi.yaml`. Si `VR_HTTP_PORT` a changé, adaptez les
 
 ### Déclarer explicitement les proxys de confiance (`TrustedProxies`)
 
+Dans la démo, `VR_TRUSTED_PROXIES=loopback` convient si seul un proxy local
+peut joindre l’application. Sinon, indiquez les pairs TCP réels, par exemple
+`VR_TRUSTED_PROXIES=192.0.2.10,2001:db8:42::/64`. Transmettez la variable au
+processus ou au conteneur. La démo partage cette politique entre `Application`
+et `SecurityHeaders`. Le proxy frontal doit écraser les en-têtes transmis par
+le visiteur (`X-Forwarded-For` et `X-Forwarded-Proto`).
+
 Pour empêcher un client non fiable de forger `X-Forwarded-For` (contournement
 de `RateLimiter`) ou `X-Forwarded-Proto: https` (forçage de HSTS / `Secure`),
 déclarez explicitement vos proxys inverses avec `TrustedProxies` (adresses IP

@@ -42,6 +42,13 @@ namespace ValaReborn {
         public StructuredLogger? logger { get; set; }
 
         private RedisClient? redis;
+        // GLib provides pointer-width atomic addition on both supported 64-bit targets.
+        [CCode (cname = "g_atomic_pointer_add", cheader_filename = "glib.h")]
+        private static extern ssize_t atomic_add (void** counter, ssize_t delta);
+        private void* allowed_count;
+        private void* rejected_count;
+        public uint64 allowed_total { get { return (uint64) (size_t) AtomicPointer.get (&allowed_count); } }
+        public uint64 rejected_total { get { return (uint64) (size_t) AtomicPointer.get (&rejected_count); } }
         private Mutex mutex;
         private HashTable<string, Bucket> buckets =
             new HashTable<string, Bucket> (str_hash, str_equal);
@@ -58,9 +65,9 @@ namespace ValaReborn {
         /** Consume one unit for the given key and return the resulting quota decision. */
         public RateLimitDecision check (string key) {
             string safe_key = sanitize_key (key);
-            if (redis != null)
-                return check_redis (safe_key);
-            return check_local (safe_key);
+            var decision = redis != null ? check_redis (safe_key) : check_local (safe_key);
+            atomic_add (decision.allowed ? &allowed_count : &rejected_count, 1);
+            return decision;
         }
 
         /** Reset the counter for a specific key (local memory or Redis). */

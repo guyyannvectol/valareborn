@@ -315,6 +315,15 @@ int main (string[] args) {
             assert_true (audit_page.contains ("export_csv"));
             assert_true (audit_page.contains (csv_req_id));
             assert_true (audit_page.contains ("export.csv"));
+            string range = "?action=export_csv&since=1970-01-01&until=253402300799";
+            foreach (string suffix in new string[] { range, "export.csv" + range, range + "&export=csv" }) {
+                var filtered = admin.http.get (AUDIT_ADMIN + suffix);
+                assert_cmpuint (filtered.status, CompareOperator.EQ, 200);
+                assert_true (filtered.contains (csv_req_id));
+                assert_false (filtered.contains ("bulk:mark_done"));
+            }
+            assert_true (admin.http.get (AUDIT_ADMIN + "?until=0").contains ("Aucune entrée"));
+            assert_cmpuint (admin.http.get (AUDIT_ADMIN + "export.csv?until=2024-04-31").status, CompareOperator.EQ, 400);
 
             // Filter by correlation_id narrows down to the exact CSV export entry.
             var cid_page = admin.http.get (AUDIT_ADMIN + "?correlation_id=" + Uri.escape_string (csv_req_id, null, false));

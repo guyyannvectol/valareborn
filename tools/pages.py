@@ -155,7 +155,7 @@ def attr_quoted_value(markup, attr):
     return markup[start:end], start, end
 
 
-def event_bindings(markup, markup_start, html, tokens, state_field, *, for_completion):
+def event_bindings(markup, markup_start, html, tokens, state_field, *, for_completion, int_fields):
     bindings = []
     replacements = []
     manual = None
@@ -262,6 +262,8 @@ def event_bindings(markup, markup_start, html, tokens, state_field, *, for_compl
 
             event_id = len(bindings) + 1
             kind = "bind_checkbox" if is_checkbox else "bind_text"
+            if tag == "input" and not is_checkbox and field in int_fields:
+                kind = "bind_int"
             field_offset = markup_start + field_start
             bindings.append(Binding(bind_attr.start(), bind_attr.end(), field, field_offset, True,
                                     kind=kind, after=after_name, after_start=after_offset))
@@ -275,7 +277,7 @@ def event_bindings(markup, markup_start, html, tokens, state_field, *, for_compl
             elif tag == "input":
                 replacements.append((bind_attr.start(), bind_attr.end(), [
                     TemplatePart("literal", 'value="'),
-                    TemplatePart("bind_value", field, field_offset),
+                    TemplatePart("bind_int" if kind == "bind_int" else "bind_value", field, field_offset),
                     TemplatePart("literal", f'" {wire_attrs}'),
                 ]))
             elif tag == "select":
@@ -374,7 +376,7 @@ def control_parts(markup, markup_start, html, tokens, state_field, *, for_comple
         yield len(markup), len(markup), [TemplatePart("endblock", "}")]
 
 
-def template_parts(markup, markup_start, state_field, *, for_completion):
+def template_parts(markup, markup_start, state_field, *, for_completion, int_fields=()):
     interpolations = list(re.finditer(INTERPOLATION, markup))
     replacements = []
     for match in interpolations:
@@ -394,7 +396,7 @@ def template_parts(markup, markup_start, state_field, *, for_completion):
     html = mask_interpolations(markup, interpolations)
     tokens = list(html_tokens(html))
     bindings, binding_replacements = event_bindings(
-        markup, markup_start, html, tokens, state_field, for_completion=for_completion
+        markup, markup_start, html, tokens, state_field, for_completion=for_completion, int_fields=int_fields
     )
     replacements.extend(binding_replacements)
     replacements.extend(control_parts(markup, markup_start, html, tokens, state_field, for_completion=for_completion))
@@ -457,10 +459,14 @@ def _split_logical_terms(text, offset):
             continue
         if ch == "(":
             paren_depth += 1
+            if paren_depth > 64:
+                raise PageError("trop de parenthèses imbriquées dans @if", offset, offset + length)
             i += 1
             continue
         if ch == ")":
-            paren_depth = max(0, paren_depth - 1)
+            paren_depth -= 1
+            if paren_depth < 0:
+                raise PageError("parenthèse inattendue dans @if", offset + i, offset + i + 1)
             i += 1
             continue
         if paren_depth == 0 and i + 1 < length and text[i:i + 2] in ("&&", "||"):
@@ -471,9 +477,11 @@ def _split_logical_terms(text, offset):
             start = i
             continue
         i += 1
+    if paren_depth:
+        raise PageError("parenthèse non fermée dans @if", offset, offset + length)
     if len(found_ops) > 1:
         raise PageError(
-            "en WebAssembly automatique, ne mélangez pas && et || dans la même condition @if",
+            "en WebAssembly automatique, ne mélangez pas && et || sans parenthèses dans @if",
             offset, offset + len(text),
         )
     if not found_ops:
@@ -533,21 +541,27 @@ def _scalar_atomic_condition(text, fields, offset, *, state_field=None, loop_var
     raise PageError('en WebAssembly automatique, @if attend un champ booléen (@if champ / @if !champ), '
                     'une comparaison entière (@if a < b / @if collection.length == 0), '
                     'une comparaison de texte (@if champ == "valeur" / @if champ != ""), '
-                    'ou une combinaison logique plate avec && ou ||',
+                    'ou une combinaison logique avec && ou ||',
                     offset, offset + len(text))
 
 
 def scalar_condition(text, fields, offset, *, state_field=None, loop_vars=(), method_names=None):
-    logical_op, terms = _split_logical_terms(text, offset)
-    compiled = [
-        _scalar_atomic_condition(
-            term, fields, offset,
-            state_field=state_field, loop_vars=loop_vars, method_names=method_names,
-        )
-        for term in terms
-    ]
-    joined = compiled[0] if logical_op is None else f" {logical_op} ".join(compiled)
-    return f"if ({joined}) {{"
+    def group(expression, start):
+        logical_op, terms = _split_logical_terms(expression, start)
+        compiled = []
+        cursor = 0
+        for term in terms:
+            pos = expression.index(term, cursor)
+            cursor = pos + len(term)
+            if term.startswith("(") and term.endswith(")"):
+                compiled.append("(" + group(term[1:-1], start + pos + 1) + ")")
+            else:
+                compiled.append(_scalar_atomic_condition(
+                    term, fields, start + pos, state_field=state_field,
+                    loop_vars=loop_vars, method_names=method_names,
+                ))
+        return compiled[0] if logical_op is None else f" {logical_op} ".join(compiled)
+    return f"if ({group(text, offset)}) {{"
 
 
 def scalar_expression(text, fields, offset, *, state_field=None, loop_vars=()):
@@ -636,6 +650,11 @@ def render_statements(parts, escape, scalar_fields=None, *, state_field=None, me
         suffix = ";\n" if has_block else ""
         if kind == "literal":
             yield prefix + vala_string(text) + suffix, None, "", ""
+        elif kind == "bind_int":
+            if scalar_fields is None:
+                yield prefix + "this.", offset, text, ".to_string ()" + suffix
+            else:
+                yield prefix + "vr_decimal (this.", offset, text, ")" + suffix
         elif kind == "bind_value":
             yield prefix + f"{escape} (this.", offset, text, ")" + suffix
         elif kind == "bind_checked":
@@ -664,9 +683,18 @@ def dispatch_cases(bindings, *, list_state):
             else:
                 yield prefix, binding.handler_start, binding.handler, suffix + "            return true;\n"
             continue
-        if binding.kind == "bind_text":
+        if binding.kind in ("bind_text", "bind_int"):
+            value = "payload"
+            if binding.kind == "bind_int":
+                value = f"vr_value_{event_id}"
+                cursor = f"vr_cursor_{event_id}"
+                prefix += f"""            unowned string {cursor} = payload;
+            int {value};
+            if (!vr_parse_int (ref {cursor}, out {value}) || {cursor} != "")
+                return false;
+"""
             prefix += "            this."
-            suffix = " = payload;\n"
+            suffix = f" = {value};\n"
             if binding.after:
                 yield prefix, binding.handler_start, binding.handler, suffix
                 yield "            this.", binding.after_start, binding.after, " ();\n            return true;\n"
@@ -682,6 +710,21 @@ def dispatch_cases(bindings, *, list_state):
         if not return_result:
             suffix += "            return true;\n"
         yield prefix, binding.handler_start, binding.handler, suffix
+
+
+def integer_fields(code):
+    # Only class-level declarations: local variables can shadow string fields.
+    masked = VALA_LITERAL.sub(" ", code)
+    depth = 0
+    fields = set()
+    for token in re.finditer(rf"[{{}}]|\bint\s+({IDENTIFIER})\s*(?=[;=])", masked):
+        if token[0] == "{":
+            depth += 1
+        elif token[0] == "}":
+            depth -= 1
+        elif depth == 0:
+            fields.add(token[1])
+    return fields
 
 
 def generate_page(source, filename, *, for_completion=False, build_browser=False):
@@ -742,7 +785,8 @@ internal class {name} : ValaReborn.Component {{
     fragments = [prefix]
     length = len(prefix)
     mappings = []
-    parts, bindings = template_parts(markup, markup_start, state_field, for_completion=for_completion)
+    parts, bindings = template_parts(markup, markup_start, state_field, for_completion=for_completion,
+                                     int_fields=integer_fields(code))
     browser_properties = browser_asset = ""
     if build_browser and requested_mode in ("InteractiveWebAssembly", "InteractiveAuto"):
         browser_properties, browser_asset = build_wasm_page(
@@ -775,6 +819,8 @@ internal class {name} : ValaReborn.Component {{
 """
     suffix = "    }\n" + browser_properties + register
     if bindings:
+        if any(binding.kind == "bind_int" for binding in bindings):
+            suffix += WASM_PARSE_INT.replace("private bool", "private static bool")
         dispatch = "public override bool dispatch_payload"
         if state_field:
             suffix += f"""
@@ -1318,6 +1364,10 @@ public string? vr_serialize () {{
             if fields.get(binding.handler) != "string":
                 raise PageError("en WebAssembly automatique, @bind sur un champ texte attend un champ string",
                                 binding.handler_start, binding.handler_start + len(binding.handler))
+        elif binding.kind == "bind_int":
+            if fields.get(binding.handler) != "int":
+                raise PageError("@bind attend un champ int", binding.handler_start,
+                                binding.handler_start + len(binding.handler))
         elif binding.kind == "bind_checkbox":
             if fields.get(binding.handler) != "bool":
                 raise PageError("en WebAssembly automatique, @bind sur une case à cocher attend un champ bool",

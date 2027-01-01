@@ -127,11 +127,11 @@ private void check_preparation_parity (TestClient client, string node) throws Er
 
     // Collect HTML after each step on Server (@onclick, @bind:input on <input>/<textarea>, @bind on <select>, @if int comparisons).
     // Event IDs in PreparationParity: 1 = @bind:input="note", 2 = @onclick="pack", 3 = @onclick="unpack",
-    // 4 = @bind="priority" (<select>), 5 = @bind:input="details" (<textarea>).
-    int[] step_events = { 3, 2, 1, 4, 5, 2, 2, 1, 2, 3, 1, 5 };
+    // 4 = @bind="priority" (<select>), 5 = @bind:input="details" (<textarea>), 6 = target (int).
+    int[] step_events = { 3, 2, 1, 4, 5, 2, 2, 1, 2, 3, 1, 5, 6, 6, 6 };
     string[] step_payloads = {
         "", "", "Urgent <café> & \"urgent\"", "express", "Ligne 1\nLigne <2> & \"ok\"",
-        "", "", "Note finale 🌱", "", "", "", ""
+        "", "", "Note finale 🌱", "", "", "", "", "2", "-2147483648", "2147483647"
     };
     string[] server_views = {};
     var ws = client.connect_websocket ("/_vr/socket?" + ticket);
@@ -140,6 +140,10 @@ private void check_preparation_parity (TestClient client, string node) throws Er
         string f0 = ws.receive_text ();
         server_views += f0.substring (f0.index_of_char ('\n') + 1);
         for (int i = 0; i < step_events.length; i++) {
+            if (i == 1) {
+                foreach (string invalid in new string[] { "2147483648", "-2147483649", "2.5", " 3", "1x", "" })
+                    ws.send_text (server_id + ":6:" + invalid);
+            }
             string msg = step_payloads[i] == ""
                 ? "%s:%d".printf (server_id, step_events[i])
                 : "%s:%d:%s".printf (server_id, step_events[i], step_payloads[i]);
@@ -169,6 +173,10 @@ private void check_preparation_parity (TestClient client, string node) throws Er
     assert_true ("<p data-vr-remaining>Emballage partiel</p>" in server_views[10]);
     assert_false ("data-vr-note" in server_views[11]);
     assert_false ("data-vr-details" in server_views[12]);
+    assert_true ("2 / 2 — Prête" in server_views[13]);
+    assert_false ("data-vr-expedite" in server_views[13]);
+    assert_true ("value=\"-2147483648\"" in server_views[14]);
+    assert_true ("data-vr-expedite" in server_views[15]);
 
     // Build JSON payload for Node WebAssembly parity check.
     var builder = new Json.Builder ();
@@ -210,6 +218,8 @@ private void check_preparation_parity (TestClient client, string node) throws Er
         let state = put(initial);
         assert.equal(api.vr_text_validate(state), 1);
         assert.equal(read(api.vr_text_view(state)), expected[0]);
+        for (const invalid of ["2147483648", "-2147483649", "2.5", " 3", "1x", ""])
+            assert.equal(api.vr_text_dispatch(state, 6, put(invalid)), 0);
         for (let i = 0; i < steps.length; i++) {
             state = api.vr_text_dispatch(state, steps[i].event, put(steps[i].payload));
             assert.notEqual(state, 0);
