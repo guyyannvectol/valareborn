@@ -1,4 +1,4 @@
-# Audit technique — version 1.0.0, décembre 2026
+# Audit technique — jalon 1.10.0, janvier 2027
 
 Comparaison des usages de [Django](https://docs.djangoproject.com/en/stable/)
 et de [Blazor](https://learn.microsoft.com/aspnet/core/blazor/). Le statut
@@ -34,7 +34,20 @@ garanties explicites de reprise et la politique de stabilité SemVer 2.0.0.
 | Exploitation : sécurité | partiel | Origine, CSRF, requêtes paramétrées, cookies, gestion/révocation sélective des sessions (`SessionInfo`, `mount_admin_sessions`), contrôle à l’écriture, `AccessPolicy` transversale, proxys inverses de confiance explicites (`TrustedProxies` IPv4/IPv6 CIDR opt-in sur `Application`, `RateLimiter` et `SecurityHeaders` contre l’usurpation `X-Forwarded-*`), en-têtes de sécurité (`SecurityHeaders`, CSP/HSTS conditionnel), `CorsPolicy` opt-in et limitation de débit applicative `RateLimiter` (local borné ou Redis atomique, `AdminAuth.login_limiter`, `PublicAccountHttp.check_rate_limit`, `tests/core.vala`, `tests/public_accounts.py`). Revue indépendante recommandée avant mise en production critique. |
 | Exploitation : observabilité | testé | Corrélation `X-Request-ID` propagée de bout en bout (HTTP, circuits, `DatabaseExecutor`, `AdminAudit`, `JobQueue`), journaux JSON structurés (`StructuredLogger`) et export Prometheus unifié (`MetricsRegistry`, `Application.format_metrics`, `tests/core.vala`, `tests/observability.vala`). |
 | Exploitation : charge et résilience | testé | Pool borné, contre-pression `503`/`1011`, routage Nginx, tests de défaillance multi-instance (`tests/multi_instance_hardening.py`) et banc de charge reproductible SQLite et PostgreSQL 17 (`tests/load_benchmark.py`). |
-| Développement et distribution | testé | CLI, rechargement, extension VSCodium `1.4.0`, plugin Vim/Neovim + LSP `.vr`, site, archive source, paquets Debian 13 (`amd64` + `arm64`), matrice de compatibilité et politique SemVer 2.0.0 (`COMPATIBILITY.md`, `tools/validate-release.py`). |
+| Développement et distribution | testé | CLI, rechargement, extension VSCodium `1.5.0`, plugin Vim/Neovim + LSP `.vr`, site, archive source, paquets Debian 13 (`amd64` + `arm64`), matrice de compatibilité et politique SemVer 2.0.0 (`COMPATIBILITY.md`, `tools/validate-release.py`). |
+
+## Vérifications complémentaires du jalon 1.10.0
+
+- `tests/core.vala` et `tests/observability.vala` : décisions de débit acceptées
+  et refusées, export Prometheus sans identité client et configuration explicite
+  des proxys via `VR_TRUSTED_PROXIES`.
+- `tests/core.vala` et `tests/authz_bulk.vala` : filtres `action`, `since`,
+  `until` du journal, pagination et export CSV, refus des dates invalides.
+- `tests/keyed_lines.vala`, `tests/standalone_app.py` et `tests/browser.cjs` :
+  groupes logiques parenthésés, saisie entière signée sur 32 bits, conservation
+  de l’état en cas de rejet et comparaison du HTML sur les trois modes interactifs.
+- `tests/vr_lsp.py` et `editors/vscodium/test` : projection Vala de ces liaisons,
+  serveur VLS absent, interruption du flux et arrêt pendant l’initialisation.
 
 ## Jalons réalisés jusqu’à la 1.0.0
 
