@@ -5,6 +5,23 @@ namespace ValaReborn {
         CRYPTO
     }
 
+    /** Safe metadata describing an active session; never exposes the bearer token or its hash. */
+    public class SessionInfo : Object {
+        public string id { get; private set; }
+        public string account { get; private set; }
+        public int64 created_at { get; private set; }
+        public int64 expires_at { get; private set; }
+        public bool is_current { get; private set; }
+
+        internal SessionInfo (string id, string account, int64 created_at, int64 expires_at, bool is_current) {
+            this.id = id;
+            this.account = account;
+            this.created_at = created_at;
+            this.expires_at = expires_at;
+            this.is_current = is_current;
+        }
+    }
+
     public class AccountSession : Object {
         public string username { get; private set; }
         public string csrf_token { get; private set; }
@@ -127,6 +144,65 @@ namespace ValaReborn {
                 database.query ("DELETE FROM vr_sessions WHERE token_hash = $1", { token_hash (token) });
         }
 
+        /** List non-expired sessions for username without exposing bearer tokens or token hashes. */
+        public GenericArray<SessionInfo> list_sessions (string username, string? current_token = null)
+                                                        throws DatabaseError {
+            var result = new GenericArray<SessionInfo> ();
+            if (!valid_username (username))
+                return result;
+            string? current_hash = valid_token (current_token) ? token_hash (current_token) : null;
+            var rows = database.query (
+                "SELECT token_hash, expires_at FROM vr_sessions "
+                + "WHERE username = $1 AND expires_at > $2 ORDER BY expires_at DESC, token_hash ASC",
+                { username, now_seconds ().to_string () });
+            for (uint i = 0; i < rows.length; i++) {
+                string hash = rows[i].get (0);
+                int64 exp = rows[i].get_integer (1) ?? 0;
+                int64 created = int64.max (0, exp - SESSION_SECONDS);
+                bool is_cur = current_hash != null && secure_equal (hash, current_hash);
+                result.add (new SessionInfo (session_id_for_hash (hash), username, created, exp, is_cur));
+            }
+            return result;
+        }
+
+        /** Revoke one active session belonging to username using its opaque SessionInfo.id. */
+        public bool revoke_session (string username, string session_id) throws DatabaseError {
+            if (!valid_username (username) || !valid_session_id (session_id))
+                return false;
+            var rows = database.query (
+                "SELECT token_hash FROM vr_sessions WHERE username = $1 AND expires_at > $2",
+                { username, now_seconds ().to_string () });
+            for (uint i = 0; i < rows.length; i++) {
+                string hash = rows[i].get (0);
+                if (secure_equal (session_id_for_hash (hash), session_id)) {
+                    return database.query (
+                        "DELETE FROM vr_sessions WHERE token_hash = $1 AND username = $2 RETURNING token_hash",
+                        { hash, username }).length != 0;
+                }
+            }
+            return false;
+        }
+
+        /** Revoke all other active sessions for the account owning current_token, keeping current_token valid. */
+        public int revoke_other_sessions (string current_token) throws DatabaseError {
+            if (!valid_token (current_token))
+                return 0;
+            string current_hash = token_hash (current_token);
+            string now = now_seconds ().to_string ();
+            var owner = database.query (
+                "SELECT username FROM vr_sessions WHERE token_hash = $1 AND expires_at > $2",
+                { current_hash, now });
+            if (owner.length == 0)
+                return 0;
+            string username = owner[0].get (0);
+            database.query ("DELETE FROM vr_sessions WHERE username = $1 AND expires_at <= $2",
+                { username, now });
+            var deleted = database.query (
+                "DELETE FROM vr_sessions WHERE username = $1 AND token_hash <> $2 RETURNING token_hash",
+                { username, current_hash });
+            return (int) deleted.length;
+        }
+
         private static bool valid_username (string username) {
             return Regex.match_simple ("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\\z", username);
         }
@@ -140,6 +216,14 @@ namespace ValaReborn {
 
     internal static string token_hash (string token) {
         return Checksum.compute_for_string (ChecksumType.SHA256, token);
+    }
+
+    internal static string session_id_for_hash (string hash) {
+        return Checksum.compute_for_string (ChecksumType.SHA256, "vr-session-id:" + hash).substring (0, 24);
+    }
+
+    internal static bool valid_session_id (string? value) {
+        return value != null && value.length == 24 && Regex.match_simple ("^[0-9a-f]+\\z", value);
     }
 
     internal static string new_password_hash (string password) throws AuthError {

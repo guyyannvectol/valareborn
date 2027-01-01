@@ -1,7 +1,8 @@
 using ValaReborn;
 
 private enum Action {
-    REGISTER, LOGIN, LOGOUT, REQUEST_VERIFICATION, VERIFY, REQUEST_RESET, RESET, SAVE_ORDER
+    REGISTER, LOGIN, LOGOUT, REQUEST_VERIFICATION, VERIFY, REQUEST_RESET, RESET, SAVE_ORDER,
+    REVOKE_SESSION, REVOKE_OTHER_SESSIONS
 }
 
 private class Submission : Object {
@@ -12,6 +13,7 @@ private class Submission : Object {
     public string revision;
     public string notebooks;
     public string pens;
+    public string session_id;
 
     public Submission (FormData form, string? session) {
         email = form.lookup ("email") ?? "";
@@ -21,15 +23,18 @@ private class Submission : Object {
         revision = form.lookup ("revision") ?? "";
         notebooks = form.lookup ("notebooks") ?? "";
         pens = form.lookup ("pens") ?? "";
+        session_id = form.lookup ("session_id") ?? "";
     }
 }
 
 private class Reply : Object {
     public string? session;
     public PublicAccountSession? account;
+    public GenericArray<SessionInfo>? sessions;
     public string? delivery_address;
     public string? delivery_code;
     public bool accepted;
+    public int revoked_count;
     public string revision = "0";
     public string notebooks = "0";
     public string pens = "0";
@@ -140,6 +145,16 @@ private DatabaseWork account_work (Action action, Submission input) {
             case Action.RESET:
                 reply.accepted = store.reset_password (input.code, input.password);
                 break;
+            case Action.REVOKE_SESSION:
+                reply.account = store.find_session (input.session);
+                if (reply.account != null)
+                    reply.accepted = store.revoke_session (reply.account.email, input.session_id);
+                break;
+            case Action.REVOKE_OTHER_SESSIONS:
+                reply.account = store.find_session (input.session);
+                if (reply.account != null && input.session != null)
+                    reply.revoked_count = store.revoke_other_sessions (input.session);
+                break;
         }
         return reply;
     };
@@ -150,6 +165,7 @@ private class AccountsDemo : Object {
     private Database db;
     private DatabaseExecutor executor;
     private PublicAccountMailer? mailer;
+    private RateLimiter? auth_limiter;
 
     public AccountsDemo (Database db, PublicAccountMailer? mailer) throws Error {
         this.db = db;
@@ -159,6 +175,13 @@ private class AccountsDemo : Object {
             || !int.try_parse (Environment.get_variable ("VR_DB_QUEUE") ?? "8", out queue_capacity))
             throw new IOError.INVALID_ARGUMENT ("VR_DB_WORKERS ou VR_DB_QUEUE invalide");
         executor = new DatabaseExecutor (workers, queue_capacity);
+        string? rate_limit = Environment.get_variable ("VR_ACCOUNTS_RATE_LIMIT");
+        if (rate_limit != null && rate_limit != "") {
+            int max_req = 0;
+            if (!int.try_parse (rate_limit, out max_req) || max_req < 1)
+                throw new IOError.INVALID_ARGUMENT ("VR_ACCOUNTS_RATE_LIMIT invalide");
+            auth_limiter = new RateLimiter ((uint) max_req, 60);
+        }
         string? log_file = Environment.get_variable ("VR_LOG_FILE");
         if (log_file != null && log_file != "") {
             var logger = new StructuredLogger.to_file (log_file, LogLevel.DEBUG);
@@ -179,24 +202,29 @@ private class AccountsDemo : Object {
         app.enhanced_navigation = false;
         app.add_route ("/", { "GET", "HEAD" }, request => show_portal (request.message, ""));
         app.add_route ("/member/", { "GET", "HEAD" }, request => show_member (request.message));
-        add_action ("/register/", Action.REGISTER);
-        add_action ("/login/", Action.LOGIN);
+        app.add_route ("/member/sessions/", { "GET", "HEAD" }, request => show_sessions (request.message));
+        add_action ("/register/", Action.REGISTER, "register");
+        add_action ("/login/", Action.LOGIN, "login");
         add_action ("/logout/", Action.LOGOUT);
         add_action ("/request-verification/", Action.REQUEST_VERIFICATION);
         add_action ("/verify/", Action.VERIFY);
-        add_action ("/request-reset/", Action.REQUEST_RESET);
-        add_action ("/reset/", Action.RESET);
+        add_action ("/request-reset/", Action.REQUEST_RESET, "request-reset");
+        add_action ("/reset/", Action.RESET, "reset");
         add_action ("/member/order/", Action.SAVE_ORDER);
+        add_action ("/member/sessions/revoke/", Action.REVOKE_SESSION);
+        add_action ("/member/sessions/revoke-others/", Action.REVOKE_OTHER_SESSIONS);
     }
 
     public void listen (uint port) throws Error {
         app.listen (port);
     }
 
-    private void add_action (string path, Action action) throws RouteError {
+    private void add_action (string path, Action action, string? rate_limit_action = null) throws RouteError {
         app.add_route (path, { "POST" }, request => {
             var message = request.message;
             PublicAccountHttp.private_response (message);
+            if (rate_limit_action != null && !PublicAccountHttp.check_rate_limit (message, auth_limiter, rate_limit_action))
+                return;
             var form = PublicAccountHttp.read_form (app, message);
             if (form == null)
                 return;
@@ -259,7 +287,60 @@ private class AccountsDemo : Object {
                 show_portal (message, result.accepted ? "Mot de passe changé. Reconnectez-vous."
                     : "Code invalide ou expiré.", result.accepted ? 200 : 400);
                 break;
+            case Action.REVOKE_SESSION:
+                if (result.account == null)
+                    redirect (message, "/");
+                else
+                    ValaReborn.Application.respond (message, result.accepted ? 200 : 404,
+                        "application/json; charset=utf-8",
+                        result.accepted ? "{\"revoked\":true}" : "{\"revoked\":false}");
+                break;
+            case Action.REVOKE_OTHER_SESSIONS:
+                if (result.account == null)
+                    redirect (message, "/");
+                else
+                    ValaReborn.Application.respond (message, 200, "application/json; charset=utf-8",
+                        "{\"revoked\":%d}".printf (result.revoked_count));
+                break;
         }
+    }
+
+    private void show_sessions (Soup.ServerMessage message) {
+        PublicAccountHttp.private_response (message);
+        string? token = PublicAccountHttp.session_token (message);
+        if (token == null) {
+            redirect (message, "/");
+            return;
+        }
+        app.run_database (message, executor, db, connection => {
+            var store = new PublicAccountStore (connection);
+            var reply = new Reply ();
+            reply.account = store.find_session (token);
+            if (reply.account != null)
+                reply.sessions = store.list_sessions (reply.account.email, token);
+            return reply;
+        }, (response, result, error) => {
+            if (error != null) {
+                fail (response, error);
+            } else {
+                var reply = (Reply) result;
+                if (reply.account == null || reply.sessions == null) {
+                    redirect (response, "/");
+                    return;
+                }
+                var json = new StringBuilder ("[");
+                for (uint i = 0; i < reply.sessions.length; i++) {
+                    var info = reply.sessions[i];
+                    if (i != 0)
+                        json.append_c (',');
+                    json.append_printf (
+                        "{\"id\":\"%s\",\"created_at\":%" + int64.FORMAT + ",\"expires_at\":%" + int64.FORMAT + ",\"is_current\":%s}",
+                        info.id, info.created_at, info.expires_at, info.is_current ? "true" : "false");
+                }
+                json.append_c (']');
+                ValaReborn.Application.respond (response, 200, "application/json; charset=utf-8", json.str);
+            }
+        });
     }
 
     private async void deliver (bool reset, string address, string code) {

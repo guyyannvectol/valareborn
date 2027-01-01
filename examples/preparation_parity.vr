@@ -11,17 +11,31 @@
 @else
 <p>Emballage en cours</p>
 @endif
+@if packed == 0
+<p data-vr-empty>Aucun carnet emballé</p>
+@endif
+@if packed > 0
+<p data-vr-progress>Progression en cours</p>
+@endif
 <label>Note <input type="text" @bind:input="note"></label>
 @if note != ""
 <p data-vr-note>{{ note }}</p>
 @endif
 <button type="button" @onclick="pack">Emballer un carnet</button>
 <button type="button" @onclick="unpack">Retirer un carnet</button>
+<label>Priorité <select @bind="priority"><option value="normal">Normal</option><option value="express">Express</option></select></label>
+<p data-vr-priority>{{ priority }}</p>
+<label>Consignes <textarea @bind:input="details"></textarea></label>
+@if details != ""
+<p data-vr-details>{{ details }}</p>
+@endif
 
 @code {
     private int packed;
     private bool ready;
     private string note = "";
+    private string priority = "normal";
+    private string details = "";
 
     private void pack () {
         if (packed < 3)

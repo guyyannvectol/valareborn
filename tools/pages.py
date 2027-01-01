@@ -410,7 +410,26 @@ def template_parts(markup, markup_start, state_field, *, for_completion):
     return parts, bindings
 
 
-def scalar_condition(text, fields, offset, *, loop_vars=(), method_names=None):
+def _scalar_int_operand(expr, fields, state_field):
+    if state_field:
+        if re.fullmatch(rf"(?:this\s*\.\s*)?{re.escape(state_field)}\s*\.\s*length", expr):
+            return f"this.{state_field}.length"
+    field_match = re.fullmatch(rf"(?:this\s*\.\s*)?({IDENTIFIER})", expr)
+    if field_match and fields.get(field_match[1]) == "int":
+        return f"this.{field_match[1]}"
+    return None
+
+
+def _scalar_int_literal(expr):
+    if not re.fullmatch(r"-?[0-9]+", expr):
+        return None
+    value = int(expr)
+    if value < -2147483648 or value > 2147483647:
+        return None
+    return "int.MIN" if value == -2147483648 else str(value)
+
+
+def scalar_condition(text, fields, offset, *, state_field=None, loop_vars=(), method_names=None):
     match = re.fullmatch(rf"(?:(!)\s*)?(?:this\s*\.\s*)?({IDENTIFIER})", text)
     if match and fields.get(match[2]) == "bool":
         negated = "!" if match[1] else ""
@@ -418,6 +437,17 @@ def scalar_condition(text, fields, offset, *, loop_vars=(), method_names=None):
     cmp_empty = re.fullmatch(rf'(?:this\s*\.\s*)?({IDENTIFIER})\s*([=!]=)\s*""', text)
     if cmp_empty and fields.get(cmp_empty[1]) == "string":
         return f'if (this.{cmp_empty[1]} {cmp_empty[2]} "") {{'
+    cmp_int = re.fullmatch(r"(.+?)\s*(==|!=|<=|>=|<|>)\s*(.+)", text)
+    if cmp_int:
+        left_raw, op, right_raw = cmp_int[1].strip(), cmp_int[2], cmp_int[3].strip()
+        left_operand = _scalar_int_operand(left_raw, fields, state_field)
+        right_literal = _scalar_int_literal(right_raw)
+        if left_operand is not None and right_literal is not None:
+            return f"if ({left_operand} {op} {right_literal}) {{"
+        left_literal = _scalar_int_literal(left_raw)
+        right_operand = _scalar_int_operand(right_raw, fields, state_field)
+        if left_literal is not None and right_operand is not None:
+            return f"if ({left_literal} {op} {right_operand}) {{"
     if method_names:
         call = re.fullmatch(rf"(?:(!)\s*)?(?:this\s*\.\s*)?({IDENTIFIER})\s*\(([^()]*)\)", text)
         if call and call[2] in method_names:
@@ -440,7 +470,8 @@ def scalar_condition(text, fields, offset, *, loop_vars=(), method_names=None):
                         break
             if valid_args:
                 return f"if ({negated}this.{call[2]} ({', '.join(formatted_args)})) {{"
-    raise PageError('en WebAssembly automatique, @if attend un champ booléen (@if champ / @if !champ) '
+    raise PageError('en WebAssembly automatique, @if attend un champ booléen (@if champ / @if !champ), '
+                    'une comparaison entière (@if champ > 0 / @if collection.length == 0) '
                     'ou une comparaison de texte vide (@if champ != "" / @if champ == "")',
                     offset, offset + len(text))
 
@@ -520,7 +551,8 @@ def render_statements(parts, escape, scalar_fields=None, *, state_field=None, me
             block_stack.append(("if", None))
             if scalar_fields is not None:
                 yield indent + scalar_condition(
-                    text, scalar_fields, offset, loop_vars=loop_vars, method_names=method_names
+                    text, scalar_fields, offset,
+                    state_field=state_field, loop_vars=loop_vars, method_names=method_names
                 ) + "\n", offset, "", ""
             else:
                 yield indent + "if ((", offset, text, ")) {\n"
@@ -1224,11 +1256,10 @@ public string? vr_serialize () {{
         emit(text + after.strip("\n"), offset)
     emit("default: return false; }\n}")
     emit("public string vr_render () {")
-    render_scalars = fields if (combined_state or not state_field) else None
     for before, offset, text, after in render_statements(
-        parts, "vr_escape", render_scalars,
-        state_field=state_field if combined_state else None,
-        method_names=method_names if combined_state else None,
+        parts, "vr_escape", fields,
+        state_field=state_field,
+        method_names=method_names if state_field else None,
     ):
         # The concatenation operator may precede the interpolated expression on its own line.
         statement = (before + text + after).rstrip("\n")
@@ -1239,6 +1270,7 @@ public string? vr_serialize () {{
     emit("}\n}")
     native_encoder = ""
     if state_field and not fields:
+        emit(WASM_DECIMAL)
         canonical_state = "vr_list_decode (state, out items)"
         temporary = "VrListItem[] items;"
         initial = f"""if (!vr_list_decode (state, out items))

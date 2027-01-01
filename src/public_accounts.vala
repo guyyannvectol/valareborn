@@ -88,6 +88,74 @@ namespace ValaReborn {
                 database.query ("DELETE FROM vr_public_sessions WHERE token_hash = $1", { token_hash (token) });
         }
 
+        /** List non-expired valid sessions for email without exposing bearer tokens or token hashes. */
+        public GenericArray<SessionInfo> list_sessions (string email, string? current_token = null)
+                                                        throws DatabaseError {
+            var result = new GenericArray<SessionInfo> ();
+            string? normalized = normalize_email (email);
+            if (normalized == null)
+                return result;
+            string? current_hash = valid_token (current_token) ? token_hash (current_token) : null;
+            var rows = database.query (
+                "SELECT s.token_hash, s.expires_at FROM vr_public_sessions s "
+                + "JOIN vr_public_accounts a ON a.email = s.email AND a.credential_version = s.credential_version "
+                + "WHERE s.email = $1 AND s.expires_at > $2 ORDER BY s.expires_at DESC, s.token_hash ASC",
+                { normalized, now_seconds ().to_string () });
+            for (uint i = 0; i < rows.length; i++) {
+                string hash = rows[i].get (0);
+                int64 exp = rows[i].get_integer (1) ?? 0;
+                int64 created = int64.max (0, exp - SESSION_SECONDS);
+                bool is_cur = current_hash != null && secure_equal (hash, current_hash);
+                result.add (new SessionInfo (session_id_for_hash (hash), normalized, created, exp, is_cur));
+            }
+            return result;
+        }
+
+        /** Revoke one active session belonging to email using its opaque SessionInfo.id. */
+        public bool revoke_session (string email, string session_id) throws DatabaseError {
+            string? normalized = normalize_email (email);
+            if (normalized == null || !valid_session_id (session_id))
+                return false;
+            var rows = database.query (
+                "SELECT s.token_hash FROM vr_public_sessions s "
+                + "JOIN vr_public_accounts a ON a.email = s.email AND a.credential_version = s.credential_version "
+                + "WHERE s.email = $1 AND s.expires_at > $2",
+                { normalized, now_seconds ().to_string () });
+            for (uint i = 0; i < rows.length; i++) {
+                string hash = rows[i].get (0);
+                if (secure_equal (session_id_for_hash (hash), session_id)) {
+                    return database.query (
+                        "DELETE FROM vr_public_sessions WHERE token_hash = $1 AND email = $2 RETURNING token_hash",
+                        { hash, normalized }).length != 0;
+                }
+            }
+            return false;
+        }
+
+        /** Revoke all other active sessions for the account owning current_token, keeping current_token valid. */
+        public int revoke_other_sessions (string current_token) throws DatabaseError {
+            if (!valid_token (current_token))
+                return 0;
+            string current_hash = token_hash (current_token);
+            string now = now_seconds ().to_string ();
+            var owner = database.query (
+                "SELECT s.email, s.credential_version FROM vr_public_sessions s "
+                + "JOIN vr_public_accounts a ON a.email = s.email AND a.credential_version = s.credential_version "
+                + "WHERE s.token_hash = $1 AND s.expires_at > $2",
+                { current_hash, now });
+            if (owner.length == 0)
+                return 0;
+            string email = owner[0].get (0);
+            string cred_version = owner[0].get (1);
+            database.query (
+                "DELETE FROM vr_public_sessions WHERE email = $1 AND (expires_at <= $2 OR credential_version <> $3)",
+                { email, now, cred_version });
+            var deleted = database.query (
+                "DELETE FROM vr_public_sessions WHERE email = $1 AND token_hash <> $2 RETURNING token_hash",
+                { email, current_hash });
+            return (int) deleted.length;
+        }
+
         /** Issue a verification code for the account in this session. Deliver it privately to its email. */
         public string? issue_verification (string? session_token) throws DatabaseError, AuthError {
             if (!valid_token (session_token))
@@ -167,6 +235,37 @@ namespace ValaReborn {
             var headers = message.get_response_headers ();
             headers.replace ("Cache-Control", "no-store");
             headers.replace ("X-Frame-Options", "DENY");
+        }
+
+        /**
+         * Check an optional RateLimiter for a sensitive public-account action (login, register, reset).
+         * Sets X-RateLimit-* headers; when denied, sets Retry-After, responds HTTP 429 and returns false.
+         */
+        public static bool check_rate_limit (Soup.ServerMessage message, RateLimiter? limiter,
+                                             string action = "public-account") {
+            if (limiter == null)
+                return true;
+            string safe_action = action.strip () != "" ? action.strip () : "public-account";
+            var decision = limiter.check (safe_action + ":" + limiter.client_key_for_message (message));
+            var resp_headers = message.get_response_headers ();
+            resp_headers.replace ("X-RateLimit-Limit", decision.limit.to_string ());
+            resp_headers.replace ("X-RateLimit-Remaining", decision.remaining.to_string ());
+            resp_headers.replace ("X-RateLimit-Reset", decision.reset_after_seconds.to_string ());
+            if (!decision.allowed) {
+                resp_headers.replace ("Retry-After", decision.retry_after_seconds.to_string ());
+                if (limiter.logger != null) {
+                    limiter.logger.warn ("public_accounts", "rate_limited", {
+                        "action", safe_action,
+                        "limit", decision.limit.to_string (),
+                        "retry_after", decision.retry_after_seconds.to_string ()
+                    }, Observability.correlation_id_for (message));
+                }
+                private_response (message);
+                Application.respond (message, 429, "text/plain; charset=utf-8",
+                    "Trop de tentatives. Réessayez dans %u s.".printf (decision.retry_after_seconds));
+                return false;
+            }
+            return true;
         }
 
         /** Embed as the value of a hidden input named csrf. */

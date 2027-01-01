@@ -234,8 +234,11 @@ if build_tests
     args: [files('editors/vim/test_vim_plugin.py')],
     env: test_env, timeout: 30,
   )
+  valareborn_deps_build = configure_file(input: 'src/valareborn.deps', output: 'valareborn.deps', copy: true)
   test('vr-lsp', python,
     args: [files('tests/vr_lsp.py')],
-    env: test_env, timeout: 90,
+    env: test_env + ['VR_VAPIDIR=' + meson.current_build_dir()],
+    depends: [framework],
+    timeout: 90,
   )
 endif

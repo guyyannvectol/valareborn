@@ -57,7 +57,7 @@ premier compte, puis `store.create_account (username, password)` et
 lecteur. Accordez aussi `"projects.view"` si ce lecteur doit voir les projets
 liés. Lisez les mots de passe sur l’entrée standard.
 
-Les sessions expirent après huit heures ; elles sont révoquées en base à la déconnexion. Les mots de passe sont hachés par PBKDF2-HMAC-SHA-256, avec sel et 600 000 itérations. L’admin utilise un cookie `HttpOnly`, `SameSite=Lax` et `Secure` en HTTPS. Les modifications, la connexion et la déconnexion vérifient l’origine et un jeton CSRF.
+Les sessions expirent après huit heures ; elles sont révoquées en base à la déconnexion. `AuthStore` et `PublicAccountStore` exposent également la gestion sélective des sessions actives sans jamais divulguer le jeton porteur ni son empreinte stockée (`SessionInfo`, `list_sessions`, `revoke_session`, `revoke_other_sessions`, strictement compatibles avec les tables existantes `vr_sessions` et `vr_public_sessions`). Les actions sensibles des comptes publics (connexion, inscription, réinitialisation) peuvent s’appuyer sur un `RateLimiter` opt-in via `PublicAccountHttp.check_rate_limit`. Les mots de passe sont hachés par PBKDF2-HMAC-SHA-256, avec sel et 600 000 itérations. L’admin utilise un cookie `HttpOnly`, `SameSite=Lax` et `Secure` en HTTPS. Les modifications, la connexion et la déconnexion vérifient l’origine et un jeton CSRF.
 
 ## Restreindre et journaliser les actions par enregistrement
 
@@ -149,6 +149,28 @@ Les routes `GET <chemin>export.csv` et `GET <chemin>?export=csv` :
   accessible via `AdminModelPolicy.escape_csv_cell`) ;
 - enregistrent une entrée `export_csv` dans `vr_admin_audit` (si `audit = true`)
   avec le nombre de lignes exportées et l’identifiant de corrélation `X-Request-ID`.
+
+## Consulter le journal d’audit dans le back-office
+
+Pour consulter `vr_admin_audit` en lecture seule directement depuis
+l’administration, montez `mount_admin_audit` sous le préfixe protégé par
+`AdminAuth` :
+
+```vala
+mount_admin_audit (app, "/admin/audit/", database, auth, "vr_admin_audit.view", true);
+```
+
+- L’accès exige une session administrateur valide et la permission configurée
+  (`vr_admin_audit.view` par défaut ; les superutilisateurs y ont accès d’office).
+- La vue est strictement **en lecture seule** (`GET`/`HEAD`, `405` sur `POST`),
+  compatible avec `AdminAuth.with_executor`, paginée par `offset` (20 entrées
+  par page), filtrable par `model`, `actor` et `correlation_id`, servie avec
+  `Cache-Control: no-store` et `X-Frame-Options: DENY` et échappe entièrement
+  chaque cellule HTML sans exposer de secrets.
+- En passant `enable_csv_export = true`, les routes `export.csv` et
+  `?export=csv` exportent les entrées filtrées en RFC 4180 avec protection
+  anti-injection de formules (`AdminModelPolicy.escape_csv_cell`). La démo
+  monte cette vue sur `/admin/audit/`.
 
 ## Exécuter les lectures hors de la boucle serveur
 
