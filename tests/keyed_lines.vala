@@ -217,6 +217,140 @@ private void check_preparation_parity (TestClient client, string node) throws Er
     }
 }
 
+private void check_filtered_list_parity (TestClient client, string node) throws Error {
+    var page = client.get ("/liste-parite/");
+    assert_cmpuint (page.status, CompareOperator.EQ, 200);
+    string body = page.body;
+    string ticket = extract_match (body, "data-vr-ticket=\"([^\"]+)\"");
+    string server_id = extract_match (body, "data-vr-component=\"(\\d+)\" data-vr-mode=\"server\"");
+    var wasm_re = new Regex ("data-vr-mode=\"wasm\" data-vr-module=\"([^\"]+)\" data-vr-initial-text=\"([^\"]+)\"");
+    MatchInfo info;
+    assert_true (wasm_re.match (body, 0, out info));
+    string module_url = info.fetch (1);
+    string initial_b64 = info.fetch (2);
+    assert_true ("data-vr-mode=\"auto\" data-vr-module=\"" in body);
+
+    uint8[] decoded = Base64.decode (initial_b64);
+    var init_buf = new uint8[decoded.length + 1];
+    if (decoded.length > 0)
+        Memory.copy (init_buf, decoded, decoded.length);
+    init_buf[decoded.length] = 0;
+    string initial_state = (string) init_buf;
+    assert_true (initial_state.has_prefix ("valareborn-state:v1:edits=int,only_long=bool,filter=string:"));
+
+    var wasm_resp = client.get (module_url);
+    assert_cmpuint (wasm_resp.status, CompareOperator.EQ, 200);
+    assert_true ((wasm_resp.content_type () ?? "").has_prefix ("application/wasm"));
+
+    // Event IDs in FilteredListParity:
+    // 1 = @onsubmit="add_item", 2 = @bind:input="filter" + @bind:after="bump",
+    // 3 = @bind="only_long", 4 = @onclick="clear_filter", 5 = @onclick="remove_item"
+    int[] step_events = { 1, 1, 1, 2, 3, 4, 5, 2 };
+    string[] step_payloads = {
+        "Court",
+        "Carnet <café> & \"notes\"",
+        "Serveur Vala 🌱",
+        "café",
+        "1",
+        "",
+        "0",
+        "Vala"
+    };
+    string[] server_views = {};
+    var ws = client.connect_websocket ("/_vr/socket?" + ticket);
+    try {
+        ws.send_text (server_id + ":0");
+        string f0 = ws.receive_text ();
+        server_views += f0.substring (f0.index_of_char ('\n') + 1);
+        for (int i = 0; i < step_events.length; i++) {
+            string msg = step_payloads[i] == ""
+                ? "%s:%d".printf (server_id, step_events[i])
+                : "%s:%d:%s".printf (server_id, step_events[i], step_payloads[i]);
+            ws.send_text (msg);
+            string fn = ws.receive_text ();
+            server_views += fn.substring (fn.index_of_char ('\n') + 1);
+        }
+    } finally {
+        ws.close ();
+    }
+    assert_true ("Carnet &lt;café&gt; &amp; &quot;notes&quot;" in server_views[4]);
+    assert_false ("Court" in server_views[4]);
+    assert_true ("<p data-vr-filter>café</p>" in server_views[4]);
+    assert_true ("Serveur Vala 🌱" in server_views[8]);
+    assert_false ("Carnet &lt;café&gt;" in server_views[8]);
+
+    var builder = new Json.Builder ();
+    builder.begin_object ();
+    builder.set_member_name ("initial").add_string_value (initial_state);
+    builder.set_member_name ("steps").begin_array ();
+    for (int i = 0; i < step_events.length; i++) {
+        builder.begin_object ();
+        builder.set_member_name ("event").add_int_value (step_events[i]);
+        builder.set_member_name ("payload").add_string_value (step_payloads[i]);
+        builder.end_object ();
+    }
+    builder.end_array ();
+    builder.set_member_name ("expected").begin_array ();
+    foreach (string view in server_views)
+        builder.add_string_value (view);
+    builder.end_array ();
+    builder.end_object ();
+    var gen = new Json.Generator ();
+    gen.set_root (builder.get_root ());
+    string payload = gen.to_data (null);
+
+    string wasm_script = """
+        const assert = require("node:assert/strict");
+        const { initial, steps, expected } = JSON.parse(process.argv[1]);
+        const module = new WebAssembly.Module(require("node:fs").readFileSync(0));
+        assert.deepEqual(WebAssembly.Module.imports(module), []);
+        const api = new WebAssembly.Instance(module).exports;
+        function put(text) {
+            const bytes = new TextEncoder().encode(text + String.fromCharCode(0));
+            const pointer = api.malloc(bytes.length);
+            new Uint8Array(api.memory.buffer).set(bytes, pointer);
+            return pointer;
+        }
+        function read(pointer) {
+            const bytes = new Uint8Array(api.memory.buffer);
+            return new TextDecoder().decode(bytes.subarray(pointer, bytes.indexOf(0, pointer)));
+        }
+        // Reject corrupted, old-version, or non-canonical combined @state payloads.
+        assert.equal(api.vr_text_validate(put("valareborn-list:v1\n")), 0);
+        assert.equal(api.vr_text_validate(put("valareborn-state:v2:edits=int,only_long=bool,filter=string:0,0,0:\n")), 0);
+        assert.equal(api.vr_text_validate(put("valareborn-state:v1:edits=int,only_long=bool,filter=string:0,0,0:")), 0);
+        assert.equal(api.vr_text_validate(put("valareborn-state:v1:edits=int,only_long=bool,filter=string:00,0,0:\n")), 0);
+
+        let state = put(initial);
+        assert.equal(api.vr_text_validate(state), 1);
+        assert.equal(read(api.vr_text_view(state)), expected[0]);
+        for (let i = 0; i < steps.length; i++) {
+            state = api.vr_text_dispatch(state, steps[i].event, put(steps[i].payload));
+            assert.notEqual(state, 0);
+            assert.equal(read(api.vr_text_view(state)), expected[i + 1]);
+        }
+    """;
+
+    var proc = new Subprocess.newv (
+        { node, "-e", wasm_script, payload },
+        SubprocessFlags.STDIN_PIPE | SubprocessFlags.STDOUT_PIPE | SubprocessFlags.STDERR_PIPE
+    );
+    Bytes? out_bytes = null;
+    Bytes? err_bytes = null;
+    proc.communicate (wasm_resp.raw_body, null, out out_bytes, out err_bytes);
+    if (!proc.get_successful ()) {
+        string err_msg = "";
+        if (err_bytes != null && err_bytes.get_size () > 0) {
+            unowned uint8[] raw = err_bytes.get_data ();
+            var copy = new uint8[raw.length + 1];
+            Memory.copy (copy, raw, raw.length);
+            copy[raw.length] = 0;
+            err_msg = (string) copy;
+        }
+        throw new TestError.INVALID_ARGUMENT ("Échec parité @state+scalaires WebAssembly (Node) : " + err_msg);
+    }
+}
+
 int main (string[] args) {
     if (args.length != 3) {
         stderr.printf ("Usage : %s DEMO NODE\n", args[0]);
@@ -229,6 +363,7 @@ int main (string[] args) {
             var client = new AdminClient (demo.port);
             check_keyed_lines (client.http);
             check_preparation_parity (client.http, args[2]);
+            check_filtered_list_parity (client.http, args[2]);
         } finally {
             demo.stop ();
         }

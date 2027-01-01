@@ -292,6 +292,71 @@ class PageTests(unittest.TestCase):
         self.assertIn("this.note = payload;", result["generated"])
         self.assertIn(" no", [partial[start:start + size] for start, _, size in result["mappings"]])
 
+    def test_wasm_state_with_scalars_and_strict_diagnostics(self):
+        source = """@component FilteredWasm
+@page "/filtered-wasm/"
+@rendermode InteractiveAuto
+@state items v1
+
+<form @onsubmit="add_item"><input name="vr-payload"></form>
+<input type="text" @bind:input="filter" @bind:after="bump">
+<input type="checkbox" @bind="only_long">
+<output>{{ edits.to_string () }} / {{ items.length.to_string () }}</output>
+<ul>
+@foreach item in items
+  @if matches (item.text)
+  <li>{{ item.text }}</li>
+  @endif
+@endforeach
+</ul>
+
+@code {
+    private int edits = 0;
+    private bool only_long = false;
+    private string filter = "";
+
+    private void bump () { edits++; }
+    private bool matches (string text) { return filter == "" || text == filter; }
+    private bool add_item (string text) {
+        items += VrListItem () { id = "0", text = text };
+        return true;
+    }
+}
+"""
+        generated, mappings = generate_page(source, "filtered_wasm.vr")
+        self.assertIn("foreach (var item in this.items) {", generated)
+        self.assertIn("this.filter = payload;", generated)
+        self.assertIn("this.bump ();", generated)
+        self.assertIn('this.only_long = payload == "1";', generated)
+        self.assertEqual(analyze(source, vala_options())["diagnostics"], [])
+
+        # Strict diagnostics: binding @state collection, wrong field type, unsupported @if, non-portable field.
+        from pages import PageError
+        self.assert_diagnostic(
+            source.replace('@bind:input="filter"', '@bind:input="items"'),
+            '@bind:input="items"',
+            "collection @state items",
+        )
+        with self.assertRaises(PageError) as wrong_bind:
+            generate_page(source.replace('@bind:input="filter"', '@bind:input="edits"'),
+                          "filtered_wasm.vr", build_browser=True)
+        self.assertIn("attend un champ string", str(wrong_bind.exception))
+        with self.assertRaises(PageError) as wrong_if:
+            generate_page(source.replace("@if matches (item.text)", "@if edits > 0"),
+                          "filtered_wasm.vr", build_browser=True)
+        self.assertIn("@if attend un champ booléen", str(wrong_if.exception))
+        with self.assertRaises(PageError) as bad_field:
+            generate_page(source.replace("private int edits = 0;", "private double ratio = 1.0;"),
+                          "filtered_wasm.vr", build_browser=True)
+        self.assertIn("champs int, bool ou string", str(bad_field.exception))
+
+        # Completion recovery during incomplete typing with @state + scalar fields.
+        partial = source.replace("{{ item.text }}", "{{ item.te").replace('@bind:input="filter"', '@bind:input="fil"')
+        result = analyze(partial, [])
+        self.assertIn("foreach (var item in this.items) {", result["generated"])
+        self.assertIn("this.fil = payload;", result["generated"])
+        self.assertIn(" item.te", [partial[start:start + size] for start, _, size in result["mappings"]])
+
     @unittest.skipUnless(vala_options(), "requires installed ValaReborn VAPI")
     def test_project_diagnostics(self):
         source = '@component Exemple\n\n<p>{{ helper (new Companion ()) + absent }}</p>\n'

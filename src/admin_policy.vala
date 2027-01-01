@@ -40,14 +40,23 @@ namespace ValaReborn {
     public class AdminModelPolicy : Object {
         private AdminRecordScope? scope;
         internal bool audit;
+        internal Model? bound_model = null;
         internal GenericArray<AdminBulkAction> bulk_actions = new GenericArray<AdminBulkAction> ();
         public bool csv_export { get; private set; default = false; }
         public int csv_max_rows { get; private set; default = 10000; }
+        public FullTextIndex? search_index { get; private set; default = null; }
 
         /** The callback may run on a database worker. Supply an immutable, thread-safe policy. */
         public AdminModelPolicy (owned AdminRecordScope? scope = null, bool audit = false) {
             this.scope = (owned) scope;
             this.audit = audit;
+        }
+
+        /** Opt in to full-text search in the admin list and CSV export using a FullTextIndex on the same model. */
+        public void enable_search (FullTextIndex index) throws DatabaseError {
+            if (bound_model != null && index.model != bound_model)
+                throw new DatabaseError.INVALID_MODEL ("L’index plein texte appartient à un autre modèle");
+            search_index = index;
         }
 
         /** Opt in to authenticated, scoped RFC 4180 CSV export on this admin model. */

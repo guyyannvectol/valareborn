@@ -45,8 +45,29 @@ s’applique à tout le corps, y compris les fichiers et leurs en-têtes.
   stocker sous clé opaque et servir les téléchargements privés avec
   `AccessPolicy`.
 
+## Validation croisée multi-champs
+
+Enregistrez des règles métier de niveau formulaire avec `schema.add_rule (...)`
+(délégué `FormRule`). Chaque règle est évaluée dans l’ordre d’inscription par
+`schema.bind (data)` après la normalisation par champ, de façon identique pour
+`FormEncoding.URL_ENCODED`, `FormEncoding.JSON`, `FormEncoding.MULTIPART` et
+`FormData.memory ()` (liaison `@bind`) :
+
+```vala
+schema.add_rule (result => {
+    var lo = result.integer ("min_price");
+    var hi = result.integer ("max_price");
+    if (lo != null && hi != null && lo > hi)
+        result.set_field_error ("max_price", "Le maximum doit être supérieur ou égal au minimum.");
+});
+schema.add_rule (result => {
+    if (result.boolean ("suivi") == true && result.value ("note") == null && result.field_error ("note") == null)
+        result.add_form_error ("Ajoutez une note si vous demandez un suivi.");
+});
+```
+
 ## Renvoyer les erreurs
 
-`FormResult.raw` expose la saisie originale ; `value`, `integer` et `boolean` exposent les valeurs validées. Consultez `field_error` pour restituer les erreurs à proximité des champs. Pour vos propres règles métier, utilisez `set_field_error` ou `form_error`, puis vérifiez à nouveau `valid`. Échappez les valeurs si vous les réinjectez dans du HTML.
+`FormResult.raw` expose la saisie originale ; `value`, `integer` et `boolean` exposent les valeurs validées. Consultez `field_error` pour restituer les erreurs à proximité des champs, et `form_error` ou `get_form_errors ()` pour les erreurs globales de formulaire. Pour vos propres règles métier, utilisez `set_field_error`, `add_form_error` ou `form_error`, puis vérifiez `valid`. Échappez les valeurs si vous les réinjectez dans du HTML.
 
-L’API valide les données. Sur une action privée, utilisez aussi les contrôles d’autorisation et la protection CSRF appropriés. La démonstration inclut un exemple HTTP dans `examples/form_demo.vala` et un exemple interactif avec `@bind`, `FormData.memory()` et `FormSchema.validate_field()` dans `examples/interactive_form.vr`.
+L’API valide les données. Sur une action privée, utilisez aussi les contrôles d’autorisation et la protection CSRF appropriés. La démonstration inclut un exemple HTTP dans `examples/form_demo.vala` et un exemple interactif avec `@bind`, `FormData.memory()`, `FormSchema.validate_field()` et `FormSchema.add_rule()` dans `examples/interactive_form.vr`.

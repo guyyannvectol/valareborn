@@ -98,6 +98,12 @@ if build_demo
     command: [find_program('env'), 'WASI_SYSROOT=' + get_option('wasi_sysroot'),
               find_program('python3'), valareborn_page_compiler, '@INPUT@', '@OUTPUT@'],
   )
+  filtered_list_parity = custom_target('Filtered list parity',
+    input: 'examples/filtered_list_parity.vr',
+    output: 'filtered_list_parity.vala',
+    command: [find_program('env'), 'WASI_SYSROOT=' + get_option('wasi_sysroot'),
+              find_program('python3'), valareborn_page_compiler, '@INPUT@', '@OUTPUT@'],
+  )
   interactive_form = custom_target('Interactive form',
     input: 'examples/interactive_form.vr',
     output: 'interactive_form.vala',
@@ -110,7 +116,7 @@ if build_demo
   )
   demo = executable('valareborn-demo', 'examples/demo.vala', 'examples/counter_logic.vala',
     'examples/local_list_logic.vala', 'examples/form_demo.vala', declarative_list,
-    preparation_parity, interactive_form, localized_notice, packing_components, resources,
+    preparation_parity, filtered_list_parity, interactive_form, localized_notice, packing_components, resources,
     dependencies: valareborn_dep,
     vala_args: ['--pkg=posix'],
     install: true,

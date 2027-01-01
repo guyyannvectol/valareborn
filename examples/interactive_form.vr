@@ -8,6 +8,9 @@
 <p role="status" data-vr-loading="1">Chargement des préférences…</p>
 @else
 <form @onsubmit="submit_form" novalidate>
+  @if form_error != null
+  <p role="alert" data-vr-error="form">{{ form_error }}</p>
+  @endif
   <label>
     Titre
     <input type="text" name="title" @bind:input="title" @bind:after="validate_title">
@@ -72,6 +75,7 @@
     private string? title_error;
     private string? quantity_error;
     private string? note_error;
+    private string? form_error;
     private string? submitted_summary;
     private string[] history = {};
     private ValaReborn.FormSchema schema;
@@ -83,6 +87,15 @@
         schema.add_text ("priority", "Priorité", 20);
         schema.add_boolean ("urgent", "Suivi");
         schema.add_text ("note", "Note", 120, true);
+        schema.add_rule (result => {
+            var parsed_quantity = result.integer ("quantity");
+            if (parsed_quantity != null && parsed_quantity <= 0)
+                result.set_field_error ("quantity", "La quantité doit être positive.");
+        });
+        schema.add_rule (result => {
+            if (result.valid && result.boolean ("urgent") == true && result.value ("note") == null)
+                result.add_form_error ("Ajoutez une note pour un suivi prioritaire.");
+        });
     }
 
     public override async void on_mount_async (GLib.Cancellable cancellable) {
@@ -123,13 +136,11 @@
         data.set_value ("urgent", urgent ? "1" : "0");
         data.set_value ("note", note);
         var result = schema.bind (data);
-        var parsed_quantity = result.integer ("quantity");
-        if (parsed_quantity != null && parsed_quantity <= 0)
-            result.set_field_error ("quantity", "La quantité doit être positive.");
 
         title_error = result.field_error ("title");
         quantity_error = result.field_error ("quantity");
         note_error = result.field_error ("note");
+        form_error = result.form_error;
         if (!result.valid) {
             submitted_summary = null;
             return;

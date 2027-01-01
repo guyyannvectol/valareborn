@@ -2,7 +2,7 @@
 
 from base64 import b64decode
 from contextlib import closing
-from http.client import HTTPConnection, RemoteDisconnected
+from http.client import HTTPConnection, IncompleteRead, RemoteDisconnected
 import json
 import os
 from pathlib import Path
@@ -143,7 +143,7 @@ def wait_for(predicate):
         try:
             if predicate():
                 return
-        except (ConnectionRefusedError, ConnectionResetError, RemoteDisconnected):
+        except (ConnectionRefusedError, ConnectionResetError, RemoteDisconnected, IncompleteRead):
             # A request already in flight can be interrupted when run restarts the server.
             pass
         if time.monotonic() >= deadline:
@@ -239,10 +239,12 @@ def run_scalar_module(node, port, html, checks):
             new Uint8Array(api.memory.buffer).set(bytes, pointer);
             return pointer;
         }
-        function view(state) {
-            const output = api.vr_text_view(state);
+        function read(pointer) {
             const bytes = new Uint8Array(api.memory.buffer);
-            return new TextDecoder().decode(bytes.subarray(output, bytes.indexOf(0, output)));
+            return new TextDecoder().decode(bytes.subarray(pointer, bytes.indexOf(0, pointer)));
+        }
+        function view(state) {
+            return read(api.vr_text_view(state));
         }
         assert.equal(api.vr_text_validate(put(initial)), 1);
     """ + checks, initial], input=wasm, check=True, timeout=5)
@@ -436,12 +438,120 @@ def check_wasm(page, port, log, node):
     wait_for(lambda: "@bind sur une case à cocher attend un champ bool" in log_text(log))
     assert bound_module in request(port, "GET", "/")
 
+    # Pure @state component preserves the existing valareborn-list:<version>\n state format.
+    pure_state_wasm = """\
+@component HomePage
+@page "/"
+@rendermode InteractiveWebAssembly
+@state items v1
+
+<form @onsubmit="add_item"><input name="vr-payload"><button type="submit">Ajouter</button></form>
+<ul>
+@foreach item in items
+  <li>{{ item.text }}</li>
+@endforeach
+</ul>
+
+@code {
+    private bool add_item (string text) {
+        if (text.length == 0 || items.length >= 4)
+            return false;
+        items += VrListItem () { id = "0", text = text };
+        return true;
+    }
+}
+"""
+    page.write_text(pure_state_wasm, encoding="utf-8")
+    wait_for(lambda: 'name="vr-payload"' in request(port, "GET", "/"))
+    pure_html = request(port, "GET", "/")
+    run_scalar_module(node, port, pure_html, """
+        assert.equal(initial, "valareborn-list:v1\\n");
+        let state = put(initial);
+        state = api.vr_text_dispatch(state, 1, put("Premier"));
+        assert.notEqual(state, 0);
+        assert.equal(read(state), "valareborn-list:v1\\n0\\tPremier\\n");
+        assert.ok(view(state).includes("<li>Premier</li>"));
+    """)
+
+    # Combined @state + scalar fields (int, bool, string) in automatic WebAssembly.
+    combined_wasm = """\
+@component HomePage
+@page "/"
+@rendermode InteractiveWebAssembly
+@state items v1
+
+<form @onsubmit="add_item"><input name="vr-payload"><button type="submit">Ajouter</button></form>
+<label>Filtre <input type="text" @bind:input="filter" @bind:after="bump"></label>
+<label><input type="checkbox" @bind="only_all"> Actif</label>
+<button type="button" @onclick="reset_filter">Réinitialiser</button>
+<output class="state-summary">{{ edits.to_string () }}:{{ items.length.to_string () }}:{{ only_all ? "Oui" : "Non" }}</output>
+@if filter != ""
+<p class="filter-echo">{{ filter }}</p>
+@endif
+<ul>
+@foreach item in items
+  @if matches (item.text)
+  <li>{{ item.text }}</li>
+  @endif
+@endforeach
+</ul>
+
+@code {
+    private int edits = 0;
+    private bool only_all = false;
+    private string filter = "";
+
+    private void bump () { edits++; }
+    private void reset_filter () { filter = ""; only_all = false; }
+
+    private bool matches (string text) {
+        return filter == "" || text == filter;
+    }
+
+    private bool add_item (string text) {
+        if (text.length == 0 || items.length >= 4)
+            return false;
+        string id = items.length == 0 ? "0" : (items.length == 1 ? "1" : "2");
+        items += VrListItem () { id = id, text = text };
+        edits++;
+        return true;
+    }
+}
+"""
+    page.write_text(combined_wasm, encoding="utf-8")
+    wait_for(lambda: 'class="state-summary"' in request(port, "GET", "/"))
+    combined_html = request(port, "GET", "/")
+    combined_module = run_scalar_module(node, port, combined_html, """
+        assert.equal(initial, "valareborn-state:v1:edits=int,only_all=bool,filter=string:0,0,0:\\n");
+        assert.equal(api.vr_text_validate(put("valareborn-list:v1\\n")), 0);
+        assert.equal(api.vr_text_validate(put("valareborn-state:v1:edits=int,only_all=bool,filter=string:0,0,9:ab\\n")), 0);
+        let state = put(initial);
+        state = api.vr_text_dispatch(state, 1, put("Alpha"));
+        state = api.vr_text_dispatch(state, 1, put("Bêta"));
+        assert.ok(view(state).includes("<output class=\\"state-summary\\">2:2:Non</output>"));
+        assert.ok(view(state).includes("<li>Alpha</li>") && view(state).includes("<li>Bêta</li>"));
+        state = api.vr_text_dispatch(state, 2, put("Alpha"));
+        assert.ok(view(state).includes("<output class=\\"state-summary\\">3:2:Non</output>"));
+        assert.ok(view(state).includes('<p class="filter-echo">Alpha</p>'));
+        assert.ok(view(state).includes("<li>Alpha</li>") && !view(state).includes("<li>Bêta</li>"));
+        state = api.vr_text_dispatch(state, 3, put("1"));
+        assert.ok(view(state).includes("<output class=\\"state-summary\\">3:2:Oui</output>"));
+        state = api.vr_text_dispatch(state, 4, put(""));
+        assert.ok(view(state).includes("<output class=\\"state-summary\\">3:2:Non</output>"));
+        assert.ok(view(state).includes("<li>Bêta</li>"));
+    """)
+
+    # Strict diagnostics for @state + scalars: binding collection directly & non-portable field.
+    page.write_text(combined_wasm.replace('@bind:input="filter"', '@bind:input="items"'), encoding="utf-8")
+    wait_for(lambda: "collection @state items" in log_text(log))
+    assert combined_module in request(port, "GET", "/")
+
     broken = wasm_source.replace("age = 41;", 'GLib.Environment.get_variable ("USER");')
     page.write_text(broken, encoding="utf-8")
     line = broken[:broken.index("GLib.")].count("\n") + 1
     wait_for(lambda: f"pages/home.vr:{line}" in log_text(log))
     home = request(port, "GET", "/")
-    assert bound_module in home and '<p class="empty">Vide</p>' in home
+    assert combined_module in home and 'class="state-summary"' in home
     pilot = Path(__file__).resolve().parents[1] / "examples" / "preparation.vr"
     page.write_text(pilot.read_text(encoding="utf-8"), encoding="utf-8")
     wait_for(lambda: "<output>0 / 3 — En cours</output>" in request(port, "GET", "/"))
