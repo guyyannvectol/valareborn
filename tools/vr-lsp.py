@@ -225,17 +225,6 @@ def discover_vala_options(root_dir: Path | None = None, extra_packages: list[str
     env_vapidir = os.environ.get("VR_VAPIDIR", "").strip()
     if env_vapidir and (Path(env_vapidir) / "valareborn.vapi").is_file():
         options = [f"--vapidir={env_vapidir}", "--pkg=valareborn"]
-    if not options:
-        try:
-            res = subprocess.run(
-                ["pkg-config", "--variable=vapidir", "valareborn"],
-                capture_output=True, text=True, timeout=3, check=True,
-            )
-            directory = res.stdout.strip()
-            if directory and (Path(directory) / "valareborn.vapi").is_file():
-                options = [f"--vapidir={directory}", "--pkg=valareborn"]
-        except (OSError, subprocess.SubprocessError):
-            pass
     if not options and root_dir is not None:
         candidates = [
             (root_dir / "build", root_dir / "src"),
@@ -251,6 +240,17 @@ def discover_vala_options(root_dir: Path | None = None, extra_packages: list[str
                         if dep and not dep.startswith("#"):
                             options.append(f"--pkg={dep}")
                 break
+    if not options:
+        try:
+            res = subprocess.run(
+                ["pkg-config", "--variable=vapidir", "valareborn"],
+                capture_output=True, text=True, timeout=3, check=True,
+            )
+            directory = res.stdout.strip()
+            if directory and (Path(directory) / "valareborn.vapi").is_file():
+                options = [f"--vapidir={directory}", "--pkg=valareborn"]
+        except (OSError, subprocess.SubprocessError):
+            pass
     if options and extra_packages:
         for pkg in dict.fromkeys(extra_packages):
             if pkg != "valareborn" and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]*", pkg):
@@ -1272,7 +1272,7 @@ class VrLspServer:
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "serverInfo": {"name": "valareborn-vr-lsp", "version": "1.6.0"},
+                    "serverInfo": {"name": "valareborn-vr-lsp", "version": "1.7.0"},
                     "capabilities": {
                         "textDocumentSync": {
                             "openClose": True,

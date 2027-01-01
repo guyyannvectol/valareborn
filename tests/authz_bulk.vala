@@ -213,6 +213,83 @@ int main (string[] args) {
             assert_cmpstr (export_audit[3].get (4), CompareOperator.EQ, csv_req_id);
             assert_cmpstr (export_audit[4].get (2), CompareOperator.EQ, "export_csv");
             assert_cmpstr (export_audit[4].get (3), CompareOperator.EQ, "1");
+
+            // 9. Opt-in full-text search in admin (/admin/taches-politique/) vs standard admin (/admin/).
+            assert_false (admin.http.get (TASKS).contains ("name=\"q\""));
+            assert_true (alice.http.get (POLICY_ADMIN).contains ("name=\"q\""));
+
+            admin.submit (TASKS, "create", {
+                "field_title", "Notes vala client",
+                "field_done", "0",
+                "field_project_id", proj_alice
+            }, 303);
+            admin.submit (TASKS, "create", {
+                "field_title", "Rapport vala vala vala serveur",
+                "field_done", "0",
+                "field_project_id", proj_alice
+            }, 303);
+            admin.submit (TASKS, "create", {
+                "field_title", "Rapport vala vala secret bob",
+                "field_done", "0",
+                "field_project_id", proj_bob
+            }, 303);
+
+            // Relevance order by default + tenant scoping (Bob's row excluded for Alice).
+            var search_resp = alice.http.get (POLICY_ADMIN + "?q=vala");
+            assert_cmpuint (search_resp.status, CompareOperator.EQ, 200);
+            assert_true (search_resp.contains ("Rapport vala vala vala serveur"));
+            assert_true (search_resp.contains ("Notes vala client"));
+            assert_false (search_resp.contains ("Rapport vala vala secret bob"));
+            assert_false (search_resp.contains ("Alice 2"));
+            assert_true (search_resp.body.index_of ("Rapport vala vala vala serveur")
+                < search_resp.body.index_of ("Notes vala client"));
+            assert_true (search_resp.contains ("export.csv?q=vala\""));
+
+            // Explicit sort override (id ASC puts older "Notes vala client" before newer "Rapport ...").
+            var search_asc = alice.http.get (POLICY_ADMIN + "?q=vala&order=id&direction=asc");
+            assert_cmpuint (search_asc.status, CompareOperator.EQ, 200);
+            assert_true (search_asc.body.index_of ("Notes vala client")
+                < search_asc.body.index_of ("Rapport vala vala vala serveur"));
+
+            // Combined with column/value filter.
+            var search_done = alice.http.get (POLICY_ADMIN + "?q=vala&column=done&value=1");
+            assert_cmpuint (search_done.status, CompareOperator.EQ, 200);
+            assert_cmpint (extract_ids (search_done.body).length, CompareOperator.EQ, 0);
+
+            var search_undone = alice.http.get (POLICY_ADMIN + "?q=vala&column=done&value=0");
+            assert_cmpuint (search_undone.status, CompareOperator.EQ, 200);
+            assert_cmpint (extract_ids (search_undone.body).length, CompareOperator.EQ, 2);
+
+            // CSV export preserves q, relevance order, explicit order and scope.
+            var search_csv = alice.http.get (POLICY_ADMIN + "export.csv?q=vala");
+            assert_cmpuint (search_csv.status, CompareOperator.EQ, 200);
+            assert_true (search_csv.body.index_of ("Rapport vala vala vala serveur")
+                < search_csv.body.index_of ("Notes vala client"));
+            assert_false ("secret bob" in search_csv.body);
+            assert_false ("Alice 2" in search_csv.body);
+
+            var search_csv_q = alice.http.get (POLICY_ADMIN + "?export=csv&q=vala&order=id&direction=asc");
+            assert_cmpuint (search_csv_q.status, CompareOperator.EQ, 200);
+            assert_true (search_csv_q.body.index_of ("Notes vala client")
+                < search_csv_q.body.index_of ("Rapport vala vala vala serveur"));
+
+            // FTS5 special characters & SQL injection attempts: 200 without errors.
+            var fts_ops = alice.http.get (POLICY_ADMIN + "?q="
+                + Uri.escape_string ("\"vala\"* -serveur: (OR)", null, false));
+            assert_cmpuint (fts_ops.status, CompareOperator.EQ, 200);
+            var fts_empty_tokens = alice.http.get (POLICY_ADMIN + "?q="
+                + Uri.escape_string ("*** --- \"\" () :", null, false));
+            assert_cmpuint (fts_empty_tokens.status, CompareOperator.EQ, 200);
+            assert_cmpint (extract_ids (fts_empty_tokens.body).length, CompareOperator.EQ, 0);
+            var fts_sqli = alice.http.get (POLICY_ADMIN + "?q="
+                + Uri.escape_string ("'; DROP TABLE tasks; --", null, false));
+            assert_cmpuint (fts_sqli.status, CompareOperator.EQ, 200);
+            assert_cmpint (extract_ids (fts_sqli.body).length, CompareOperator.EQ, 0);
+
+            // Permission tasks.view strictly enforced on search & search CSV export.
+            assert_cmpuint (charlie.http.get (POLICY_ADMIN + "?q=vala").status, CompareOperator.EQ, 403);
+            assert_cmpuint (charlie.http.get (POLICY_ADMIN + "export.csv?q=vala").status, CompareOperator.EQ, 403);
+            assert_cmpuint (anon.http.get (POLICY_ADMIN + "?q=vala").status, CompareOperator.EQ, 303);
         } finally {
             demo.stop ();
         }

@@ -68,11 +68,22 @@ build de cette page n’utilise aucun outil WebAssembly.
   réordonner les champs rejette proprement l’ancien état. La route
   `/preparation-parite/` vérifie la parité HTML octet pour octet entre
   `InteractiveServer`, `InteractiveWebAssembly` et `InteractiveAuto`.
-- `@state items v1` déclare un unique tableau mutable `VrListItem[] items`,
-  initialement vide. Le type généré a deux champs `string`, `id` et `text`.
-  Le nom de collection est un identifiant Vala ; la version comporte 1 à
-  32 caractères parmi `A–Z`, `a–z`, `0–9`, `_` et `-`. Ne déclarez pas
-  d’autre champ dans le bloc `@code` qui doit être compilé pour le navigateur.
+- `@state items v1` déclare un tableau mutable `VrListItem[] items`,
+  initialement vide (`id` et `text`, deux `string`). Le nom de collection est
+  un identifiant Vala ; la version comporte 1 à 32 caractères parmi `A–Z`,
+  `a–z`, `0–9`, `_` et `-`.
+  - Sans champ scalaire supplémentaire, le format d’état reste
+    `valareborn-list:<version>\n<id>\t<text>\n...` (pleine compatibilité).
+  - Il est également possible de **combiner `@state` avec des champs scalaires**
+    `int`, `bool` et `string` dans le même composant (par exemple une liste
+    filtrable avec `@bind:input`, une case `@bind`, un compteur `@onclick` et
+    des prédicats `@if matches (item.text)` ou `{{ items.length.to_string () }}`).
+    Le compilateur génère alors un format canonique versionné
+    `valareborn-state:<version>:<champ>=<type>,…:<valeurs>\n<lignes>` sur la
+    même ABI texte `vr_text_*` sans import WASI. La route `/liste-parite/`
+    (`examples/filtered_list_parity.vr`) vérifie la parité HTML octet pour
+    octet entre `InteractiveServer`, `InteractiveWebAssembly` et
+    `InteractiveAuto`.
 - Placez `@foreach item in items` et `@endforeach` sur des lignes
   séparées pour répéter du HTML. Les interpolations de chaînes sont
   échappées pour du texte HTML et des attributs entre guillemets. Dans

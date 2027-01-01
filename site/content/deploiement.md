@@ -309,11 +309,11 @@ Testez régulièrement la procédure de restauration sur un environnement isolé
 
 ## Matrice de compatibilité et garanties de reprise
 
-Plateformes de référence vérifiées en 1.6.0 : **Debian 13 (trixie) `amd64` et `arm64` (`aarch64`)** avec Vala `0.56.18`, Meson `1.7.0`, GLib `2.84.4`, libsoup `3.6.5`, SQLite `3.46.1`, PostgreSQL `17.12`, OpenSSL `3.5.10`, JSON-GLib `1.10.6`, Redis `7` / `8.0.2` et Clang/LLD `19.1.7` (facultatif). `armhf` 32 bits reste hors périmètre.
+Plateformes de référence vérifiées en 1.7.0 : **Debian 13 (trixie) `amd64` et `arm64` (`aarch64`)** avec Vala `0.56.18`, Meson `1.7.0`, GLib `2.84.4`, libsoup `3.6.5`, SQLite `3.46.1`, PostgreSQL `17.12`, OpenSSL `3.5.10`, JSON-GLib `1.10.6`, Redis `7` / `8.0.2` et Clang/LLD `19.1.7` (facultatif). `armhf` 32 bits reste hors périmètre.
 
 - **Circuit serveur ordinaire** : état en mémoire uniquement ; perte d’instance → nouvel état au rechargement ; saturation (256 circuits actifs) → HTTP `503`.
 - **Circuit public résumable Redis (`r.v1.*`)** : instantané ≤ 64 Kio, TTL 30 min renouvelé à chaque mutation ; perte d’instance (`SIGKILL`) → reconnexion transparente sur une autre instance sans rechargement ; perte Redis → `503`/`1011` ; expiration → `1008`.
-- **Circuit privé SQL (`p.v1.*`, expérimental)** : session vérifiée et révision optimiste SQL ; perte d’instance → relecture SQL sur une autre instance ; conflit concurrent → notification `conflict` sans écrasement silencieux ; saturation → `1011`.
+- **Circuit privé SQL (`p.v1.*`, stable)** : session vérifiée et révision optimiste SQL ; perte d’instance → relecture SQL sur une autre instance ; conflit concurrent (avant ou pendant `save`) → notification `conflict` sans écrasement silencieux ; révocation de session ou de politique → `1008` ; saturation → `1011`.
 - **File `JobQueue` (`vr_jobs`)** : durabilité transactionnelle après commit, idempotence par clé, verrouillage `FOR UPDATE SKIP LOCKED` (PostgreSQL) / `BEGIN IMMEDIATE` (SQLite), reprise automatique des baux expirés et passage en `dead` après épuisement des tentatives.
 
 Pour les détails complets de versionnement SemVer 2.0.0 et de dépréciation en série `1.x`, consultez `COMPATIBILITY.md` à la racine du dépôt.

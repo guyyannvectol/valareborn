@@ -656,6 +656,33 @@ class VrLspTests(unittest.TestCase):
             labels = {item["label"] for item in comp["items"]}
             self.assertIn("@bind:input", labels)
             self.assertIn("@bind:after", labels)
+
+            # Valid Wasm page combining @state + scalar fields + @bind:input + @foreach + @if
+            combined = (
+                '@component FilteredWasm\n'
+                '@page "/filtered-wasm/"\n'
+                '@rendermode InteractiveAuto\n'
+                '@state items v1\n\n'
+                '<input type="text" @bind:input="filter">\n'
+                '<output>{{ edits.to_string () }}</output>\n'
+                '<ul>\n'
+                '@foreach item in items\n'
+                '  @if matches (item.text)\n'
+                '  <li>{{ item.text }}</li>\n'
+                '  @endif\n'
+                '@endforeach\n'
+                '</ul>\n'
+                '@code {\n'
+                '    private int edits = 0;\n'
+                '    private string filter = "";\n'
+                '    private bool matches (string text) { return filter == "" || text == filter; }\n'
+                '}\n'
+            )
+            diags_combined = client.notify("textDocument/didChange", {
+                "textDocument": {"uri": uri, "version": 3},
+                "contentChanges": [{"text": combined}],
+            }, expect_diagnostics=True)
+            self.assertEqual(diags_combined, [])
         finally:
             client.close()
 

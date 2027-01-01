@@ -75,6 +75,13 @@ private void check_interactive_form (TestClient client) throws Error {
         view = frame_body (ws.receive_text ());
         assert_true ((" checked>" in view) || (" checked " in view));
 
+        // 4b. Submitting with urgent=1 and empty note triggers cross-field FormSchema rule.
+        ws.send_text ("%s:%s".printf (comp_id, form_event));
+        view = frame_body (ws.receive_text ());
+        assert_true ("data-vr-error=\"form\"" in view);
+        assert_true ("Ajoutez une note pour un suivi prioritaire." in view);
+        assert_false ("data-vr-summary=\"1\"" in view);
+
         ws.send_text ("%s:%s:Livrer <matin>".printf (comp_id, note_event));
         view = frame_body (ws.receive_text ());
         assert_true (">Livrer &lt;matin&gt;</textarea>" in view);
@@ -82,6 +89,7 @@ private void check_interactive_form (TestClient client) throws Error {
         // 5. Submit form without vr-payload -> summary + @foreach history.
         ws.send_text ("%s:%s".printf (comp_id, form_event));
         view = frame_body (ws.receive_text ());
+        assert_false ("data-vr-error=\"form\"" in view);
         assert_true ("data-vr-summary=\"1\"" in view);
         assert_true ("Enregistré : Commande &lt;b&gt;Nord&lt;/b&gt; (4, standard, suivi)" in view);
         assert_true ("<li>Commande &lt;b&gt;Nord&lt;/b&gt; (4, standard, suivi)</li>" in view);

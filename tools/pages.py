@@ -206,8 +206,6 @@ def event_bindings(markup, markup_start, html, tokens, state_field, *, for_compl
             err_span = (bind_attr.start(), bind_attr.end())
             if tag not in BIND_TAGS:
                 message = f"{bind_attr[1]} s’utilise sur <input>, <textarea> ou <select>"
-            elif state_field:
-                message = "@bind ne s’utilise pas avec @state"
             elif len(binds) > 1:
                 message = "@bind est dupliqué sur cet élément"
             elif len(afters) > 1:
@@ -215,6 +213,8 @@ def event_bindings(markup, markup_start, html, tokens, state_field, *, for_compl
                 err_span = (afters[1].start(), afters[1].end())
             elif not re.fullmatch(IDENTIFIER, field):
                 message = f"{bind_attr[1]} attend un nom de champ entre guillemets"
+            elif state_field and field == state_field:
+                message = f"@bind ne peut pas lier directement la collection @state {state_field}"
             after_name = None
             after_offset = None
             if message is None and afters:
@@ -340,7 +340,7 @@ def control_parts(markup, markup_start, html, tokens, state_field, *, for_comple
                     message = "@foreach attend la collection déclarée avec @state"
                 else:
                     stack.append(["foreach", offset, markup_start + end, False])
-                    yield start, end, [TemplatePart("loop", f"foreach (var {item} in this.{state_field}) {{")]
+                    yield start, end, [TemplatePart("loop", f"foreach (var {item} in this.{state_field}) {{", extra=item)]
                     continue
             else:
                 stack.append(["foreach", offset, markup_start + end, False])
@@ -350,7 +350,7 @@ def control_parts(markup, markup_start, html, tokens, state_field, *, for_comple
             item = partial[1]
             if state_field:
                 stack.append(["foreach", offset, markup_start + end, False])
-                yield start, end, [TemplatePart("loop", f"foreach (var {item} in this.{state_field}) {{")]
+                yield start, end, [TemplatePart("loop", f"foreach (var {item} in this.{state_field}) {{", extra=item)]
             continue
         elif LOOP_END.fullmatch(raw_line):
             if stack and stack[-1][0] == "foreach":
@@ -410,7 +410,7 @@ def template_parts(markup, markup_start, state_field, *, for_completion):
     return parts, bindings
 
 
-def scalar_condition(text, fields, offset):
+def scalar_condition(text, fields, offset, *, loop_vars=(), method_names=None):
     match = re.fullmatch(rf"(?:(!)\s*)?(?:this\s*\.\s*)?({IDENTIFIER})", text)
     if match and fields.get(match[2]) == "bool":
         negated = "!" if match[1] else ""
@@ -418,12 +418,46 @@ def scalar_condition(text, fields, offset):
     cmp_empty = re.fullmatch(rf'(?:this\s*\.\s*)?({IDENTIFIER})\s*([=!]=)\s*""', text)
     if cmp_empty and fields.get(cmp_empty[1]) == "string":
         return f'if (this.{cmp_empty[1]} {cmp_empty[2]} "") {{'
+    if method_names:
+        call = re.fullmatch(rf"(?:(!)\s*)?(?:this\s*\.\s*)?({IDENTIFIER})\s*\(([^()]*)\)", text)
+        if call and call[2] in method_names:
+            negated = "!" if call[1] else ""
+            raw_args = call[3].strip()
+            formatted_args = []
+            valid_args = True
+            if raw_args:
+                for arg in raw_args.split(","):
+                    arg = arg.strip()
+                    item_prop = re.fullmatch(rf"({IDENTIFIER})\s*\.\s*(id|text)", arg)
+                    if item_prop and item_prop[1] in loop_vars:
+                        formatted_args.append(f"{item_prop[1]}.{item_prop[2]}")
+                    elif re.fullmatch(IDENTIFIER, arg) and arg in loop_vars:
+                        formatted_args.append(arg)
+                    elif (f_match := re.fullmatch(rf"(?:this\s*\.\s*)?({IDENTIFIER})", arg)) and f_match[1] in fields:
+                        formatted_args.append(f"this.{f_match[1]}")
+                    else:
+                        valid_args = False
+                        break
+            if valid_args:
+                return f"if ({negated}this.{call[2]} ({', '.join(formatted_args)})) {{"
     raise PageError('en WebAssembly automatique, @if attend un champ booléen (@if champ / @if !champ) '
                     'ou une comparaison de texte vide (@if champ != "" / @if champ == "")',
                     offset, offset + len(text))
 
 
-def scalar_expression(text, fields, offset):
+def scalar_expression(text, fields, offset, *, state_field=None, loop_vars=()):
+    if loop_vars:
+        item_prop = re.fullmatch(rf"({IDENTIFIER})\s*\.\s*(text|id)", text)
+        if item_prop and item_prop[1] in loop_vars:
+            return f"vr_escape ({item_prop[1]}.{item_prop[2]})"
+
+    if state_field:
+        len_expr = re.fullmatch(
+            rf"(?:this\s*\.\s*)?{re.escape(state_field)}\s*\.\s*length\s*\.\s*to_string\s*\(\s*\)", text
+        )
+        if len_expr:
+            return f"vr_decimal (this.{state_field}.length)"
+
     plain = re.fullmatch(rf"(?:this\s*\.\s*)?({IDENTIFIER})", text)
     if plain and fields.get(plain[1]) == "string":
         return f"vr_escape (this.{plain[1]})"
@@ -447,7 +481,7 @@ def scalar_expression(text, fields, offset):
                     offset, offset + len(text))
 
 
-def render_statements(parts, escape, scalar_fields=None):
+def render_statements(parts, escape, scalar_fields=None, *, state_field=None, method_names=None):
     block_kinds = ("loop", "loop_expr", "if", "else", "endblock")
     has_block = any(part.kind in block_kinds for part in parts)
     if has_block:
@@ -455,9 +489,12 @@ def render_statements(parts, escape, scalar_fields=None):
     else:
         yield '        return ""', None, "", ""
     indent = "        "
+    block_stack = []
     for kind, text, offset, extra in parts:
         if kind == "endblock":
             indent = indent[:-4]
+            if block_stack:
+                block_stack.pop()
             yield indent + "}\n", None, "", ""
             continue
         if kind == "else":
@@ -466,6 +503,7 @@ def render_statements(parts, escape, scalar_fields=None):
             indent += "    "
             continue
         if kind == "loop":
+            block_stack.append(("loop", extra))
             yield indent + text + "\n", None, "", ""
             indent += "    "
             continue
@@ -473,12 +511,17 @@ def render_statements(parts, escape, scalar_fields=None):
             if scalar_fields is not None:
                 raise PageError("@foreach en WebAssembly automatique exige @state",
                                 offset, offset + len(text))
+            block_stack.append(("loop_expr", extra))
             yield indent + f"foreach (var {extra} in ", offset, text, ") {\n"
             indent += "    "
             continue
         if kind == "if":
+            loop_vars = tuple(var for bkind, var in block_stack if bkind == "loop" and var)
+            block_stack.append(("if", None))
             if scalar_fields is not None:
-                yield indent + scalar_condition(text, scalar_fields, offset) + "\n", offset, "", ""
+                yield indent + scalar_condition(
+                    text, scalar_fields, offset, loop_vars=loop_vars, method_names=method_names
+                ) + "\n", offset, "", ""
             else:
                 yield indent + "if ((", offset, text, ")) {\n"
             indent += "    "
@@ -492,7 +535,10 @@ def render_statements(parts, escape, scalar_fields=None):
         elif kind == "bind_checked":
             yield prefix + "(this.", offset, text, ' ? " checked" : "")' + suffix
         elif scalar_fields is not None:
-            expression = scalar_expression(text, scalar_fields, offset)
+            loop_vars = tuple(var for bkind, var in block_stack if bkind == "loop" and var)
+            expression = scalar_expression(
+                text, scalar_fields, offset, state_field=state_field, loop_vars=loop_vars
+            )
             yield prefix + expression + suffix, offset, "", ""
         else:
             yield prefix + f"{escape} ((", offset, text, "))" + suffix
@@ -655,7 +701,7 @@ WASM_FIELD = re.compile(
     r'(?:(?:private|public)\s+)?(int|bool|string)\s+([a-zA-Z_]\w*)'
     r'\s*(?:=\s*(?:-?\s*[0-9]+|true|false|"[^"\\\x00-\x1f\x7f-\x9f]*"))?\s*;'
 )
-WASM_METHOD = re.compile(r"(?:(?:private|public)\s+)?[\w?]+\s+[a-zA-Z_]\w*\s*\([^{};]*\)\s*\{")
+WASM_METHOD = re.compile(r"(?:(?:private|public)\s+)?[\w?]+\s+([a-zA-Z_]\w*)\s*\([^{};]*\)\s*\{")
 
 
 def portable_members(code, offset, name, state_field):
@@ -671,12 +717,16 @@ def portable_members(code, offset, name, state_field):
     )
     fields = {}
     members = []
+    method_names = set()
     cursor = 0
     while match := re.search(r"\S", masked[cursor:]):
         cursor += match.start()
         declaration = WASM_FIELD.match(code, cursor)
-        if declaration and not state_field:
+        if declaration:
             field_type, field = declaration.groups()
+            if state_field and field == state_field:
+                raise PageError("champ en conflit avec la collection @state : " + field,
+                                offset + declaration.start(2), offset + declaration.end(2))
             if field in fields:
                 raise PageError("champ WebAssembly déclaré plusieurs fois : " + field,
                                 offset + declaration.start(2), offset + declaration.end(2))
@@ -693,17 +743,17 @@ def portable_members(code, offset, name, state_field):
                     end = callable_member.end() + brace.end()
                     if not native_constructor:
                         members.append((code[cursor:end], offset + cursor))
+                        method_names.add(callable_member.group(1))
                     cursor = end
                     break
             else:
                 message = "constructeur non fermé" if native_constructor else "méthode WebAssembly non fermée"
                 raise PageError(message, offset + cursor, offset + callable_member.end())
             continue
-        message = ("avec @state, utilisez des méthodes Vala portables et aucun autre champ"
-                   if state_field else "utilisez des champs int, bool ou string et des méthodes Vala portables")
-        raise PageError("cette déclaration ne peut pas être compilée automatiquement en WebAssembly : " + message,
+        raise PageError("cette déclaration ne peut pas être compilée automatiquement en WebAssembly : "
+                        "utilisez des champs int, bool ou string et des méthodes Vala portables",
                         offset + cursor, offset + cursor + 1)
-    return fields, members
+    return fields, members, method_names
 
 
 # The POSIX profile's int.to_string() pulls in stdio and WASI imports. Format the
@@ -863,13 +913,11 @@ LIST_SUPPORT = r"""
     }
 """
 
-WASM_LIST_DECODE = r"""
-private bool vr_list_decode (string state, out VrListItem[] items) {
+WASM_LIST_DECODE_ITEMS = r"""
+private bool vr_list_decode_items (string row_start, out VrListItem[] items) {
     items = {};
-    if (Posix.strncmp (state, VR_LIST_PREFIX, VR_LIST_PREFIX.length) != 0)
-        return false;
     VrListItem[] restored = {};
-    unowned string row = vr_tail (state, VR_LIST_PREFIX.length);
+    unowned string row = row_start;
     while (row.length != 0) {
         if (restored.length >= VR_LIST_MAX_ITEMS)
             return false;
@@ -890,18 +938,18 @@ private bool vr_list_decode (string state, out VrListItem[] items) {
 }
 """
 
-
-WASM_TEXT_SUPPORT = r"""
-private const int VR_SCALAR_MAX_TEXT_BYTES = 4096;
-
-[CCode (cname = "strndup", cheader_filename = "string.h")]
-private static extern string vr_copy_bytes (string text, size_t count);
-[CCode (cname = "strcspn", cheader_filename = "string.h")]
-private static extern size_t vr_span_until (string text, string delimiters);
-
-private static unowned string vr_tail (string text, int offset) {
-    return (string) ((char*) text + offset);
+WASM_LIST_DECODE = WASM_LIST_DECODE_ITEMS + r"""
+private bool vr_list_decode (string state, out VrListItem[] items) {
+    items = {};
+    if (Posix.strncmp (state, VR_LIST_PREFIX, VR_LIST_PREFIX.length) != 0)
+        return false;
+    return vr_list_decode_items (vr_tail (state, VR_LIST_PREFIX.length), out items);
 }
+"""
+
+
+WASM_UTF8_SUPPORT = r"""
+private const int VR_SCALAR_MAX_TEXT_BYTES = 4096;
 
 private static bool vr_valid_utf8 (string text, int max_bytes) {
     int length = text.length;
@@ -942,6 +990,17 @@ private static bool vr_valid_utf8 (string text, int max_bytes) {
     }
     return true;
 }
+"""
+
+WASM_TEXT_SUPPORT = r"""
+[CCode (cname = "strndup", cheader_filename = "string.h")]
+private static extern string vr_copy_bytes (string text, size_t count);
+[CCode (cname = "strcspn", cheader_filename = "string.h")]
+private static extern size_t vr_span_until (string text, string delimiters);
+
+private static unowned string vr_tail (string text, int offset) {
+    return (string) ((char*) text + offset);
+}
 
 private static string vr_escape (string text) {
     string escaped = "";
@@ -960,14 +1019,17 @@ private static string vr_escape (string text) {
         text = vr_tail (text, 1);
     }
 }
-"""
+""" + WASM_UTF8_SUPPORT
 
 
-def scalar_state(fields):
+def scalar_state(fields, *, state_field=None, state_version=None):
     has_string = "string" in fields.values()
-    # Keep the original format for single/multiple int and int+bool components.
-    # The field names and types identify the layout so stale state cannot be restored.
-    if has_string:
+    # Keep the original format for single/multiple int, int+bool and pure @state components.
+    # The field names, types and @state version identify the layout so stale state cannot be restored.
+    if state_field:
+        prefix = (f"valareborn-state:{state_version}:"
+                  + ",".join(f"{name}={kind}" for name, kind in fields.items()) + ":")
+    elif has_string:
         prefix = "valareborn-fields:" + ",".join(f"{name}={kind}" for name, kind in fields.items()) + ":"
     elif "bool" in fields.values():
         prefix = "valareborn-scalars:" + ",".join(f"{name}={kind}" for name, kind in fields.items()) + ":"
@@ -995,12 +1057,25 @@ def scalar_state(fields):
         browser = f"{quoted_prefix} + {browser}"
         native = f"{quoted_prefix} + {native}"
 
-    if has_string:
-        checks = "".join(
-            f"    if (this.{field} == null || !vr_valid_utf8 (this.{field}, VR_SCALAR_MAX_TEXT_BYTES))\n"
+    checks = "".join(
+        f"    if (this.{field} == null || !vr_valid_utf8 (this.{field}, VR_SCALAR_MAX_TEXT_BYTES))\n"
+        f"        return null;\n"
+        for field, kind in fields.items() if kind == "string"
+    )
+    if state_field:
+        serialize_method = (
+            f"public string? vr_serialize () {{\n"
+            f"{checks}"
+            f"    if (!vr_list_valid (this.{state_field}))\n"
             f"        return null;\n"
-            for field, kind in fields.items() if kind == "string"
+            f"    return vr_list_encode (this.{state_field}, {browser} + \"\\n\");\n"
+            f"}}"
         )
+        max_list_len = 64 * (64 + 4096 + 2)
+        max_len = (len(prefix) + sum(4102 if kind == "string" else 12 for kind in fields.values())
+                   + len(fields) + 1 + max_list_len)
+        native = f"vr_list_encode (this.{state_field}, {native} + \"\\n\")"
+    elif has_string:
         serialize_method = f"public string? vr_serialize () {{\n{checks}    return {browser};\n}}"
         max_len = len(prefix) + sum(4102 if kind == "string" else 12 for kind in fields.values()) + len(fields)
     else:
@@ -1008,7 +1083,7 @@ def scalar_state(fields):
         max_len = len(prefix) + 12 * len(fields) - 1
 
     decode = ["private bool vr_decode_ints (string state, out VrPage page) {",
-              "    page = { 0 };",
+              "    page = VrPage ();" if state_field else "    page = { 0 };",
               f"    if (state.length > {max_len})",
               "        return false;",
               "    unowned string cursor = state;"]
@@ -1047,7 +1122,20 @@ def scalar_state(fields):
         if index < len(fields) - 1:
             decode.extend(("    if (((char*) cursor)[0] != ',')", "        return false;",
                            "    cursor = (string) ((char*) cursor + 1);"))
-    if has_string:
+    if state_field:
+        decode.extend((
+            "    if (((char*) cursor)[0] != '\\n')",
+            "        return false;",
+            "    cursor = (string) ((char*) cursor + 1);",
+            "    VrListItem[] items;",
+            "    if (!vr_list_decode_items (cursor, out items))",
+            "        return false;",
+            f"    page.{state_field} = (owned) items;",
+            "    string? canonical = page.vr_serialize ();",
+            "    return canonical != null && state == canonical;",
+            "}",
+        ))
+    elif has_string:
         decode.extend((
             "    if (((char*) cursor)[0] != '\\0')",
             "        return false;",
@@ -1065,8 +1153,9 @@ def build_wasm_page(source, filename, name, mode_span, parts, bindings, code, co
     portable = portable_members(code, code_start or 0, name, state_field)
     if portable is None:
         return "", ""
-    fields, methods = portable
-    has_string = (not state_field) and ("string" in fields.values())
+    fields, methods, method_names = portable
+    has_string = "string" in fields.values()
+    combined_state = bool(state_field and fields)
     browser_source = []
     source_lines = {}
     next_line = 1
@@ -1081,16 +1170,19 @@ def build_wasm_page(source, filename, name, mode_span, parts, bindings, code, co
         browser_source.append(text)
 
     if state_field:
-        prefix = vala_string(f"valareborn-list:{state_version}\n")
         emit(LIST_ITEM.strip())
-        emit(f"private const string VR_LIST_PREFIX = {prefix};")
+        if not fields:
+            prefix = vala_string(f"valareborn-list:{state_version}\n")
+            emit(f"private const string VR_LIST_PREFIX = {prefix};")
         emit(LIST_ENCODE)
         emit(LIST_SUPPORT)
-        emit(WASM_LIST_DECODE)
+        if has_string:
+            emit(WASM_UTF8_SUPPORT)
+        emit(WASM_LIST_DECODE_ITEMS if combined_state else WASM_LIST_DECODE)
     elif has_string:
         emit(WASM_TEXT_SUPPORT)
     emit("private struct VrPage {")
-    if state_field:
+    if state_field and not fields:
         emit(f"""private VrListItem[] {state_field};
 public VrPage (owned VrListItem[] items) {{
     this.{state_field} = (owned) items;
@@ -1101,12 +1193,16 @@ public string? vr_serialize () {{
     return vr_list_encode (this.{state_field}, VR_LIST_PREFIX);
 }}""")
     else:
+        if state_field:
+            emit(f"public VrListItem[] {state_field};")
         for field, kind in fields.items():
             emit(f"public {kind} {field};")
         if not fields:
             emit("int unused;")
         else:
-            serialize_method, native_int_state, decode = scalar_state(fields)
+            serialize_method, native_int_state, decode = scalar_state(
+                fields, state_field=state_field, state_version=state_version
+            )
             emit(serialize_method)
     for method, offset in methods:
         emit(method, offset)
@@ -1128,7 +1224,12 @@ public string? vr_serialize () {{
         emit(text + after.strip("\n"), offset)
     emit("default: return false; }\n}")
     emit("public string vr_render () {")
-    for before, offset, text, after in render_statements(parts, "vr_escape", None if state_field else fields):
+    render_scalars = fields if (combined_state or not state_field) else None
+    for before, offset, text, after in render_statements(
+        parts, "vr_escape", render_scalars,
+        state_field=state_field if combined_state else None,
+        method_names=method_names if combined_state else None,
+    ):
         # The concatenation operator may precede the interpolated expression on its own line.
         statement = (before + text + after).rstrip("\n")
         if offset is not None and "\n" in statement:
@@ -1137,7 +1238,7 @@ public string? vr_serialize () {{
         emit(statement, offset)
     emit("}\n}")
     native_encoder = ""
-    if state_field:
+    if state_field and not fields:
         canonical_state = "vr_list_decode (state, out items)"
         temporary = "VrListItem[] items;"
         initial = f"""if (!vr_list_decode (state, out items))
@@ -1160,6 +1261,8 @@ public string? vr_serialize () {{
             initial = "if (!vr_decode_ints (state, out page))\n        return INVALID;"
             serialized = "page.vr_serialize ()"
             native_state = native_int_state
+            if combined_state:
+                native_encoder = LIST_ENCODE
     emit(f"""
 public bool vr_text_validate (string state) {{
     {temporary}

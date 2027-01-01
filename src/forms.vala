@@ -244,13 +244,28 @@ namespace ValaReborn {
         }
     }
 
+    /**
+     * Cross-field validation rule evaluated by FormSchema.bind() after per-field normalization.
+     * Rules may inspect normalized values on result and report targeted field errors via
+     * result.set_field_error() or global errors via result.add_form_error().
+     */
+    public delegate void FormRule (FormResult result);
+
     /** Raw input, normalized values and validation errors for one submission. */
     public class FormResult : Object {
         private FormData data;
         private HashTable<string, string> values = new HashTable<string, string> (str_hash, str_equal);
         private HashTable<string, string> errors = new HashTable<string, string> (str_hash, str_equal);
-        public string? form_error { get; set; }
-        public bool valid { get { return form_error == null && errors.size () == 0; } }
+        private GenericArray<string> global_errors = new GenericArray<string> ();
+        public string? form_error {
+            get { return global_errors.length == 0 ? null : global_errors[0]; }
+            set {
+                global_errors.remove_range (0, global_errors.length);
+                if (value != null)
+                    global_errors.add (value);
+            }
+        }
+        public bool valid { get { return global_errors.length == 0 && errors.size () == 0; } }
 
         internal FormResult (FormData data) {
             this.data = data;
@@ -259,6 +274,20 @@ namespace ValaReborn {
         public unowned string? raw (string name) { return data.lookup (name); }
         public unowned string? value (string name) { return values.lookup (name); }
         public unowned string? field_error (string name) { return errors.lookup (name); }
+
+        /** Record a global (form-level) validation error without replacing earlier ones. */
+        public void add_form_error (string message) {
+            return_if_fail (message != "" && message.validate ());
+            global_errors.add (message);
+        }
+
+        /** Return all global form-level validation errors in declaration order. */
+        public string[] get_form_errors () {
+            var copy = new string[global_errors.length];
+            for (uint i = 0; i < global_errors.length; i++)
+                copy[i] = global_errors[i];
+            return copy;
+        }
 
         public int64? integer (string name) {
             int64 number = 0;
@@ -303,7 +332,24 @@ namespace ValaReborn {
             }
         }
 
+        private class CrossRule : Object {
+            public FormRule validate;
+
+            public CrossRule (owned FormRule validate) {
+                this.validate = (owned) validate;
+            }
+        }
+
         private HashTable<string, Rule> rules = new HashTable<string, Rule> (str_hash, str_equal);
+        private GenericArray<CrossRule> form_rules = new GenericArray<CrossRule> ();
+
+        /**
+         * Register a cross-field validation rule evaluated in registration order during bind().
+         * Rules must not perform I/O or mutate the schema.
+         */
+        public void add_rule (owned FormRule rule) {
+            form_rules.add (new CrossRule ((owned) rule));
+        }
 
         public void add_text (string name, string label, int max_length = 200, bool optional = false) {
             return_if_fail (max_length > 0);
@@ -368,6 +414,8 @@ namespace ValaReborn {
                 else if (normalized != null)
                     result.set_value (name, normalized);
             });
+            for (uint i = 0; i < form_rules.length; i++)
+                form_rules[i].validate (result);
             return result;
         }
     }

@@ -878,7 +878,8 @@ var hits = articles.query ()
   uniquement les jetons alphanumériques et les protège contre les opérateurs
   FTS5 (`"`, `*`, `-`, `:`, `OR`, parenthèses) ainsi que toute injection SQL.
   `index.rebuild (database)` reconstruit l’index SQLite ou vérifie l’index
-  PostgreSQL.
+  PostgreSQL. Un `FullTextIndex` peut également être branché dans le
+  back-office d’administration via `AdminModelPolicy.enable_search (index)`.
 
 Pour préparer et contrôler une mise à niveau :
 

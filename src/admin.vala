@@ -28,6 +28,9 @@ namespace ValaReborn {
                                            AdminModelPolicy? policy = null) {
         return_if_fail (Regex.match_simple ("^/(?:[a-zA-Z0-9_-]+/)+\\z", path));
         return_if_fail (auth.covers (path));
+        return_if_fail (policy == null || policy.search_index == null || policy.search_index.model == model);
+        if (policy != null && policy.bound_model == null)
+            policy.bound_model = model;
         var create_schema = new FormSchema ();
         foreach (var field in model.get_columns ())
             create_schema.add_model_field ("field_" + field.name, field);
@@ -69,20 +72,27 @@ namespace ValaReborn {
 
     internal class AdminListQuery : Object {
         public string? offset;
+        public string search = "";
         public string related_id = "";
         public string column = "";
         public string value = "";
         public string order = "id";
+        public bool explicit_order = false;
         public string direction = "desc";
 
         public AdminListQuery (HashTable<string, string>? query) {
             if (query == null)
                 return;
             offset = query.lookup ("offset");
+            search = query.lookup ("q") ?? "";
             related_id = query.lookup ("related_id") ?? "";
             column = query.lookup ("column") ?? "";
             value = query.lookup ("value") ?? "";
-            order = query.lookup ("order") ?? "id";
+            string? raw_order = query.lookup ("order");
+            if (raw_order != null && raw_order != "") {
+                order = raw_order;
+                explicit_order = true;
+            }
             direction = query.lookup ("direction") ?? "desc";
         }
     }
@@ -168,12 +178,10 @@ namespace ValaReborn {
         foreach (var field in fields)
             columns += field.name;
 
-        MembershipFilter[] memberships = {};
+        int64 related_target_id = 0;
         if (relation != null && query.related_id != "") {
-            int64 target_id;
-            if (!parse_decimal (query.related_id, out target_id) || target_id <= 0)
+            if (!parse_decimal (query.related_id, out related_target_id) || related_target_id <= 0)
                 throw new DatabaseError.INVALID_VALUE ("Identifiant de filtre invalide");
-            memberships += new MembershipFilter (relation, target_id);
         }
         if ((query.column != "" && !(query.column in columns)) || !(query.order in columns))
             throw new DatabaseError.INVALID_VALUE ("Colonne inconnue");
@@ -182,9 +190,22 @@ namespace ValaReborn {
         if (!query.value.validate ())
             throw new DatabaseError.INVALID_VALUE ("Valeur de filtre invalide");
 
+        FullTextIndex? search_index = policy.search_index;
+        if (search_index != null && !query.search.validate ())
+            throw new DatabaseError.INVALID_VALUE ("Requête de recherche invalide");
+        bool search_active = search_index != null && query.search.strip () != "";
+
         Filter[] filters = visible;
         if (query.column != "" && query.value != "")
             filters += new EqualFilter (query.column, query.value);
+
+        var q_builder = model.query ().where (filters);
+        if (relation != null && related_target_id > 0)
+            q_builder = q_builder.with_membership (relation, related_target_id);
+        if (search_active)
+            q_builder = q_builder.search (search_index, query.search);
+        if (!search_active || query.explicit_order)
+            q_builder = q_builder.order (query.order, query.direction == "desc");
 
         var csv = new StringBuilder ();
         for (int i = 0; i < columns.length; i++) {
@@ -198,8 +219,7 @@ namespace ValaReborn {
         int remaining = policy.csv_max_rows;
         while (remaining > 0) {
             int batch_size = int.min (1000, remaining);
-            var batch = model.list_with_memberships_where (database, memberships, {}, batch_size, exported,
-                filters, query.order, query.direction == "desc");
+            var batch = q_builder.limit (batch_size).offset (exported).list (database);
             for (uint r = 0; r < batch.length; r++) {
                 var row = batch[r];
                 for (int c = 0; c < columns.length; c++) {
@@ -573,15 +593,13 @@ namespace ValaReborn {
         var choices = new GenericArray<Row> ();
         int relation_label_index = 0;
         string related_id = "";
-        MembershipFilter[] memberships = {};
+        int64 related_target_id = 0;
         if (relation != null) {
             related_id = query.related_id;
             if (related_id != "") {
-                int64 target_id;
-                if (!parse_decimal (related_id, out target_id) || target_id <= 0)
+                if (!parse_decimal (related_id, out related_target_id) || related_target_id <= 0)
                     throw new DatabaseError.INVALID_VALUE ("Identifiant de filtre invalide");
-                related_id = target_id.to_string ();
-                memberships += new MembershipFilter (relation, target_id);
+                related_id = related_target_id.to_string ();
             }
             relation_label_index = admin_relation_label_index (relation.target.get_columns ());
             choices = admin_many_choices (database, relation);
@@ -590,6 +608,11 @@ namespace ValaReborn {
             admin_create_form (html, path, fields, session, choices, relation_label_index,
                 relation != null ? relation_label : null);
         html.append ("<h2>Enregistrements</h2>");
+        FullTextIndex? search_index = policy == null ? null : policy.search_index;
+        string search = search_index == null ? "" : query.search;
+        if (search_index != null && !search.validate ())
+            throw new DatabaseError.INVALID_VALUE ("Requête de recherche invalide");
+        bool search_active = search_index != null && search.strip () != "";
         string column = query.column;
         string value = query.value;
         string order = query.order;
@@ -620,8 +643,14 @@ namespace ValaReborn {
         Filter[] filters = visible;
         if (column != "" && value != "")
             filters += new EqualFilter (column, value);
-        var rows = model.list_with_memberships_where (database, memberships, columns[base_count:columns.length], 21, offset,
-            filters, order, direction == "desc");
+        var q_builder = model.query ().where (filters).select (columns[base_count:columns.length]);
+        if (relation != null && related_target_id > 0)
+            q_builder = q_builder.with_membership (relation, related_target_id);
+        if (search_active)
+            q_builder = q_builder.search (search_index, search);
+        if (!search_active || query.explicit_order)
+            q_builder = q_builder.order (order, direction == "desc");
+        var rows = q_builder.limit (21).offset (offset).list (database);
         uint page_size = uint.min (rows.length, 20);
         var links = new HashTable<string, GenericArray<Row>> (str_hash, str_equal);
         if (relation != null) {
@@ -642,15 +671,28 @@ namespace ValaReborn {
             }
         }
         admin_filter (html, path, columns, labels, column, value, order, direction,
-            relation == null ? null : relation_label, choices, relation_label_index, related_id);
+            relation == null ? null : relation_label, choices, relation_label_index, related_id,
+            search_index != null, search, query.explicit_order);
         if (policy != null && policy.csv_export) {
             var export_query = new StringBuilder ();
-            if (column != "" && value != "")
-                export_query.append_printf ("column=%s&amp;value=%s&amp;",
+            if (search_index != null && search != "")
+                export_query.append ("q=" + Uri.escape_string (search, null, false));
+            if (column != "" && value != "") {
+                if (export_query.len > 0)
+                    export_query.append ("&amp;");
+                export_query.append_printf ("column=%s&amp;value=%s",
                     Uri.escape_string (column), Uri.escape_string (value, null, false));
-            if (related_id != "")
-                export_query.append_printf ("related_id=%s&amp;", related_id);
-            export_query.append_printf ("order=%s&amp;direction=%s", Uri.escape_string (order), direction);
+            }
+            if (related_id != "") {
+                if (export_query.len > 0)
+                    export_query.append ("&amp;");
+                export_query.append ("related_id=" + related_id);
+            }
+            if (!search_active || query.explicit_order) {
+                if (export_query.len > 0)
+                    export_query.append ("&amp;");
+                export_query.append_printf ("order=%s&amp;direction=%s", Uri.escape_string (order), direction);
+            }
             html.append_printf ("<p><a href=\"%sexport.csv?%s\" data-vr-full-load>Exporter en CSV</a></p>",
                 path, export_query.str);
         }
@@ -712,15 +754,21 @@ namespace ValaReborn {
             if (update || remove)
                 html.append ("</form>");
         }
-        var page_query = column == "" || value == "" ? "" : "&amp;column=" + Uri.escape_string (column)
-            + "&amp;value=" + Uri.escape_string (value, null, false);
+        var page_query = new StringBuilder ();
+        if (search_index != null && search != "")
+            page_query.append ("&amp;q=" + Uri.escape_string (search, null, false));
+        if (column != "" && value != "") {
+            page_query.append ("&amp;column=" + Uri.escape_string (column));
+            page_query.append ("&amp;value=" + Uri.escape_string (value, null, false));
+        }
         if (related_id != "")
-            page_query += "&amp;related_id=" + related_id;
-        page_query += "&amp;order=" + Uri.escape_string (order) + "&amp;direction=" + direction;
+            page_query.append ("&amp;related_id=" + related_id);
+        if (!search_active || query.explicit_order)
+            page_query.append ("&amp;order=" + Uri.escape_string (order) + "&amp;direction=" + direction);
         if (offset > 0)
-            html.append_printf ("<a href=\"?offset=%d%s\">Précédent</a> ", int.max (offset - 20, 0), page_query);
+            html.append_printf ("<a href=\"?offset=%d%s\">Précédent</a> ", int.max (offset - 20, 0), page_query.str);
         if (rows.length > 20 && offset <= int.MAX - 40)
-            html.append_printf ("<a href=\"?offset=%d%s\">Suivant</a>", offset + 20, page_query);
+            html.append_printf ("<a href=\"?offset=%d%s\">Suivant</a>", offset + 20, page_query.str);
         if (policy == null)
             admin_relation_options (html, database, fields, session);
         return admin_document (html.str);
@@ -729,9 +777,13 @@ namespace ValaReborn {
     private static void admin_filter (StringBuilder html, string path, string[] columns, string[] labels,
                                       string column, string value, string order, string direction,
                                       string? relation_label, GenericArray<Row> choices, int label_index,
-                                      string related_id) {
-        html.append_printf ("<form method=\"get\" action=\"%s\"><label>Colonne à filtrer "
-            + "<select name=\"column\"><option value=\"\">Toutes</option>", path);
+                                      string related_id, bool search_enabled = false, string search = "",
+                                      bool explicit_order = false) {
+        html.append_printf ("<form method=\"get\" action=\"%s\">", path);
+        if (search_enabled)
+            html.append_printf ("<label>Rechercher <input type=\"search\" name=\"q\" value=\"%s\"></label>",
+                Markup.escape_text (search));
+        html.append ("<label>Colonne à filtrer <select name=\"column\"><option value=\"\">Toutes</option>");
         admin_column_options (html, columns, labels, column);
         html.append_printf ("</select></label><label>Valeur exacte <input name=\"value\" value=\"%s\"></label>",
             Markup.escape_text (value));
@@ -750,7 +802,13 @@ namespace ValaReborn {
             html.append ("</select></label>");
         }
         html.append ("<label>Trier par <select name=\"order\">");
-        admin_column_options (html, columns, labels, order);
+        if (search_enabled) {
+            html.append_printf ("<option value=\"\"%s>Pertinence / Par défaut</option>",
+                !explicit_order ? " selected" : "");
+            admin_column_options (html, columns, labels, explicit_order ? order : "");
+        } else {
+            admin_column_options (html, columns, labels, order);
+        }
         html.append_printf ("</select></label><label>Sens <select name=\"direction\">"
             + "<option value=\"desc\"%s>Décroissant</option><option value=\"asc\"%s>Croissant</option>"
             + "</select></label><button>Filtrer</button> <a href=\"%s\">Effacer</a></form>",

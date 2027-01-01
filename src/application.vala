@@ -648,6 +648,7 @@ namespace ValaReborn {
                     return;
                 }
                 if (active_circuits.length + pending.size () >= MAX_CIRCUITS) {
+                    route.record_rejection ();
                     connection.close (1011, "Serveur occupé");
                     return;
                 }

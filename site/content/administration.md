@@ -95,6 +95,34 @@ politique ; un seul identifiant hors périmètre annule tout le lot avec `403`.
 Chaque ligne modifiée reçoit sa propre entrée `bulk:<nom>` dans `vr_admin_audit`.
 La démo expose cette intégration sur `/admin/taches-politique/` et `/api/politique/taches/`.
 
+## Rechercher en plein texte dans l’administration (opt-in)
+
+Pour activer la recherche plein texte SQL (`FullTextIndex`) sur un modèle monté
+avec `AdminModelPolicy`, appelez `policy.enable_search (index)` en fournissant
+un index déclaré sur ce même modèle :
+
+```vala
+var tasks_fts = new FullTextIndex (tasks, "tasks_fts", { "title" });
+var tasks_policy = shared_policy.for_admin (tasks, true);
+tasks_policy.enable_search (tasks_fts);
+tasks_policy.enable_csv_export ();
+mount_admin_with_policy (app, "/admin/taches-politique/", database, tasks, auth, tasks_policy);
+```
+
+- L’interface ajoute un champ `<input type="search" name="q">` au formulaire de
+  filtre.
+- La recherche `q` se combine avec les filtres exacts (`column`/`value`), le
+  filtre de relation many-to-many (`related_id`), le périmètre par
+  enregistrement (`AdminModelPolicy` / `AccessPolicy`), la pagination (`offset`)
+  et l’export CSV (`export.csv?q=...` et `?export=csv&q=...`).
+- Lorsque `q` est non vide et qu’aucun tri explicite n’est demandé, les
+  résultats sont classés par **pertinence** (`rank` SQLite FTS5 / `ts_rank_cd`
+  PostgreSQL) ; choisir une colonne dans `order`/`direction` reprend la main.
+- La saisie est automatiquement assainie par `FullTextIndex.sanitize_query`
+  (aucune erreur FTS5 sur `"`, `*`, `-`, `:`, `OR` ou parenthèses, aucune
+  injection SQL) et soumise à la permission `<table_name>.view`. La démo active
+  cette option sur `/admin/taches-politique/` (migration additive `12`).
+
 ## Exporter en CSV de façon sécurisée (opt-in)
 
 L’export CSV est désactivé par défaut (`404`). Pour l’activer sur un modèle
@@ -109,9 +137,10 @@ mount_admin_with_policy (app, "/admin/taches-politique/", database, tasks, auth,
 
 Les routes `GET <chemin>export.csv` et `GET <chemin>?export=csv` :
 
-- vérifient la session administrateur, la permission `<table_name>.view`, les
-  filtres actifs (`column`, `value`, `related_id`, `order`, `direction`) ainsi
-  que le périmètre par enregistrement (`AdminModelPolicy` / `AccessPolicy`) ;
+- vérifient la session administrateur, la permission `<table_name>.view`, la
+  recherche plein texte `q`, les filtres actifs (`column`, `value`,
+  `related_id`, `order`, `direction`) ainsi que le périmètre par enregistrement
+  (`AdminModelPolicy` / `AccessPolicy`) ;
 - encodent en UTF-8 RFC 4180 (`text/csv; charset=utf-8`, fins de ligne `CRLF`)
   avec `Content-Disposition: attachment; filename="<table>.csv"`,
   `Cache-Control: no-store` et `X-Content-Type-Options: nosniff` ;

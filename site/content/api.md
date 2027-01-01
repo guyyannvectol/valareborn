@@ -6,7 +6,7 @@ Tous ces types appartiennent à l’espace de noms `ValaReborn`. Le build Meson 
 | --- | --- |
 | `Application()` | Initialise le serveur, le runtime et la feuille de style par défaut. |
 | `add_page(path, title, factory, mode = null, exportable = false)` | Enregistre une route exacte ; `PageFactory` est un délégué qui retourne un `Mount`. |
-| `add_private_circuit(scope, db, executor, load)`, `add_authorized_private_circuit(scope, db, executor, policy, resource, view_action, event_action, load)`, `respond_private_page(message, title, root, scope)`, `format_private_circuit_metrics()` | Expérimental : reprise SQL pour compte vérifié. Autoriser la requête HTTP avant le rendu. `add_authorized_private_circuit` partage une `AccessPolicy` à la connexion et sur chaque événement. `format_private_circuit_metrics()` expose les compteurs et histogrammes Prometheus (transactions, rendu sous verrou, durée totale, conflits et rejets). |
+| `add_private_circuit(scope, db, executor, load)`, `add_authorized_private_circuit(scope, db, executor, policy, resource, view_action, event_action, load)`, `respond_private_page(message, title, root, scope)`, `format_private_circuit_metrics()` | Reprise SQL stable pour compte vérifié. Autoriser la requête HTTP avant le rendu. `add_authorized_private_circuit` partage une `AccessPolicy` à la connexion et sur chaque événement. `format_private_circuit_metrics()` expose les compteurs et histogrammes Prometheus (transactions, rendu sous verrou, durée totale, conflits et rejets). |
 | `enable_circuit_recovery(redis, deployment, ttl_seconds = 1800)`, `add_resumable_page(path, title, factory, mode = null)` | Active la [reprise Redis](/docs/deploiement/#activer-la-reprise-d-une-page-publique) par page publique. La fabrique doit reconstruire le même arbre, ses composants serveur sérialisent leur état en UTF-8 et leurs gestionnaires ne produisent aucun effet externe. |
 | `add_asset(path, content_type, bytes)` | Enregistre des `GLib.Bytes` comme ressource servie et exportable. |
 | `add_handler(path, handler)` | Enregistre une réponse HTTP, via `Soup.ServerCallback`. |
@@ -66,7 +66,7 @@ Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/do
 | --- | --- |
 | `AdminAuth` | `AdminAuth(app, store, path)`, `AdminAuth.with_executor(...)`, `AdminAuth.session_token(message)`, `login_limiter`. |
 | `mount_admin` | `mount_admin(app, path, database, model, auth)`, `mount_admin_with_relation(...)`, `mount_admin_with_relation_and_policy(...)` au niveau du namespace. |
-| `mount_admin_with_policy`, `AdminModelPolicy`, `AdminBulkAction`, `AdminAudit` | Monter une administration avec des filtres par action, des actions groupées atomiques vérifiées par enregistrement (`add_bulk_action`, `AdminBulkAction.delete`), l’export CSV sécurisé opt-in (`enable_csv_export(max_rows = 10000)`, `csv_export`, `csv_max_rows`, `AdminModelPolicy.escape_csv_cell(value)`) et le journal `AdminAudit` (`migration(version)`, `correlation_migration(version)`, `record(...)`, `list(..., correlation_id = null)`). |
+| `mount_admin_with_policy`, `AdminModelPolicy`, `AdminBulkAction`, `AdminAudit` | Monter une administration avec des filtres par action, des actions groupées atomiques vérifiées par enregistrement (`add_bulk_action`, `AdminBulkAction.delete`), la recherche plein texte opt-in (`enable_search(index)`, `search_index`), l’export CSV sécurisé opt-in (`enable_csv_export(max_rows = 10000)`, `csv_export`, `csv_max_rows`, `AdminModelPolicy.escape_csv_cell(value)`) et le journal `AdminAudit` (`migration(version)`, `correlation_migration(version)`, `record(...)`, `list(..., correlation_id = null)`). |
 | `AccessPolicy`, `AccessPrincipal`, `PrincipalKind` | Politique d’autorisation transversale partagée entre routes HTTP (`guard_route`, `can_access_record`), circuits privés (`add_authorized_private_circuit`) et administration (`for_admin`). |
 | `PublicAccountMailer` | `PublicAccountMailer(executable, sender)`, `send_verification(email, code)`, `send_reset(email, code)` en asynchrone. |
 | `AuthStore` | `AuthStore(database)`, `migration(version)` (statique), `bootstrap_admin(username, password)`, `create_account(username, password)`, `set_permission(username, permission, granted)`. |
@@ -82,7 +82,9 @@ Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/do
 | Type | Membres |
 | --- | --- |
 | `FormData` | `FormData.memory()`, `set_value(name, value)`, `read(message, out status)`, `read_with_encodings(message, allowed, out status)`, `read_with_limit(message, allowed, max_bytes, out status)`, `lookup(name)`, `lookup_file(name)`, `get_names()`, `get_file_names()`. |
-| `FormSchema` | `add_text(...)`, `add_integer(...)`, `add_boolean(...)`, `add_model_field(name, field)`, `validate_field(name, raw, out normalized)`, `bind(data)`. |
+| `FormSchema` | `add_text(...)`, `add_integer(...)`, `add_boolean(...)`, `add_model_field(name, field)`, `add_rule(rule)`, `validate_field(name, raw, out normalized)`, `bind(data)`. |
+| `FormRule` | Délégué `(FormResult result)` évalué après la normalisation par champ pour les règles de validation croisée multi-champs. |
+| `FormResult` | `raw(name)`, `value(name)`, `integer(name)`, `boolean(name)`, `field_error(name)`, `set_field_error(name, message)`, `form_error`, `add_form_error(message)`, `get_form_errors()`, `valid`. |
 | `FormEncoding` | `URL_ENCODED`, `MULTIPART`, `JSON` (options combinables). |
 | `FormFile` | `filename`, `content_type`, `bytes`. |
 
@@ -151,4 +153,4 @@ Voir [Channels et Redis](/docs/channels/) pour les limites et le cycle de vie du
 
 ## Stabilité des API et politique de dépréciation (v1.0.0)
 
-Dans **ValaReborn 1.0.0** et la série `1.x`, l’ensemble des signatures générées dans `valareborn.vapi` est gelé sous **SemVer 2.0.0** (à l’exception des API explicitement annotées *expérimental*, comme les circuits privés SQL). En série `1.x`, les évolutions sont rétrocompatibles et les migrations de tables système restent additives ; toute API remplacée est marquée `[Version (deprecated = true)]`, documentée dans les notes de version et maintenue jusqu’à `2.0.0` (au moins deux versions mineures et six mois). Les constructeurs sans paramètre non initialisés sur `Database`, `AccessPrincipal` et `SchemaColumn` ont été retirés avant le gel 1.0.0.
+Dans **ValaReborn 1.0.0** et la série `1.x`, l’ensemble des signatures générées dans `valareborn.vapi` est gelé sous **SemVer 2.0.0** (y compris les circuits privés SQL, promus au statut stable en `1.7.0`). En série `1.x`, les évolutions sont rétrocompatibles et les migrations de tables système restent additives ; toute API remplacée est marquée `[Version (deprecated = true)]`, documentée dans les notes de version et maintenue jusqu’à `2.0.0` (au moins deux versions mineures et six mois). Les constructeurs sans paramètre non initialisés sur `Database`, `AccessPrincipal` et `SchemaColumn` ont été retirés avant le gel 1.0.0.
