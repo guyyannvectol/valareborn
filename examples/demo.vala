@@ -702,6 +702,12 @@ private void admin (ValaReborn.Application app) throws Error {
             request.respond (500, "application/json", "{\"error\":\"Erreur SQL\"}");
         }
     }).use (shared_policy.guard_route (request => resolve_admin_principal (request), "tasks", "view"));
+    // Include notes in the scoped read. A second unfiltered lookup could
+    // otherwise observe a task reassigned to another project.
+    var task_details = new Model.with_fields ("tasks", "Tâches", {
+        new TextField ("title", "Titre"), new BooleanField ("done", "Terminée"),
+        new ForeignKey ("project_id", "Projet", projects, true), new TextField.optional ("notes", "Notes")
+    });
     app.add_route ("/api/politique/taches/{id}/", { "GET" }, request => {
         try {
             int64 task_id;
@@ -709,17 +715,14 @@ private void admin (ValaReborn.Application app) throws Error {
                 request.respond (400, "application/json", "{\"error\":\"Identifiant invalide\"}");
                 return;
             }
-            if (!shared_policy.can_access_record (database, request.principal, tasks, "view", task_id)) {
+            var scope = shared_policy.scope_for (request.principal, "tasks", "view");
+            var row = scope == null ? null : task_details.query ().where (scope)
+                .filter (new Filter ("id", task_id.to_string ())).first (database);
+            if (row == null) {
                 request.respond (403, "application/json", "{\"error\":\"Accès refusé\"}");
                 return;
             }
-            var row = tasks.query ().filter (new Filter ("id", task_id.to_string ())).first (database);
-            if (row == null) {
-                request.respond (404, "application/json", "{\"error\":\"Introuvable\"}");
-                return;
-            }
-            var note_rows = database.query ("SELECT notes FROM tasks WHERE id = $1", { task_id.to_string () });
-            string? note = note_rows.length == 0 ? null : note_rows[0].get (0);
+            string? note = row.get (4);
             string body = "{\"id\":%" + int64.FORMAT + ",\"done\":%s,\"notes\":%s}";
             request.respond (200, "application/json; charset=utf-8", body.printf (
                 task_id, row.get_boolean (2) == true ? "true" : "false",
@@ -736,13 +739,15 @@ private void admin (ValaReborn.Application app) throws Error {
                 request.respond (400, "application/json", "{\"error\":\"Identifiant invalide\"}");
                 return;
             }
-            if (!shared_policy.can_access_record (database, request.principal, tasks, "update", task_id)) {
-                request.respond (403, "application/json", "{\"error\":\"Accès refusé\"}");
-                return;
-            }
             string key = "confirm-task-" + task_id.to_string ();
             int64? job_id = null;
+            bool authorized = false;
             database.transaction (conn => {
+                if ((Environment.get_variable ("VR_DATABASE_URL") ?? "") != "")
+                    conn.query ("SELECT id FROM tasks WHERE id=$1 FOR UPDATE", { task_id.to_string () });
+                authorized = shared_policy.can_access_record (conn, request.principal, tasks, "update", task_id);
+                if (!authorized)
+                    return;
                 conn.query ("UPDATE tasks SET done = 1 WHERE id = $1", { task_id.to_string () });
                 try {
                     job_id = JobQueue.enqueue (conn, "confirm_task",
@@ -752,6 +757,10 @@ private void admin (ValaReborn.Application app) throws Error {
                     throw new DatabaseError.INVALID_VALUE (error.message);
                 }
             });
+            if (!authorized) {
+                request.respond (403, "application/json", "{\"error\":\"Accès refusé\"}");
+                return;
+            }
             bool deduplicated = job_id == null;
             int64 resolved_id = job_id ?? (JobQueue.find_by_key (database, "confirm_task", key)?.id ?? 0);
             string job_json = "{\"job_id\":%" + int64.FORMAT + ",\"deduplicated\":%s}";

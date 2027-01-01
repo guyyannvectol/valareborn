@@ -53,6 +53,30 @@ def saturation(env, number, root):
         expect_status(waiting, 200)
 
 
+def reassign_during_confirmation(dsn, alice, task):
+    """The row changes owner while the HTTP transaction waits for its lock."""
+    command = ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-d", dsn]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as db:
+        def statement(sql):
+            db.stdin.write(sql + ";\nSELECT 'ready';\n")
+            db.stdin.flush()
+            assert db.stdout.readline().strip() == "ready"
+
+        number = int(alice.origin.rsplit(":", 1)[1])
+        try:
+            statement(f"BEGIN; UPDATE tasks SET project_id=(SELECT id FROM projects WHERE title='bob') WHERE id={int(task)}")
+            with connect(number) as sock:
+                send_request(sock, number, API + task + "/confirmer/", cookie(alice, "vr_session"), {})
+                expect_waiting(sock)
+                statement("COMMIT")
+                expect_status(sock, 403)
+            alice.request(API + task + "/", 403, headers=session_bearer(alice))
+            statement(f"UPDATE tasks SET project_id=(SELECT id FROM projects WHERE title='alice') WHERE id={int(task)}")
+        finally:
+            db.communicate(timeout=5)
+            assert db.returncode == 0
+
+
 def run(directory):
     binary = sys.argv[1]
     previous = os.getenv("VR_GROUPS_PREVIOUS", binary)
@@ -111,6 +135,9 @@ def run(directory):
             assert "Commande alice" in body and "Commande bob" not in body, url
         alice.request(API + bob_id + "/", 403, headers=session_bearer(alice))
         alice.request(API + alice_id + "/", headers=session_bearer(alice))
+        alice.request(API + bob_id + "/confirmer/", 403, {}, headers=session_bearer(alice))
+        if dsn:
+            reassign_during_confirmation(dsn, alice, alice_id)
         for task, action, code in [(bob_id, "mark_done", 403), (alice_id, "bulk_delete", 403),
                                    (alice_id, "mark_done", 303)]:
             alice.submit(POLICY, "bulk", code, bulk_action=action, **{"selected_" + task: "1"})
