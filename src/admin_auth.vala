@@ -8,6 +8,7 @@ namespace ValaReborn {
         private string logout;
         private AuthStore store;
         public RateLimiter? login_limiter { get; set; }
+        internal string? sessions_path { get; set; default = null; }
         internal DatabaseExecutor? executor { get; private set; }
         internal Database database { get { return store.database; } }
 
@@ -64,6 +65,10 @@ namespace ValaReborn {
 
         internal void require_login (Soup.ServerMessage message) { admin_redirect (message, login); }
 
+        internal void clear_session_cookie (Application app, Soup.ServerMessage message) {
+            set_cookie (app, message, SESSION_COOKIE, "", home, 0);
+        }
+
         internal void permission_denied (Soup.ServerMessage message, AccountSession session) {
             var html = new StringBuilder ();
             append_navigation (html, session);
@@ -72,8 +77,10 @@ namespace ValaReborn {
         }
 
         internal void append_navigation (StringBuilder html, AccountSession session) {
-            html.append_printf ("<nav><a href=\"/\">Accueil</a><a href=\"%s\">Administration</a></nav>"
-                + "<form method=\"post\" action=\"%s\">", home, logout);
+            html.append_printf ("<nav><a href=\"/\">Accueil</a><a href=\"%s\">Administration</a>", home);
+            if (sessions_path != null)
+                html.append_printf ("<a href=\"%s\">Mes sessions</a>", Markup.escape_text (sessions_path));
+            html.append_printf ("</nav><form method=\"post\" action=\"%s\">", logout);
             append_csrf (html, session.csrf_token);
             html.append_printf ("<button>Se déconnecter</button> <span>%s</span></form>",
                 Markup.escape_text (session.username));

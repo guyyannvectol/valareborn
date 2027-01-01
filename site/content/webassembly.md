@@ -57,20 +57,23 @@ build de cette page n’utilise aucun outil WebAssembly.
   `{{ champ.to_string () }}` (`int` ou `bool`),
   `{{ ready ? "Prête" : "En cours" }}` (deux textes littéraux sans séquences
   d’échappement, échappés HTML sur le serveur et dans le navigateur),
-  des conditions `@if booléen` / `@if !booléen`, des comparaisons simples
-  d’entiers (`@if champ > 0`, `@if champ == 0`, `@if champ != 0`, `@if champ >= 3`,
-  `@if champ <= 10`, etc., entre un champ `int` et une constante entière littérale)
-  et `@if texte != ""` / `@if texte == ""` avec `@else` / `@endif`, ainsi que les
-  liaisons `@onclick`, `@onsubmit` et `@bind` / `@bind:input` / `@bind:after`
-  (sur `<input>`, `<textarea>` — y compris saisies multilignes UTF-8 — et
-  `<select>` vers un champ `string`, ou `<input type="checkbox">` vers un champ
-  `bool`). Avec plusieurs champs ou des champs `string`, la sérialisation
-  canonique (`valareborn-ints:...`, `valareborn-scalars:...` ou
-  `valareborn-fields:...` préfixé par longueur en octets UTF-8) lie le format
-  aux noms et types déclarés : renommer ou réordonner les champs rejette
-  proprement l’ancien état. La route `/preparation-parite/` vérifie la parité
-  HTML octet pour octet entre `InteractiveServer`, `InteractiveWebAssembly` et
-  `InteractiveAuto`.
+  des conditions `@if booléen` / `@if !booléen`, des comparaisons entières entre
+  deux opérandes (`int`, `<state>.length` ou constante entière 32 bits :
+  `@if packed > 0`, `@if packed < target`, `@if packed == target`), des
+  comparaisons de chaînes contre un littéral simple sûr (`@if priority == "express"`,
+  `@if status != "brouillon"`, `@if texte != ""`), ainsi que des combinaisons
+  logiques plates `&&` ou `||` (par exemple `@if packed > 0 && packed < target`
+  ou `@if priority == "express" || ready`, sans mélanger `&&` et `||` dans la
+  même condition) avec `@else` / `@endif`, ainsi que les liaisons `@onclick`,
+  `@onsubmit` et `@bind` / `@bind:input` / `@bind:after` (sur `<input>`,
+  `<textarea>` — y compris saisies multilignes UTF-8 — et `<select>` vers un
+  champ `string`, ou `<input type="checkbox">` vers un champ `bool`). Avec
+  plusieurs champs ou des champs `string`, la sérialisation canonique
+  (`valareborn-ints:...`, `valareborn-scalars:...` ou `valareborn-fields:...`
+  préfixé par longueur en octets UTF-8) lie le format aux noms et types
+  déclarés : renommer ou réordonner les champs rejette proprement l’ancien état.
+  La route `/preparation-parite/` vérifie la parité HTML octet pour octet entre
+  `InteractiveServer`, `InteractiveWebAssembly` et `InteractiveAuto`.
 - `@state items v1` déclare un tableau mutable `VrListItem[] items`,
   initialement vide (`id` et `text`, deux `string`). Le nom de collection est
   un identifiant Vala ; la version comporte 1 à 32 caractères parmi `A–Z`,

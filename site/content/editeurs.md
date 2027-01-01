@@ -25,9 +25,9 @@ Vérifiez que `command -v vala-language-server`, `valac --version` et `meson --v
 
 ### Pages ValaReborn (`.vr`)
 
-Avec ValaReborn 1.8.0, téléchargez
-[ValaReborn Pages 1.3.0 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.8.0/valareborn-pages-1.3.0.vsix)
-([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.8.0/valareborn-pages-1.3.0.vsix.sha256)).
+Avec ValaReborn 1.9.0, téléchargez
+[ValaReborn Pages 1.4.0 (`.vsix`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.9.0/valareborn-pages-1.4.0.vsix)
+([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.9.0/valareborn-pages-1.4.0.vsix.sha256)).
 Pour une ancienne version, utilisez le VSIX fourni dans ses
 [fichiers de publication](https://github.com/guyyannvectol/valareborn/releases).
 Dans VSCodium, ouvrez la vue **Extensions** → **…** → **Installer à partir
@@ -35,7 +35,7 @@ de VSIX…**, puis sélectionnez le fichier téléchargé. Vous pouvez aussi
 l’installer depuis un terminal :
 
 ```sh
-codium --install-extension /chemin/vers/valareborn-pages-1.3.0.vsix
+codium --install-extension /chemin/vers/valareborn-pages-1.4.0.vsix
 valareborn new mon-app
 codium mon-app
 ```
@@ -90,7 +90,7 @@ Pour fabriquer le `.vsix` depuis les sources, avec Node.js 22+ et Python 3 :
 cd editors/vscodium
 npm ci
 mkdir -p ../../dist
-npm run package -- --out ../../dist/valareborn-pages-1.3.0.vsix
+npm run package -- --out ../../dist/valareborn-pages-1.4.0.vsix
 ```
 
 ### Fichiers Vala (`.vala`)

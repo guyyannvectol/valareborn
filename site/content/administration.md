@@ -172,6 +172,32 @@ mount_admin_audit (app, "/admin/audit/", database, auth, "vr_admin_audit.view", 
   anti-injection de formules (`AdminModelPolicy.escape_csv_cell`). La démo
   monte cette vue sur `/admin/audit/`.
 
+## Gérer ses sessions actives dans le back-office
+
+Pour permettre à tout compte administrateur authentifié de consulter et révoquer
+ses propres sessions depuis l’interface, montez `mount_admin_sessions` sous le
+préfixe protégé par `AdminAuth` :
+
+```vala
+mount_admin_sessions (app, "/admin/sessions/", database, auth, true);
+```
+
+- Aucune permission supplémentaire n’est requise : chaque utilisateur connecté
+  ne voit et ne peut révoquer que **ses propres** sessions (isolation stricte
+  inter-comptes ; une tentative sur l’identifiant d’un autre compte renvoie `404`).
+- `GET`/`HEAD` affiche l’identifiant opaque `SessionInfo.id`, les horodatages
+  UTC de création et d’expiration et le badge **Session courante** sans jamais
+  exposer le jeton ni son hash, avec `Cache-Control: no-store` et
+  `X-Frame-Options: DENY`.
+- `POST` exige la même origine et le jeton CSRF courant : `action=revoke`
+  révoque une session précise (si la session courante est révoquée, le cookie
+  `vr_session` est effacé et l’utilisateur est redirigé vers la connexion) ;
+  `action=revoke_others` révoque toutes les autres sessions du compte.
+- Le paramètre facultatif `audit = true` (par défaut `false`) journalise chaque
+  révocation dans `vr_admin_audit` (`model = "vr_sessions"`), corrélée par
+  `X-Request-ID`. La démo monte cette page sur `/admin/sessions/` et ajoute le
+  lien **Mes sessions** dans la barre de navigation de l’admin.
+
 ## Exécuter les lectures hors de la boucle serveur
 
 `AdminAuth.with_executor` permet aux listes, aux écritures des formulaires, à la connexion et à la déconnexion de s’exécuter dans des threads de travail avec leur propre connexion SQL. Dans la démo, cela est activé par défaut. Une file pleine renvoie `503` et `Retry-After: 1`. Si un formulaire de modèle est refusé avant exécution, la saisie et les relations sont conservées et le bouton **Réessayer** permet de les resoumettre après ce délai. Consultez [la configuration](/docs/configuration/) pour ajuster les travailleurs et la taille de file.

@@ -51,6 +51,7 @@ namespace ValaReborn {
         public string default_language { get; set; default = "fr"; }
         public StructuredLogger? logger { get; set; }
         public SecurityHeaders? security_headers { get; set; }
+        public TrustedProxies? trusted_proxies { get; set; }
         public bool accept_incoming_request_id { get; set; default = true; }
         public uint bound_port { get { return listening_port; } }
         public string? local_url {
@@ -622,7 +623,9 @@ namespace ValaReborn {
         }
 
         internal bool uses_https (Soup.ServerMessage message) {
-            return message.get_uri ().get_scheme () == "https" || (origin != null && origin.has_prefix ("https://"));
+            if (message.get_uri ().get_scheme () == "https" || (origin != null && origin.has_prefix ("https://")))
+                return true;
+            return trusted_proxies != null && trusted_proxies.is_https (message);
         }
 
         internal bool same_origin (Soup.ServerMessage message) {

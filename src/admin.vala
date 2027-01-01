@@ -68,6 +68,38 @@ namespace ValaReborn {
         });
     }
 
+    /**
+     * Mounts a back-office page allowing any authenticated admin user to inspect
+     * and revoke their own active sessions (never exposing tokens or hashes).
+     * Supports both AdminAuth.with_executor and synchronous AdminAuth.
+     */
+    public static void mount_admin_sessions (Application app, string path, Database database,
+                                             AdminAuth auth, bool audit = false) {
+        return_if_fail (Regex.match_simple ("^/(?:[a-zA-Z0-9_-]+/)+\\z", path));
+        return_if_fail (auth.covers (path));
+        auth.sessions_path = path;
+        app.add_handler (path, (server, message, request_path, query) => {
+            if (request_path != path) {
+                message.set_status (404, null);
+                return;
+            }
+            admin_headers (message);
+            string cid = Observability.resolve_correlation_id (message, app.accept_incoming_request_id);
+            string? prev_cid = Observability.current_correlation_id ();
+            Observability.set_current_correlation_id (cid);
+            try {
+                string method = message.get_method ();
+                if (method == "GET" || method == "HEAD") {
+                    handle_admin_sessions_list (app, message, path, database, auth);
+                    return;
+                }
+                handle_admin_sessions_change (app, message, path, database, auth, audit);
+            } finally {
+                Observability.set_current_correlation_id (prev_cid);
+            }
+        });
+    }
+
     private static void mount_model_admin (Application app, string path, Database database, Model model,
                                            AdminAuth auth, ManyToMany? relation, string relation_label,
                                            AdminModelPolicy? policy = null) {
@@ -149,6 +181,7 @@ namespace ValaReborn {
         public string? csv;
         public string? csv_filename;
         public string? redirect;
+        public bool clear_session_cookie;
 
         public AdminModelResult (uint status, AccountSession? denied = null, string? html = null,
                                  string? redirect = null) {
@@ -1145,5 +1178,179 @@ namespace ValaReborn {
         if (rows.length > 20 && offset <= int.MAX - 40)
             html.append_printf ("<a href=\"?offset=%d%s\">Suivant</a>", offset + 20, page_suffix);
         return admin_document (html.str);
+    }
+
+    private static void reply_admin_sessions (Application app, Soup.ServerMessage message,
+                                              AdminAuth auth, AdminModelResult result) {
+        if (result.clear_session_cookie) {
+            auth.clear_session_cookie (app, message);
+            auth.require_login (message);
+            return;
+        }
+        reply_admin_model (message, auth, result);
+    }
+
+    private static void handle_admin_sessions_list (Application app, Soup.ServerMessage message, string path,
+                                                    Database database, AdminAuth auth) {
+        string? token = AdminAuth.session_token (message);
+        if (!valid_token (token)) {
+            auth.require_login (message);
+            return;
+        }
+        if (auth.executor != null && database == auth.database) {
+            app.run_database (message, auth.executor, database,
+                admin_sessions_list_work (path, auth, token),
+                (message, result, error) => {
+                    if (error != null)
+                        admin_error (message, error);
+                    else
+                        reply_admin_sessions (app, message, auth, (AdminModelResult) result);
+                });
+            return;
+        }
+        try {
+            var session = auth.session (message);
+            reply_admin_sessions (app, message, auth,
+                load_admin_sessions (path, database, auth, session, token));
+        } catch (DatabaseError error) {
+            admin_error (message, error);
+        }
+    }
+
+    private static DatabaseWork admin_sessions_list_work (string path, AdminAuth auth, string token) {
+        return db => load_admin_sessions (path, db, auth, new AuthStore (db).find_session (token), token);
+    }
+
+    private static AdminModelResult load_admin_sessions (string path, Database database, AdminAuth auth,
+                                                         AccountSession? session, string token)
+                                                         throws DatabaseError {
+        if (session == null)
+            return new AdminModelResult (303);
+        var sessions = new AuthStore (database).list_sessions (session.username, token);
+        return new AdminModelResult (200, null, admin_sessions_page (path, sessions, auth, session));
+    }
+
+    private static string admin_sessions_page (string path, GenericArray<SessionInfo> sessions,
+                                               AdminAuth auth, AccountSession session) {
+        var html = new StringBuilder ();
+        auth.append_navigation (html, session);
+        html.append ("<h1>Sessions actives</h1>");
+        html.append_printf ("<p>Compte : <strong>%s</strong></p>", Markup.escape_text (session.username));
+
+        bool has_others = false;
+        for (uint i = 0; i < sessions.length; i++) {
+            if (!sessions[i].is_current) {
+                has_others = true;
+                break;
+            }
+        }
+        if (has_others) {
+            html.append_printf ("<form method=\"post\" action=\"%s\">", path);
+            append_csrf (html, session.csrf_token);
+            html.append ("<input type=\"hidden\" name=\"action\" value=\"revoke_others\">"
+                + "<button type=\"submit\">Révoquer les autres sessions</button></form>");
+        }
+
+        if (sessions.length == 0) {
+            html.append ("<p>Aucune session active.</p>");
+        } else {
+            html.append ("<table><thead><tr><th>Identifiant</th><th>Création (UTC)</th>"
+                + "<th>Expiration (UTC)</th><th>Statut</th><th>Action</th></tr></thead><tbody>");
+            for (uint i = 0; i < sessions.length; i++) {
+                var info = sessions[i];
+                string created = new DateTime.from_unix_utc (info.created_at).format ("%Y-%m-%d %H:%M:%S UTC");
+                string expires = new DateTime.from_unix_utc (info.expires_at).format ("%Y-%m-%d %H:%M:%S UTC");
+                string status_badge = info.is_current
+                    ? "<strong>Session courante</strong>"
+                    : "Active";
+                html.append_printf ("<tr><td><code>%s</code></td><td>%s</td><td>%s</td><td>%s</td><td>",
+                    Markup.escape_text (info.id),
+                    Markup.escape_text (created),
+                    Markup.escape_text (expires),
+                    status_badge);
+                html.append_printf ("<form method=\"post\" action=\"%s\">", path);
+                append_csrf (html, session.csrf_token);
+                html.append ("<input type=\"hidden\" name=\"action\" value=\"revoke\">");
+                html.append_printf ("<input type=\"hidden\" name=\"session_id\" value=\"%s\">",
+                    Markup.escape_text (info.id));
+                html.append ("<button type=\"submit\">Révoquer</button></form></td></tr>");
+            }
+            html.append ("</tbody></table>");
+        }
+        return admin_document (html.str);
+    }
+
+    private static void handle_admin_sessions_change (Application app, Soup.ServerMessage message, string path,
+                                                      Database database, AdminAuth auth, bool audit) {
+        string? token = AdminAuth.session_token (message);
+        if (!valid_token (token)) {
+            auth.require_login (message);
+            return;
+        }
+        uint form_status = 405;
+        FormData? form = null;
+        if (message.get_method () == "POST")
+            form = read_admin_form (app, message, out form_status);
+        if (auth.executor != null && database == auth.database) {
+            app.run_database (message, auth.executor, database,
+                admin_sessions_change_work (path, token, form, form_status, audit),
+                (message, result, error) => {
+                    if (error != null)
+                        admin_error (message, error);
+                    else
+                        reply_admin_sessions (app, message, auth, (AdminModelResult) result);
+                });
+            return;
+        }
+        try {
+            reply_admin_sessions (app, message, auth,
+                submit_admin_sessions_change (path, database, auth.session (message), token,
+                    form, form_status, audit));
+        } catch (DatabaseError error) {
+            admin_error (message, error);
+        }
+    }
+
+    private static DatabaseWork admin_sessions_change_work (string path, string token,
+                                                            FormData? form, uint form_status, bool audit) {
+        return db => submit_admin_sessions_change (path, db, new AuthStore (db).find_session (token), token,
+            form, form_status, audit);
+    }
+
+    private static AdminModelResult submit_admin_sessions_change (string path, Database database,
+                                                                  AccountSession? session, string token,
+                                                                  FormData? form, uint form_status,
+                                                                  bool audit) throws DatabaseError {
+        if (session == null)
+            return new AdminModelResult (303);
+        if (form == null)
+            return new AdminModelResult (form_status);
+        if (!secure_equal (form.lookup ("csrf"), session.csrf_token))
+            return new AdminModelResult (403);
+        string? action = form.lookup ("action");
+        var store = new AuthStore (database);
+        if (action == "revoke") {
+            string? session_id = form.lookup ("session_id");
+            if (!valid_session_id (session_id))
+                throw new DatabaseError.INVALID_VALUE ("Identifiant de session invalide");
+            bool is_current = secure_equal (session_id, session_id_for_hash (token_hash (token)));
+            if (!store.revoke_session (session.username, session_id))
+                return new AdminModelResult (404);
+            if (audit)
+                AdminAudit.append_session_action (database, session, "revoke_session", 1);
+            if (is_current) {
+                var logout_result = new AdminModelResult (303);
+                logout_result.clear_session_cookie = true;
+                return logout_result;
+            }
+            return new AdminModelResult (303, null, null, path);
+        }
+        if (action == "revoke_others") {
+            int count = store.revoke_other_sessions (token);
+            if (audit)
+                AdminAudit.append_session_action (database, session, "revoke_other_sessions", count);
+            return new AdminModelResult (303, null, null, path);
+        }
+        throw new DatabaseError.INVALID_VALUE ("Action inconnue");
     }
 }

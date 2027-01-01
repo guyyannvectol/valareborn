@@ -38,6 +38,7 @@ namespace ValaReborn {
         public uint max_entries { get; set; default = 10000; }
         public bool fail_open { get; set; default = false; }
         public bool trust_forwarded_for { get; set; default = false; }
+        public TrustedProxies? trusted_proxies { get; set; }
         public StructuredLogger? logger { get; set; }
 
         private RedisClient? redis;
@@ -96,6 +97,8 @@ namespace ValaReborn {
         }
 
         internal string client_key_for_message (Soup.ServerMessage message) {
+            if (trusted_proxies != null)
+                return "ip:" + trusted_proxies.resolve_client_ip (message);
             if (trust_forwarded_for) {
                 string? forwarded = message.get_request_headers ().get_one ("X-Forwarded-For");
                 if (forwarded != null) {

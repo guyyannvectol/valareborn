@@ -191,6 +191,33 @@ différente de `VR_ORIGIN` doit recevoir `403` sur l’upgrade. Le proxy TLS fix
 de `compose.multi.yaml`. Si `VR_HTTP_PORT` a changé, adaptez les
 `proxy_pass` de l’exemple en conséquence.
 
+### Déclarer explicitement les proxys de confiance (`TrustedProxies`)
+
+Pour empêcher un client non fiable de forger `X-Forwarded-For` (contournement
+de `RateLimiter`) ou `X-Forwarded-Proto: https` (forçage de HSTS / `Secure`),
+déclarez explicitement vos proxys inverses avec `TrustedProxies` (adresses IP
+et préfixes CIDR IPv4/IPv6, avec le raccourci `TrustedProxies.loopback ()` pour
+`127.0.0.0/8` et `::1/128`) :
+
+```vala
+var proxies = TrustedProxies.loopback ();
+proxies.add ("10.0.0.0/8"); // réseau privé de votre répartiteur si nécessaire
+
+app.trusted_proxies = proxies;
+var headers = new SecurityHeaders.strict (false);
+headers.trusted_proxies = proxies;
+app.security_headers = headers;
+
+var limiter = new RateLimiter (60, 60);
+limiter.trusted_proxies = proxies;
+```
+
+Lorsque `trusted_proxies` est défini, `X-Forwarded-For` est parcouru **de droite
+à gauche** jusqu’au premier saut non fiable et tout en-tête `X-Forwarded-*`
+provenant d’un pair TCP hors liste est ignoré. Sans `trusted_proxies` (`null`),
+le comportement historique (`trust_forwarded_for` / `trust_forwarded_proto`)
+reste inchangé.
+
 `client_header_buffer_size` et `large_client_header_buffers` contrôlent
 la lecture des en-têtes côté Nginx ; en HTTP/1.1, un champ doit tenir dans
 un seul grand tampon. `client_max_body_size` contrôle le corps de la requête.
@@ -309,7 +336,7 @@ Testez régulièrement la procédure de restauration sur un environnement isolé
 
 ## Matrice de compatibilité et garanties de reprise
 
-Plateformes de référence vérifiées en 1.8.0 : **Debian 13 (trixie) `amd64` et `arm64` (`aarch64`)** avec Vala `0.56.18`, Meson `1.7.0`, GLib `2.84.4`, libsoup `3.6.5`, SQLite `3.46.1`, PostgreSQL `17.12`, OpenSSL `3.5.10`, JSON-GLib `1.10.6`, Redis `7` / `8.0.2` et Clang/LLD `19.1.7` (facultatif). `armhf` 32 bits reste hors périmètre.
+Plateformes de référence vérifiées en 1.9.0 : **Debian 13 (trixie) `amd64` et `arm64` (`aarch64`)** avec Vala `0.56.18`, Meson `1.7.0`, GLib `2.84.4`, libsoup `3.6.5`, SQLite `3.46.1`, PostgreSQL `17.12`, OpenSSL `3.5.10`, JSON-GLib `1.10.6`, Redis `7` / `8.0.2` et Clang/LLD `19.1.7` (facultatif). `armhf` 32 bits reste hors périmètre.
 
 - **Circuit serveur ordinaire** : état en mémoire uniquement ; perte d’instance → nouvel état au rechargement ; saturation (256 circuits actifs) → HTTP `503`.
 - **Circuit public résumable Redis (`r.v1.*`)** : instantané ≤ 64 Kio, TTL 30 min renouvelé à chaque mutation ; perte d’instance (`SIGKILL`) → reconnexion transparente sur une autre instance sans rechargement ; perte Redis → `503`/`1011` ; expiration → `1008`.

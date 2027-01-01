@@ -1,80 +1,80 @@
-# ValaReborn 1.8.0
+# ValaReborn 1.9.0
 
-Huitième version mineure de la série stable `1.x` (strictement rétrocompatible
-**SemVer 2.0.0** avec `1.0.0` à `1.7.0`), regroupant la gestion et révocation
-sélective des sessions actives (admin et comptes publics), la consultation
-back-office en lecture seule du journal `AdminAudit`, l’enrichissement du
-compilateur WebAssembly `.vr` automatique (`<select @bind>`, `<textarea @bind>`,
-comparaisons `int` en `@if`, `ValaReborn Pages 1.3.0`) ainsi que le durcissement
-CI et des tests WebSocket.
+Neuvième version mineure de la série stable `1.x` (strictement rétrocompatible
+**SemVer 2.0.0** avec `1.0.0` à `1.8.0`), regroupant l’interface back-office de
+gestion des sessions administrateur, les proxys inverses de confiance explicites
+(`TrustedProxies`), l’enrichissement des conditions `@if` en WebAssembly `.vr`
+automatique (`ValaReborn Pages 1.4.0`) ainsi que le durcissement de la fiabilité
+CI sous Ubuntu 24.04 (`libsoup 3.4.4` et démarrage Compose multi-instance).
 
-## Nouveautés majeures de la 1.8.0
+## Nouveautés majeures de la 1.9.0
 
-### 1. Gestion et révocation sélective des sessions actives & limitation de débit publique
-- **`SessionInfo`** (`src/auth.vala`) : expose uniquement des métadonnées sûres
-  (`id`, `account`, `created_at`, `expires_at`, `is_current`) avec un identifiant
-  opaque dérivé sans jamais exposer le jeton porteur ni son empreinte stockée.
-- **`AuthStore`** (`src/auth.vala`) et **`PublicAccountStore`**
-  (`src/public_accounts.vala`) :
-  - `list_sessions (account, current_token = null)` pour lister les sessions
-    actives non expirées d’un compte ;
-  - `revoke_session (account, session_id)` pour révoquer une session précise
-    appartenant au compte (isolation stricte inter-comptes) ;
-  - `revoke_other_sessions (current_token)` pour révoquer toutes les autres
-    sessions actives tout en conservant la session courante ;
-  - 100 % compatible avec les tables existantes `vr_sessions` et
-    `vr_public_sessions` sans aucune migration obligatoire.
-- **`PublicAccountHttp.check_rate_limit`** (`src/public_accounts.vala`) :
-  limitation de débit opt-in via `RateLimiter` pour les actions sensibles des
-  comptes publics (connexion, inscription, réinitialisation — en-têtes
-  `X-RateLimit-*`, HTTP `429` + `Retry-After` + `Cache-Control: no-store`),
-  démontrée dans `examples/accounts/main.vala` et couverte sur SQLite +
-  PostgreSQL (`tests/core.vala`, `tests/public_accounts.py`).
-
-### 2. Consultation back-office du journal `AdminAudit`
-- **`mount_admin_audit (app, path, database, auth, permission = "vr_admin_audit.view", enable_csv_export = false, csv_max_rows = 10000)`**
+### 1. Interface back-office de gestion des sessions administrateur
+- **`mount_admin_sessions (app, path, database, auth, audit = false)`**
   (`src/admin.vala`) :
-  - Vue strictement **en lecture seule** (`GET`/`HEAD`, `405` sur `POST`),
-    protégée par session `AdminAuth` et permission dédiée ou personnalisée
-    (`vr_admin_audit.view` par défaut) ;
-  - Compatible avec `AdminAuth.with_executor`, paginée par `offset` (20 entrées
-    par page), filtrable par `model`, `actor` et `correlation_id`, servie avec
-    `Cache-Control: no-store` et `X-Frame-Options: DENY` et échappement HTML
-    complet sans exposer de secrets ;
-  - Export CSV sécurisé opt-in (`export.csv` / `?export=csv`) réutilisant
-    `AdminModelPolicy.escape_csv_cell` (RFC 4180 + neutralisation anti-injection
-    de formules) ;
-  - Montée sur `/admin/audit/` dans `examples/demo.vala` et couverte sur SQLite
-    et PostgreSQL (`tests/core.vala`, `tests/authz_bulk.vala`).
+  - Tout administrateur authentifié consulte et révoque **ses propres** sessions
+    actives (isolation stricte inter-comptes, aucune permission spéciale
+    requise, jamais de jeton ni de hash exposé) ;
+  - Compatible avec `AdminAuth.with_executor` et le mode synchrone ;
+  - `GET`/`HEAD` : affiche `SessionInfo.id`, création UTC, expiration UTC et
+    badge « Session courante », avec `Cache-Control: no-store`,
+    `X-Frame-Options: DENY` et échappement HTML complet ;
+  - `POST` protégé par `same_origin` + jeton CSRF de la session courante :
+    - `action=revoke` + `session_id=...` révoque une session précise du compte
+      (en cas de révocation de la session courante, efface le cookie `vr_session`
+      et redirige vers login ; sinon `303` vers `path`) ;
+    - `action=revoke_others` appelle `AuthStore.revoke_other_sessions` et
+      redirige `303` vers `path` ;
+  - Journalisation `AdminAudit` opt-in (`audit = true`, `model = "vr_sessions"`,
+    corrélation `X-Request-ID`) ;
+  - Montée sur `/admin/sessions/` dans `examples/demo.vala` avec lien discret
+    « Mes sessions » dans la barre de navigation de l’admin (`tests/core.vala`,
+    `tests/authz_bulk.vala` sur SQLite et PostgreSQL).
 
-### 3. WebAssembly `.vr` automatique (`<select @bind>`, `<textarea @bind>`, comparaisons `int` en `@if`)
-- **`tools/pages.py`** et **`ValaReborn Pages 1.3.0`** (`editors/vscodium`) :
-  - Prise en charge vérifiée en WebAssembly automatique (seul et combiné avec
-    `@state`) de `<select @bind="champ">` et `<textarea @bind="champ">` (y
-    compris saisies multilignes UTF-8) vers un champ `string` ;
-  - Comparaisons simples d’entiers dans `@if` (`==`, `!=`, `<`, `<=`, `>`, `>=`
-    entre un champ `int` ou `<state>.length` et une constante entière littérale),
-    ainsi que `{{ <state>.length.to_string () }}` et `@if <state>.length` y
-    compris dans les composants `@state` purs (préservant le format
-    `valareborn-list:<version>\n`) ;
+### 2. Proxys inverses de confiance explicites (`TrustedProxies`)
+- **`TrustedProxies`** (`src/trusted_proxies.vala`) :
+  - Liste explicite d’adresses IP et de préfixes CIDR IPv4 et IPv6 (incluant
+    les adresses IPv4-mappées `::ffff:...`), preset `TrustedProxies.loopback ()`
+    (`127.0.0.0/8` et `::1/128`), méthodes `add`, `is_trusted`,
+    `resolve_client_ip` (parcours droite-à-gauche de `X-Forwarded-For` jusqu’au
+    premier saut non fiable) et `is_https` (ne fait confiance à
+    `X-Forwarded-Proto: https` que si le pair TCP est de confiance) ;
+  - Branchement strictement opt-in `TrustedProxies? trusted_proxies` sur
+    `Application` (`uses_https`), `RateLimiter` (`client_key_for_message`) et
+    `SecurityHeaders` (HSTS conditionnel) : comportement existant inchangé
+    lorsque `trusted_proxies == null`, protection anti-usurpation d’IP et
+    anti-forging HSTS/Secure lorsqu’il est configuré (`tests/core.vala`).
+
+### 3. WebAssembly `.vr` automatique (`@if` enrichi) et `ValaReborn Pages 1.4.0`
+- **`tools/pages.py`** et **`ValaReborn Pages 1.4.0`** (`editors/vscodium`) :
+  - Extension de `scalar_condition` (seul et combiné avec `@state`, ainsi que
+    `@state` pur) :
+    - comparaisons de chaînes contre un littéral simple sûr
+      (`@if priority == "express"`, `@if status != "brouillon"`) ;
+    - comparaisons entières entre deux opérandes (`int`, `<state>.length` ou
+      constante 32 bits : `@if packed < target`, `@if edits > items.length`) ;
+    - combinaisons logiques plates `&&` ou `||` (avec refus explicite du
+      mélange ambigu `&&` + `||` sans parenthèses) : ex.
+      `@if packed > 0 && packed < target`, `@if priority == "express" || ready` ;
   - Préservation stricte de l’ABI texte `vr_text_validate` / `vr_text_view` /
-    `vr_text_dispatch`, zéro import WASI, diagnostics stricts pour tout construct
-    hors sous-ensemble portable et **parité HTML octet pour octet** entre
+    `vr_text_dispatch`, zéro import WASI, rétrocompatibilité des formats d’état
+    (`valareborn-list:...`, `valareborn-fields:...`, `valareborn-state:...`),
+    diagnostics stricts et **parité HTML octet pour octet** entre
     `InteractiveServer`, `InteractiveWebAssembly` et `InteractiveAuto` sur
     `/preparation-parite/` et `/liste-parite/` (`tests/keyed_lines.vala`,
-    `tests/standalone_app.py`, `tests/browser.cjs`, `tests/vr_lsp.py`,
-    `editors/vscodium`).
+    `tests/browser.cjs`, `tests/standalone_app.py`, `tests/vr_lsp.py`,
+    `editors/vscodium`, VSIX testé avec et sans `VR_TEST_VLS=1`).
 
-### 4. Fiabilité CI et tests WebSocket
-- **`meson.build`** et **`site/build.sh`** : copie de `valareborn.deps` dans le
-  répertoire de build Meson et passage de `VR_VAPIDIR` au test `vr-lsp` ainsi
-  qu’à `VALAREBORN_VERIFY=1` afin de valider systématiquement contre la VAPI
-  fraîchement compilée.
-- **`src/testing.vala`** : session `Soup.Session` dédiée par connexion WebSocket
-  et drainage propre du `MainContext` dans `TestClient.connect_websocket` /
-  `TestWebSocket.close`, éliminant la rare course `libsoup` observée sur ARM64.
+### 4. Fiabilité CI Ubuntu 24.04 (`libsoup 3.4.4` et multi-instance)
+- **`src/testing.vala`** : enrichissement du diagnostic d’erreur HTTP exact
+  dans `TestClient.connect_websocket`, déduplication de `Origin`, appel
+  explicite à `ws_session.abort ()` et drainage `MainContext` à la fermeture ou
+  sur échec pour éliminer les courses `libsoup 3.4.4`.
+- **`tests/multi-instance.cjs`** : attente active de disponibilité des deux
+  upstreams `app` et `app2` derrière Nginx/TLS avant d’ouvrir les visiteurs
+  Chromium après `docker compose up`.
 
-## Mise à niveau depuis 1.0.0 à 1.7.0
+## Mise à niveau depuis 1.0.0 à 1.8.0
 
 Aucune modification de code ni migration de schéma obligatoire n’est requise :
 toutes les évolutions sont strictement additives et rétrocompatibles. Sur
@@ -82,15 +82,15 @@ Debian 13 (`amd64` ou `arm64`) :
 
 ```sh
 sudo apt update
-sudo apt install "./valareborn_1.8.0_$(dpkg --print-architecture).deb"
+sudo apt install "./valareborn_1.9.0_$(dpkg --print-architecture).deb"
 valareborn doctor
 ```
 
-## Fichiers publiés (1.8.0)
+## Fichiers publiés (1.9.0)
 
 | Fichier | Usage |
 | --- | --- |
-| `valareborn_1.8.0_amd64.deb` | Installation sur Debian 13 `amd64` |
-| `valareborn_1.8.0_arm64.deb` | Installation sur Debian 13 `arm64` (`aarch64`) |
-| `valareborn-1.8.0.tar.gz` | Compilation depuis les sources |
-| `valareborn-pages-1.3.0.vsix` | Extension `.vr` pour VSCodium et VS Code |
+| `valareborn_1.9.0_amd64.deb` | Installation sur Debian 13 `amd64` |
+| `valareborn_1.9.0_arm64.deb` | Installation sur Debian 13 `arm64` (`aarch64`) |
+| `valareborn-1.9.0.tar.gz` | Compilation depuis les sources |
+| `valareborn-pages-1.4.0.vsix` | Extension `.vr` pour VSCodium et VS Code |
