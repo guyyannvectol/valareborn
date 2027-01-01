@@ -183,6 +183,23 @@ namespace ValaReborn {
             }
         }
 
+        internal static void append_session_action (Database db, AccountSession session, string action,
+                                                    int64 count, string? correlation_id = null) throws DatabaseError {
+            if (count < 0)
+                count = 0;
+            string? cid = correlation_id ?? Observability.current_correlation_id ();
+            string ts = new DateTime.now_utc ().to_unix ().to_string ();
+            if (has_correlation_column (db)) {
+                db.query ("INSERT INTO vr_admin_audit (actor, model, action, record_id, occurred_at, correlation_id) "
+                    + "VALUES ($1, $2, $3, $4, $5, $6)",
+                    { session.username, "vr_sessions", action, count.to_string (), ts, cid });
+            } else {
+                db.query ("INSERT INTO vr_admin_audit (actor, model, action, record_id, occurred_at) "
+                    + "VALUES ($1, $2, $3, $4, $5)",
+                    { session.username, "vr_sessions", action, count.to_string (), ts });
+            }
+        }
+
         /** Query audit entries ordered from newest to oldest. Column 6 is correlation_id (or null). */
         public static GenericArray<Row> list (Database db, string? model_table = null,
                                               string? actor = null, int limit = 100, int offset = 0,

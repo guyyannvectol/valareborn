@@ -208,7 +208,52 @@ async function checkChannels(sender, receiver) {
     await receiver.waitForFunction(text => window.received.includes(text), text);
 }
 
+function probeUpstream(address) {
+    const url = new URL(address);
+    const client = url.protocol === "https:" ? https : http;
+    return new Promise((resolve, reject) => {
+        const request = client.get(url, {
+            agent: false,
+            rejectUnauthorized: false,
+        }, response => {
+            response.resume();
+            response.on("end", () => resolve({
+                status: response.statusCode,
+                instance: response.headers[instanceHeader] || "",
+            }));
+        });
+        request.on("error", reject);
+        request.setTimeout(3000, () => request.destroy(new Error("Délai de sonde dépassé")));
+    });
+}
+
+async function waitForBothUpstreams(address, timeoutMs = 25000) {
+    const deadline = Date.now() + timeoutMs;
+    let previous = null;
+    let lastDetail = "aucune réponse";
+    while (Date.now() < deadline) {
+        try {
+            const { status, instance } = await probeUpstream(address);
+            lastDetail = `HTTP ${status} (${instance || "sans en-tête"})`;
+            if (status === 200 && (instance === "app" || instance === "app2")) {
+                if (previous && previous !== instance) {
+                    return;
+                }
+                previous = instance;
+            } else {
+                previous = null;
+            }
+        } catch (error) {
+            previous = null;
+            lastDetail = error.message;
+        }
+        await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    throw new Error(`Upstreams app et app2 non prêts sur ${address} après ${timeoutMs} ms (${lastDetail})`);
+}
+
 async function openVisitors(browser, address) {
+    await waitForBothUpstreams(address);
     // Both contexts start with an empty cookie jar and use the same local proxy address.
     const secure = new URL(address).protocol === "https:";
     const visitors = [];

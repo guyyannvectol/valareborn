@@ -21,6 +21,12 @@
 @if items.length >= 2
 <p data-vr-multi>Plusieurs éléments</p>
 @endif
+@if category == "urgent" && items.length > 0
+<p data-vr-urgent-list>Liste urgente active</p>
+@endif
+@if edits > items.length
+<p data-vr-edited>Historique modifié</p>
+@endif
 <ul>
 @foreach item in items
   @if matches (item.text)

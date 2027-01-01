@@ -373,15 +373,21 @@ namespace ValaReborn.Testing {
                     Thread.usleep (1000);
             }
             closed = true;
-            for (int i = 0; i < 16 && context.pending (); i++)
+            if (owner_session != null) {
+                owner_session.abort ();
+                owner_session = null;
+            }
+            for (int i = 0; i < 32 && context.pending (); i++)
                 context.iteration (false);
-            owner_session = null;
         }
 
         ~TestWebSocket () {
             if (!closed && connection != null && connection.get_state () == Soup.WebsocketState.OPEN)
                 connection.close (1000, null);
-            owner_session = null;
+            if (owner_session != null) {
+                owner_session.abort ();
+                owner_session = null;
+            }
         }
     }
 
@@ -664,10 +670,13 @@ namespace ValaReborn.Testing {
                     req_headers.replace ("Cookie", cookies);
             } catch (UriError error) {
             }
-            default_headers.foreach ((k, v) => {
-                req_headers.replace (k, v);
-            });
             string? origin = send_origin_header ? base_url : null;
+            default_headers.foreach ((k, v) => {
+                if (k.ascii_casecmp ("Origin") == 0)
+                    origin = v;
+                else
+                    req_headers.replace (k, v);
+            });
             for (int i = 0; i < headers.length; i += 2) {
                 if (headers[i].ascii_casecmp ("Origin") == 0)
                     origin = headers[i + 1];
@@ -675,9 +684,12 @@ namespace ValaReborn.Testing {
                     req_headers.replace (headers[i], headers[i + 1]);
             }
 
+            var context = MainContext.ref_thread_default ();
+            for (int i = 0; i < 32 && context.pending (); i++)
+                context.iteration (false);
+
             var ws_session = new Soup.Session ();
             ws_session.timeout = timeout_seconds;
-            var context = MainContext.ref_thread_default ();
             var cancellable = new Cancellable ();
             bool done = false;
             bool timed_out = false;
@@ -715,14 +727,21 @@ namespace ValaReborn.Testing {
             }
 
             if (timed_out) {
-                for (int i = 0; i < 16 && context.pending (); i++)
+                ws_session.abort ();
+                for (int i = 0; i < 32 && context.pending (); i++)
                     context.iteration (false);
                 throw new TestError.TIMEOUT ("Délai WebSocket dépassé (%u s) pour %s".printf (timeout_seconds, path));
             }
             if (failure != null) {
-                for (int i = 0; i < 16 && context.pending (); i++)
+                uint status = message.get_status ();
+                string reason = message.get_reason_phrase () ?? "";
+                string status_detail = reason != ""
+                    ? "HTTP %u %s".printf (status, reason)
+                    : "HTTP %u".printf (status);
+                ws_session.abort ();
+                for (int i = 0; i < 32 && context.pending (); i++)
                     context.iteration (false);
-                throw failure;
+                throw new IOError.FAILED ("%s (%s)".printf (failure.message, status_detail));
             }
             return new TestWebSocket (conn, timeout_seconds, ws_session);
         }
