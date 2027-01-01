@@ -20,7 +20,8 @@ fi
 meson setup .build/meson .. "${options[@]}"
 meson compile -C .build/meson valareborn-site
 if [[ "$verify" == 1 ]]; then
-    meson test -C .build/meson --print-errorlogs
+    cp -f ../src/valareborn.deps .build/meson/valareborn.deps
+    VR_VAPIDIR="$PWD/.build/meson" meson test -C .build/meson --print-errorlogs
 fi
 node prepare.mjs "$stage/data" .build/meson/valareborn.vapi
 version=$(meson introspect .build/meson --projectinfo | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')

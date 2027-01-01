@@ -1,5 +1,7 @@
 """Exercise the reference application over HTTP, using SQLite or PostgreSQL."""
 
+import hashlib
+import json
 import os
 import re
 import socket
@@ -230,7 +232,80 @@ def exercise(port, output, mail):
     submit(browser, order, 403, revision="2", notebooks="0", pens="0")
     submit(browser, "/login/", 303, "/member/", email=EMAIL, password=NEW_PASSWORD)
     browser.request(order, 403, {"csrf": previous_csrf, "revision": "6", "notebooks": "0", "pens": "0"})
+
+    # Selective session management: list active sessions, revoke one, revoke others, verify isolation & no token leak.
+    extra1 = Browser(port)
+    extra2 = Browser(port)
+    submit(extra1, "/login/", 303, "/member/", email=EMAIL, password=NEW_PASSWORD)
+    submit(extra2, "/login/", 303, "/member/", email=EMAIL, password=NEW_PASSWORD)
+
+    sessions_raw = browser.request("/member/sessions/")
+    sessions = json.loads(sessions_raw)
+    assert len(sessions) == 3, sessions
+    assert sum(1 for s in sessions if s["is_current"]) == 1, sessions
+    # Ensure neither raw session cookie nor its SHA-256 hash leaks in session metadata.
+    for handler in browser.opener.handlers:
+        if hasattr(handler, "cookiejar"):
+            for cookie in handler.cookiejar:
+                if cookie.name == "vr_public_session":
+                    assert cookie.value not in sessions_raw
+                    assert hashlib.sha256(cookie.value.encode()).hexdigest() not in sessions_raw
+
+    non_current = [s["id"] for s in sessions if not s["is_current"]]
+    assert len(non_current) == 2
+
+    # Another user cannot revoke Camille's session.
+    other_csrf = csrf(other.request("/member/"))
+    other.request("/member/sessions/revoke/", 404, {"csrf": other_csrf, "session_id": non_current[0]})
+    assert len(json.loads(browser.request("/member/sessions/"))) == 3
+
+    # Selective revocation of one session.
+    member_csrf = csrf(browser.request("/member/"))
+    revoked_one = json.loads(browser.request(
+        "/member/sessions/revoke/", 200, {"csrf": member_csrf, "session_id": non_current[0]}
+    ))
+    assert revoked_one == {"revoked": True}, revoked_one
+    assert len(json.loads(browser.request("/member/sessions/"))) == 2
+
+    # Revoke all remaining other sessions while preserving current session.
+    member_csrf = csrf(browser.request("/member/"))
+    revoked_others = json.loads(browser.request(
+        "/member/sessions/revoke-others/", 200, {"csrf": member_csrf}
+    ))
+    assert revoked_others == {"revoked": 1}, revoked_others
+    remaining = json.loads(browser.request("/member/sessions/"))
+    assert len(remaining) == 1 and remaining[0]["is_current"] is True, remaining
+    extra1.request("/member/", 303, location="/")
+    extra2.request("/member/", 303, location="/")
+    assert "Espace privé" in browser.request("/member/")
     return browser
+
+
+def exercise_rate_limit(binary, work):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    env = {**os.environ, "PORT": str(port), "VR_ACCOUNTS_RATE_LIMIT": "2"}
+    with subprocess.Popen([binary], cwd=work, env=env, stdout=subprocess.DEVNULL) as process:
+        try:
+            client = Browser(port)
+            client.wait(process)
+            token = csrf(client.request("/"))
+            client.request("/login/", 401, {"csrf": token, "email": EMAIL, "password": "wrong-password-1"})
+            client.request("/login/", 401, {"csrf": token, "email": EMAIL, "password": "wrong-password-2"})
+            body = urlencode({"csrf": token, "email": EMAIL, "password": "wrong-password-3"}).encode()
+            req = Request(client.origin + "/login/", body, {"Origin": client.origin})
+            try:
+                client.opener.open(req, timeout=5)
+                raise AssertionError("Expected HTTP 429 on 3rd login attempt")
+            except HTTPError as err:
+                assert err.code == 429, err.code
+                assert err.headers.get("X-RateLimit-Limit") == "2"
+                assert err.headers.get("X-RateLimit-Remaining") == "0"
+                assert err.headers.get("Retry-After") is not None
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
 
 
 def main(binary):
@@ -289,6 +364,7 @@ def main(binary):
                 finally:
                     process.terminate()
                     process.wait(timeout=5)
+        exercise_rate_limit(binary, work)
 
 
 if __name__ == "__main__":

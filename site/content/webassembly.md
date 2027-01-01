@@ -54,27 +54,34 @@ build de cette page n’utilise aucun outil WebAssembly.
   `string` (avec initialisation littérale simple facultative), des
   interpolations `{{ texte }}` (échappées pour le HTML),
   `{{ champ.to_string () }}` (`int` ou `bool`), `{{ booléen ? "oui" : "non" }}`,
-  des conditions `@if booléen` / `@if !booléen` et
-  `@if texte != ""` / `@if texte == ""` avec `@else` / `@endif`, ainsi que les
+  des conditions `@if booléen` / `@if !booléen`, des comparaisons simples
+  d’entiers (`@if champ > 0`, `@if champ == 0`, `@if champ != 0`, `@if champ >= 3`,
+  `@if champ <= 10`, etc., entre un champ `int` et une constante entière littérale)
+  et `@if texte != ""` / `@if texte == ""` avec `@else` / `@endif`, ainsi que les
   liaisons `@onclick`, `@onsubmit` et `@bind` / `@bind:input` / `@bind:after`
-  (sur `<input>`, `<textarea>` et `<select>` vers un champ `string`, ou
-  `<input type="checkbox">` vers un champ `bool`). Avec plusieurs champs ou des
-  champs `string`, la sérialisation canonique (`valareborn-ints:...`,
-  `valareborn-scalars:...` ou `valareborn-fields:...` préfixé par longueur en
-  octets UTF-8) lie le format aux noms et types déclarés : renommer ou
-  réordonner les champs rejette proprement l’ancien état. La route
-  `/preparation-parite/` vérifie la parité HTML octet pour octet entre
-  `InteractiveServer`, `InteractiveWebAssembly` et `InteractiveAuto`.
+  (sur `<input>`, `<textarea>` — y compris saisies multilignes UTF-8 — et
+  `<select>` vers un champ `string`, ou `<input type="checkbox">` vers un champ
+  `bool`). Avec plusieurs champs ou des champs `string`, la sérialisation
+  canonique (`valareborn-ints:...`, `valareborn-scalars:...` ou
+  `valareborn-fields:...` préfixé par longueur en octets UTF-8) lie le format
+  aux noms et types déclarés : renommer ou réordonner les champs rejette
+  proprement l’ancien état. La route `/preparation-parite/` vérifie la parité
+  HTML octet pour octet entre `InteractiveServer`, `InteractiveWebAssembly` et
+  `InteractiveAuto`.
 - `@state items v1` déclare un tableau mutable `VrListItem[] items`,
   initialement vide (`id` et `text`, deux `string`). Le nom de collection est
   un identifiant Vala ; la version comporte 1 à 32 caractères parmi `A–Z`,
   `a–z`, `0–9`, `_` et `-`.
   - Sans champ scalaire supplémentaire, le format d’état reste
-    `valareborn-list:<version>\n<id>\t<text>\n...` (pleine compatibilité).
+    `valareborn-list:<version>\n<id>\t<text>\n...` (pleine compatibilité), tout
+    en prenant en charge `{{ items.length.to_string () }}` et les comparaisons
+    `@if items.length == 0` / `@if items.length > 0` sans import WASI.
   - Il est également possible de **combiner `@state` avec des champs scalaires**
     `int`, `bool` et `string` dans le même composant (par exemple une liste
-    filtrable avec `@bind:input`, une case `@bind`, un compteur `@onclick` et
-    des prédicats `@if matches (item.text)` ou `{{ items.length.to_string () }}`).
+    filtrable avec `<input @bind:input>`, `<select @bind>`, `<textarea @bind>`,
+    une case `@bind`, un compteur `@onclick`, des comparaisons `@if` sur `int`
+    ou `items.length`, des prédicats `@if matches (item.text)` et
+    `{{ items.length.to_string () }}`).
     Le compilateur génère alors un format canonique versionné
     `valareborn-state:<version>:<champ>=<type>,…:<valeurs>\n<lignes>` sur la
     même ABI texte `vr_text_*` sans import WASI. La route `/liste-parite/`

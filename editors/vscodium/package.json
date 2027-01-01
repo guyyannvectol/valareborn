@@ -3,7 +3,7 @@
   "displayName": "ValaReborn Pages",
   "description": "Completions and diagnostics for ValaReborn .vr pages.",
   "publisher": "valareborn",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "license": "MIT",
   "repository": "https://github.com/guyyannvectol/valareborn.git",
   "engines": { "vscode": "^1.85.0" },

@@ -276,11 +276,14 @@ namespace ValaReborn.Testing {
         public uint timeout_seconds { get; set; default = 10; }
 
         private Soup.WebsocketConnection connection;
+        private Soup.Session? owner_session;
         private GenericArray<string> incoming = new GenericArray<string> ();
         private Error? pending_error = null;
 
-        internal TestWebSocket (Soup.WebsocketConnection connection, uint timeout_seconds) {
+        internal TestWebSocket (Soup.WebsocketConnection connection, uint timeout_seconds,
+                                Soup.Session? owner_session = null) {
             this.connection = connection;
+            this.owner_session = owner_session;
             this.timeout_seconds = timeout_seconds;
             this.connection.message.connect ((type, message) => {
                 if (type != Soup.WebsocketDataType.TEXT)
@@ -370,11 +373,15 @@ namespace ValaReborn.Testing {
                     Thread.usleep (1000);
             }
             closed = true;
+            for (int i = 0; i < 16 && context.pending (); i++)
+                context.iteration (false);
+            owner_session = null;
         }
 
         ~TestWebSocket () {
             if (!closed && connection != null && connection.get_state () == Soup.WebsocketState.OPEN)
                 connection.close (1000, null);
+            owner_session = null;
         }
     }
 
@@ -634,14 +641,29 @@ namespace ValaReborn.Testing {
         public TestWebSocket connect_websocket (string path, string[] headers = {}) throws Error {
             if (headers.length % 2 != 0)
                 throw new TestError.INVALID_ARGUMENT ("Les en-têtes doivent être fournis par paires nom/valeur");
-            string full_url = path.has_prefix ("ws://") || path.has_prefix ("wss://")
-                ? path : http_to_ws_url (
-                    path.has_prefix ("http://") || path.has_prefix ("https://")
-                        ? path : base_url + (path.has_prefix ("/") ? path : "/" + path)
-                );
+            string http_url;
+            string full_url;
+            if (path.has_prefix ("ws://")) {
+                full_url = path;
+                http_url = "http://" + path.substring (5);
+            } else if (path.has_prefix ("wss://")) {
+                full_url = path;
+                http_url = "https://" + path.substring (6);
+            } else {
+                http_url = path.has_prefix ("http://") || path.has_prefix ("https://")
+                    ? path : base_url + (path.has_prefix ("/") ? path : "/" + path);
+                full_url = http_to_ws_url (http_url);
+            }
 
             var message = new Soup.Message ("GET", full_url);
             var req_headers = message.get_request_headers ();
+            try {
+                var cookie_uri = Uri.parse (http_url, UriFlags.NONE);
+                string? cookies = cookie_jar.get_cookies (cookie_uri, true);
+                if (cookies != null && cookies != "")
+                    req_headers.replace ("Cookie", cookies);
+            } catch (UriError error) {
+            }
             default_headers.foreach ((k, v) => {
                 req_headers.replace (k, v);
             });
@@ -653,6 +675,8 @@ namespace ValaReborn.Testing {
                     req_headers.replace (headers[i], headers[i + 1]);
             }
 
+            var ws_session = new Soup.Session ();
+            ws_session.timeout = timeout_seconds;
             var context = MainContext.ref_thread_default ();
             var cancellable = new Cancellable ();
             bool done = false;
@@ -671,9 +695,9 @@ namespace ValaReborn.Testing {
                 timeout_id = timeout_source.attach (context);
             }
 
-            session.websocket_connect_async.begin (message, origin, null, Priority.DEFAULT, cancellable, (obj, res) => {
+            ws_session.websocket_connect_async.begin (message, origin, null, Priority.DEFAULT, cancellable, (obj, res) => {
                 try {
-                    conn = session.websocket_connect_async.end (res);
+                    conn = ws_session.websocket_connect_async.end (res);
                 } catch (Error error) {
                     failure = error;
                 }
@@ -690,11 +714,17 @@ namespace ValaReborn.Testing {
                     src.destroy ();
             }
 
-            if (timed_out)
+            if (timed_out) {
+                for (int i = 0; i < 16 && context.pending (); i++)
+                    context.iteration (false);
                 throw new TestError.TIMEOUT ("Délai WebSocket dépassé (%u s) pour %s".printf (timeout_seconds, path));
-            if (failure != null)
+            }
+            if (failure != null) {
+                for (int i = 0; i < 16 && context.pending (); i++)
+                    context.iteration (false);
                 throw failure;
-            return new TestWebSocket (conn, timeout_seconds);
+            }
+            return new TestWebSocket (conn, timeout_seconds, ws_session);
         }
 
         private static string escape_multipart_param (string raw) {
