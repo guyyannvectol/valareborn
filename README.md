@@ -709,6 +709,13 @@ Le test modifie temporairement la page et la feuille de style, puis les rétabli
 
 ## Administration, base de données et Channels
 
+**Branche de développement, non publiée.** Pour essayer les droits d’équipe,
+exportez `VR_ADMIN_GROUPS=1` avant les commandes `account` et le démarrage
+de la démo. Le superutilisateur dispose de `/admin/groups/`. Consultez le
+[scénario de préparation](site/content/administration.md) et les
+[consignes de migration](site/content/donnees.md) avant de modifier une base
+existante. Les projets utilisant `AuthStore (db)` gardent leurs droits directs.
+
 Créer le premier administrateur depuis un shell Bash, puis démarrer la démo :
 
 ```bash

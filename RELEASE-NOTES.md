@@ -1,5 +1,11 @@
 # ValaReborn 1.10.0
 
+> **Travaux postérieurs, non publiés.** Une correction autonome rétablit
+> les valeurs de `vr_http_requests_total`. Écarter les anciennes séries
+> erronées des calculs de débit. La branche de la prochaine mineure ajoute
+> séparément les groupes d’administration, avec migration et activation
+> facultatives. Les fichiers 1.10.0 ci-dessous restent ceux de la publication initiale.
+
 Cette version mineure regroupe les métriques de limitation de débit, les
 filtres temporels du journal d’administration et la liaison des entiers dans
 les pages `.vr`. Elle inclut ValaReborn Pages 1.5.0. Aucune migration SQL

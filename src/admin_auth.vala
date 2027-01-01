@@ -9,6 +9,11 @@ namespace ValaReborn {
         private AuthStore store;
         public RateLimiter? login_limiter { get; set; }
         internal string? sessions_path { get; set; default = null; }
+        internal string? groups_path { get; set; }
+        internal bool groups_enabled { get { return store.groups_enabled; } }
+        internal AdminView view () {
+            return new AdminView (home, logout, sessions_path, groups_path, groups_enabled);
+        }
         internal DatabaseExecutor? executor { get; private set; }
         internal Database database { get { return store.database; } }
 
@@ -71,19 +76,9 @@ namespace ValaReborn {
 
         internal void permission_denied (Soup.ServerMessage message, AccountSession session) {
             var html = new StringBuilder ();
-            append_navigation (html, session);
+            view ().append_navigation (html, session);
             html.append ("<h1>Accès refusé</h1><p>Ce compte ne dispose pas de la permission nécessaire.</p>");
             Application.respond (message, 403, "text/html; charset=utf-8", admin_document (html.str));
-        }
-
-        internal void append_navigation (StringBuilder html, AccountSession session) {
-            html.append_printf ("<nav><a href=\"/\">Accueil</a><a href=\"%s\">Administration</a>", home);
-            if (sessions_path != null)
-                html.append_printf ("<a href=\"%s\">Mes sessions</a>", Markup.escape_text (sessions_path));
-            html.append_printf ("</nav><form method=\"post\" action=\"%s\">", logout);
-            append_csrf (html, session.csrf_token);
-            html.append_printf ("<button>Se déconnecter</button> <span>%s</span></form>",
-                Markup.escape_text (session.username));
         }
 
         private void handle_login (Application app, Soup.ServerMessage message) throws Error {
@@ -130,7 +125,7 @@ namespace ValaReborn {
                 }
             }
             if (executor != null && (valid_token (session) || input.password != null)) {
-                app.run_database (message, executor, database, login_work (session, input),
+                app.run_database (message, executor, database, login_work (session, input, groups_enabled),
                     (message, result, error) => {
                         try {
                             if (error != null)
@@ -164,8 +159,8 @@ namespace ValaReborn {
             return result;
         }
 
-        private static DatabaseWork login_work (string? session, LoginInput input) {
-            return db => check_login (new AuthStore (db), session, input);
+        private static DatabaseWork login_work (string? session, LoginInput input, bool groups) {
+            return db => check_login (AuthStore.configured (db, groups), session, input);
         }
 
         private void finish_login (Application app, Soup.ServerMessage message, string? csrf,
@@ -212,7 +207,7 @@ namespace ValaReborn {
             }
             string? csrf = form.lookup ("csrf");
             if (executor != null) {
-                app.run_database (message, executor, database, logout_work (token, csrf),
+                app.run_database (message, executor, database, logout_work (token, csrf, groups_enabled),
                     (message, result, error) => {
                         if (error != null)
                             admin_error (message, error);
@@ -243,8 +238,8 @@ namespace ValaReborn {
             return result;
         }
 
-        private static DatabaseWork logout_work (string token, string? csrf) {
-            return db => check_logout (new AuthStore (db), token, csrf);
+        private static DatabaseWork logout_work (string token, string? csrf, bool groups) {
+            return db => check_logout (AuthStore.configured (db, groups), token, csrf);
         }
 
         private void finish_logout (Application app, Soup.ServerMessage message, LogoutResult result) {
@@ -269,6 +264,39 @@ namespace ValaReborn {
             Application.respond (message, failed ? 401 : 200, "text/html; charset=utf-8", admin_document (html.str));
         }
 
+    }
+
+    // Only immutable rendering inputs cross the worker boundary.
+    internal class AdminView : Object {
+        private string home;
+        private string logout;
+        private string? sessions_path;
+        private string? groups_path;
+        private bool groups;
+
+        internal AdminView (string home, string logout, string? sessions_path, string? groups_path, bool groups) {
+            this.home = home;
+            this.logout = logout;
+            this.sessions_path = sessions_path;
+            this.groups_path = groups_path;
+            this.groups = groups;
+        }
+
+        internal AuthStore store (Database db) {
+            return AuthStore.configured (db, groups);
+        }
+
+        internal void append_navigation (StringBuilder html, AccountSession session) {
+            html.append_printf ("<nav><a href=\"/\">Accueil</a><a href=\"%s\">Administration</a>", home);
+            if (sessions_path != null)
+                html.append_printf ("<a href=\"%s\">Mes sessions</a>", Markup.escape_text (sessions_path));
+            if (groups_path != null && session.is_superuser)
+                html.append_printf ("<a href=\"%s\">Groupes</a>", Markup.escape_text (groups_path));
+            html.append_printf ("</nav><form method=\"post\" action=\"%s\">", logout);
+            append_csrf (html, session.csrf_token);
+            html.append_printf ("<button>Se déconnecter</button> <span>%s</span></form>",
+                Markup.escape_text (session.username));
+        }
     }
 
     internal static string admin_document (string content) {

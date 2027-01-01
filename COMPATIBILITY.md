@@ -47,6 +47,13 @@ ValaReborn reste utilisable sur des machines à CPU/RAM limités (`x86_64` ou `a
 
 ## Garanties explicites de reprise et de mise à niveau
 
+Sur la branche de développement, `AuthStore (db)` conserve le schéma et
+les requêtes 1.10. `AuthStore.with_groups (db)` suppose une migration
+additive après les comptes et le journal avec corrélation. Conserver cette
+migration dans l’historique même après désactivation des groupes. Les
+sessions existantes, droits directs, comptes publics et formats d’état
+restent inchangés. Voir [la qualification](GROUPS-VALIDATION.md).
+
 | Mécanisme | Comportement garanti en cas de panne ou saturation | Limite explicite |
 | --- | --- | --- |
 | Circuit serveur ordinaire | État en mémoire locale (max 256 circuits + tickets en attente, ticket valable 30 s). Au-delà : éviction du ticket inutilisé le plus ancien puis HTTP `503`. | Une perte d’instance coupe le circuit ; le rechargement crée un état initial neuf. |

@@ -4,6 +4,17 @@ Cette feuille de route décrit les prochaines étapes de ValaReborn.
 Les numéros de version sont indicatifs : une version n’est publiée qu’après
 validation complète et revue de la proposition.
 
+## Travaux en revue — aucune publication
+
+- Série 1.10.x : correction isolée des compteurs HTTP, valeurs et deltas
+  vérifiés indépendamment des collectes Prometheus.
+- Jalon proposé 1.11.0 : groupes administratifs facultatifs, sources des
+  droits, révocation, audit et concurrence. Voir le
+  [guide du pilote](site/content/administration.md) et les
+  [preuves locales](GROUPS-VALIDATION.md). Avant décision : qualifier le
+  parcours sur matériel limité, vérifier les jobs natifs de distribution
+  et faire relire les permissions de l’application pilote.
+
 ## État dans la 0.14.0
 
 - Socle disponible : rendu statique, serveur interactif, WebAssembly et Auto ;

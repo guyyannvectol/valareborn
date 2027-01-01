@@ -213,7 +213,7 @@ def postgres(directory):
     options = shlex.join(["-k", str(directory), "-c", "listen_addresses="])
     try:
         run(bin_dir / "pg_ctl", "-D", data, "-l", directory / "postgres.log", "-o", options, "-w", "start")
-        databases = ("core", "async_admin", "admin", "public_accounts", "pilot_metrics",
+        databases = ("core", "async_admin", "admin", "public_accounts", "pilot_metrics", "admin_groups", "groups_http",
                      "authz_bulk", "jobs_media", "observability", "hardening_demo",
                      "hardening_accounts", "bench_demo", "bench_accounts")
         for name in databases:
@@ -294,7 +294,9 @@ def browser(source, demo, work, *, install_deps):
     exported = work / "export"
     run(demo, "export", exported, cwd=work)
     port = free_port()
-    env = {**ENV, "PORT": str(port), "VR_SQLITE": str(work / "browser.sqlite")}
+    env = {**ENV, "PORT": str(port), "VR_SQLITE": str(work / "browser.sqlite"), "VR_ADMIN_GROUPS": "1"}
+    password = secrets.token_hex(18)
+    run(demo, "account", "bootstrap", "admin", env=env, input=(password + "\n").encode())
     handler = partial(SimpleHTTPRequestHandler, directory=exported)
     with serve(demo, env, Admin(port)), ThreadingHTTPServer(("127.0.0.1", 0), handler) as static:
         thread = Thread(target=static.serve_forever)
@@ -302,7 +304,7 @@ def browser(source, demo, work, *, install_deps):
         try:
             run("node", source / "tests/browser.cjs", f"http://localhost:{port}",
                 f"http://127.0.0.1:{static.server_port}",
-                env={**ENV, **chromium})
+                env={**ENV, **chromium, "VR_BROWSER_GROUP_PASSWORD": password})
         finally:
             static.shutdown()
             thread.join()
@@ -466,10 +468,12 @@ def main():
                 # PostgreSQL NOTICEs can fill Meson's 100-line failure excerpt
                 # and hide the failing GLib test and its diagnostic on stdout.
                 run("meson", "test", "-C", build_dir, "core", "async-admin", "authz-bulk", "jobs-media-i18n",
-                    "observability", "migration-proposals", "public-accounts",
+                    "observability", "migration-proposals", "public-accounts", "admin-groups", "groups-http",
                     "--verbose", env={**ENV, "VR_TEST_POSTGRES": dsn["core"],
                                              "VR_TEST_ASYNC_POSTGRES": dsn["async_admin"],
                                              "VR_TEST_AUTHZ_POSTGRES": dsn["authz_bulk"],
+                                             "VR_TEST_GROUPS_POSTGRES": dsn["admin_groups"],
+                                             "VR_TEST_GROUPS_HTTP_POSTGRES": dsn["groups_http"],
                                              "VR_TEST_JOBS_MEDIA_POSTGRES": dsn["jobs_media"],
                                              "VR_TEST_OBSERVABILITY_POSTGRES": dsn["observability"],
                                              "VR_ACCOUNTS_POSTGRES": dsn["public_accounts"]})
