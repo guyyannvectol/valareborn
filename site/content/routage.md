@@ -58,6 +58,36 @@ login.use (limiter.middleware ("login"));
 
 Le middleware renseigne `X-RateLimit-Limit`, `X-RateLimit-Remaining` et `X-RateLimit-Reset` sur chaque requête, puis répond `429 Too Many Requests` avec `Retry-After` (en JSON si `Accept: application/json`, sinon en texte brut) lorsque le quota est dépassé. Par défaut, la clé utilise `request.principal.identifier` si l’utilisateur est authentifié, ou l’adresse IP du client. En mode Redis, `fail_open = false` (par défaut) applique une politique stricte si Redis est momentanément injoignable.
 
+Pour protéger également la connexion à l’administration (`/admin/login/`), assignez un limiteur directement sur `AdminAuth` :
+
+```vala
+auth.login_limiter = new ValaReborn.RateLimiter (5, 60);
+```
+
+## En-têtes de sécurité et CORS (`SecurityHeaders`, `CorsPolicy`)
+
+Activez des en-têtes HTTP de sécurité sur toute l’application (pages, routes, assets et administration) en une ligne :
+
+```vala
+// Preset strict : X-Content-Type-Options, X-Frame-Options, Referrer-Policy,
+// Permissions-Policy, CSP compatible ValaReborn (+ 'wasm-unsafe-eval' si allow_wasm = true)
+// et Strict-Transport-Security émis uniquement sur HTTPS (ou X-Forwarded-Proto: https).
+app.security_headers = new ValaReborn.SecurityHeaders.strict (false);
+```
+
+Pour exposer une API JSON à une origine tierce précise, attachez `CorsPolicy` en middleware sur la route (en incluant `"OPTIONS"` dans les méthodes acceptées) :
+
+```vala
+var cors = new ValaReborn.CorsPolicy ({ "https://app.example.com" });
+cors.allow_credentials = true;
+var api = app.add_route ("/api/items/", { "GET", "POST", "OPTIONS" }, request => {
+    request.respond (200, "application/json; charset=utf-8", "[]");
+});
+api.use (cors.middleware ());
+```
+
+`CorsPolicy` maintient `Vary: Origin`, traite les requêtes preflight `OPTIONS` (`204` ou `403`) et refuse automatiquement d’émettre `*` lorsque `allow_credentials` vaut `true`.
+
 ## Page `.vr` avec une fabrique typée
 
 Avec `@page` seule, `NomDePage.register (app)` utilise le constructeur sans

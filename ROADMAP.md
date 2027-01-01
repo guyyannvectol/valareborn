@@ -211,6 +211,12 @@ proposés jusqu’à la 1.0.
 - Limitation de débit applicative **`RateLimiter`** (`RateLimitDecision`, `RateLimitKeyFunc`) avec stockage en mémoire borné (mono-instance) ou compteurs atomiques **Redis** (multi-instance), middleware HTTP (`X-RateLimit-*`, `429` + `Retry-After`) et journalisation structurée (`tests/core.vala`, `tools/validate-release.py`).
 - Projection multi-fichiers dans **`tools/vr-lsp.py`** vers `vala-language-server` : la complétion (y compris pendant la saisie incomplète), le survol (`K`) et l’aller à la définition (`gd`) résolvent les symboles définis dans `main.vala`, les fichiers `.vala` compagnons et les autres pages `pages/*.vr` (`tests/vr_lsp.py`).
 
+### 1.5.0 — Sécurité HTTP (`SecurityHeaders`, `CorsPolicy`, `AdminAuth.login_limiter`), `valareborn doctor` et parité VSCodium `1.1.0`
+- En-têtes de sécurité HTTP **`SecurityHeaders`** (global via `Application.security_headers` ou par route, preset `SecurityHeaders.strict`, CSP compatible ValaReborn/Wasm, HSTS conditionnel HTTPS), politique **`CorsPolicy`** opt-in (preflight `OPTIONS`, `Vary: Origin`, refus de `*` + credentials) et protection brute-force **`AdminAuth.login_limiter`** (`tests/core.vala`).
+- Commande CLI **`valareborn doctor [--json]`** diagnostiquant l’environnement local (socle SSR requis, Vim/Neovim/LSP, chaîne WebAssembly et services PostgreSQL/Redis facultatifs, `tests/standalone_app.py`, `tools/validate-release.py`).
+- Parité multi-fichiers VLS dans l’extension **`ValaReborn Pages 1.1.0`** (`editors/vscodium`, `diagnosticSources` pour diagnostics et complétion VLS avec `-D VR_TEST_BUILD`, validé dans VSCodium avec et sans `VR_TEST_VLS=1`).
+- Règles SemVer 2.0.0 et regroupement des versions mineures formalisées dans `AGENTS.md`.
+
 ## Pistes suivantes (série 1.x)
 
 - **Cours vidéo** : après fusion sur `main`, validation CI complète (Chromium,
