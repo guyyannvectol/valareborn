@@ -709,12 +709,21 @@ Le test modifie temporairement la page et la feuille de style, puis les rétabli
 
 ## Administration, base de données et Channels
 
-**Branche de développement, non publiée.** Pour essayer les droits d’équipe,
+Pour essayer les droits d’équipe sur une base neuve,
 exportez `VR_ADMIN_GROUPS=1` avant les commandes `account` et le démarrage
 de la démo. Le superutilisateur dispose de `/admin/groups/`. Consultez le
 [scénario de préparation](site/content/administration.md) et les
 [consignes de migration](site/content/donnees.md) avant de modifier une base
 existante. Les projets utilisant `AuthStore (db)` gardent leurs droits directs.
+`AuthStore.with_groups (db)` ajoute les droits des groupes sans les recopier.
+Renommer le libellé conserve la clé. La suppression confirmée retire les
+attributions et réserve la clé. Les droits restants sont visibles dans
+« Origine des droits ». Pour désactiver après migration, utilisez `schema`
+sur toutes les instances, commandes comprises.
+
+La démo exige `vr_admin_audit.view` pour le journal HTML, CSV et JSON.
+Réservez ce droit global aux auditeurs. Écartez les anciennes valeurs
+erronées de `vr_http_requests_total` de vos calculs de débit.
 
 Créer le premier administrateur depuis un shell Bash, puis démarrer la démo :
 

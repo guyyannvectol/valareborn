@@ -16,6 +16,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CCACHE_DISABLE: '1'
+
 jobs:
   validate:
     name: Validation complète (Compose/Nginx inclus) et archive source
@@ -417,7 +420,14 @@ jobs:
           npm ci
           npm test
           framework_version=$(cat ../../VERSION)
-          if [[ "$GITHUB_REF" != refs/tags/pages-v* && "$version" == 0.1.8 && (
+          if [[ "$GITHUB_REF" != refs/tags/pages-v* && "$version" == 1.5.0 && "$framework_version" == 1.11.0 ]]; then
+            # Keep the byte-identical extension tested with both VLS configurations.
+            curl --fail --silent --show-error --location \
+              "https://github.com/guyyannvectol/valareborn/releases/download/v1.10.0/$editor" \
+              --output "$output/$editor"
+            printf '%s  %s\n' 9dce15e052bb10d88d1262afc6a8158f2b584389615ff36de66c2ad6c29fbeba "$editor" \
+              | (cd "$output" && sha256sum --check --strict)
+          elif [[ "$GITHUB_REF" != refs/tags/pages-v* && "$version" == 0.1.8 && (
             "$framework_version" == 0.3.0 || "$framework_version" == 0.4.0 ||
             "$framework_version" == 0.5.0 || "$framework_version" == 0.6.0 ||
             "$framework_version" == 0.7.0 || "$framework_version" == 0.8.0

@@ -1,6 +1,6 @@
 Tous ces types appartiennent à l’espace de noms `ValaReborn`. Le build Meson génère les signatures complètes dans `build/valareborn.vapi`, avec les types de retour et les erreurs déclarées.
 
-## Groupes administratifs (branche non publiée)
+## Groupes administratifs
 
 Après migration, `new AuthStore.with_groups (db)` active la résolution
 pour `AdminAuth` ou `AdminAuth.with_executor`. `mount_admin_groups (app,
@@ -9,12 +9,17 @@ teste l’union des sources ; la politique par enregistrement s’applique ensui
 
 `new AdminGroups (db, session_token)` vérifie la session administrative
 superutilisateur à chaque appel. Conservez le jeton côté serveur.
-`create (key, label)`, `set_member (key, username, present, revision)` et
+`create (key, label)`, `rename (key, label, revision)`,
+`delete_group (key, confirmation, revision)`,
+`set_member (key, username, present, revision)` et
 `set_permission (key, permission, granted, revision)` acceptent un dernier
 argument `correlation_id` facultatif. Résultat `AdminGroupResult` :
 `CHANGED`, `UNCHANGED`, `INVALID`, `CONFLICT` ou `FORBIDDEN`. Une erreur
 SQL lève `DatabaseError`. Clé au format identifiant de compte, libellé de
 1 à 128 octets, permission au format des droits directs. Révision initiale 1.
+La confirmation doit être égale à la clé. Une clé supprimée reste réservée.
+Une clé absente ou une révision périmée lors d’une modification donne
+`CONFLICT`. Seul `CHANGED` avance la révision et produit une trace.
 
 `list_groups ()` renvoie clé, libellé et révision ; `members (key)` et
 `permissions (key)` donnent une colonne chacun. `sources (username)` renvoie

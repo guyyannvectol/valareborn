@@ -47,12 +47,16 @@ ValaReborn reste utilisable sur des machines à CPU/RAM limités (`x86_64` ou `a
 
 ## Garanties explicites de reprise et de mise à niveau
 
-Sur la branche de développement, `AuthStore (db)` conserve le schéma et
+`AuthStore (db)` conserve le schéma et
 les requêtes 1.10. `AuthStore.with_groups (db)` suppose une migration
 additive après les comptes et le journal avec corrélation. Conserver cette
 migration dans l’historique même après désactivation des groupes. Les
 sessions existantes, droits directs, comptes publics et formats d’état
 restent inchangés. Voir [la qualification](GROUPS-VALIDATION.md).
+La démo réserve désormais `/api/politique/audit/` aux titulaires de
+`vr_admin_audit.view`. Contrôlez les clients de supervision avant la bascule.
+Une session résolue après validation SQL voit les nouveaux droits ; un objet
+`AccountSession` conservé par le code applicatif reste un instantané.
 
 | Mécanisme | Comportement garanti en cas de panne ou saturation | Limite explicite |
 | --- | --- | --- |

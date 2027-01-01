@@ -2,7 +2,7 @@
 
 `new Database.sqlite (path)` crée ou ouvre un fichier SQLite ; `new Database.postgres (dsn)` accepte une chaîne libpq. Réutilisez la même configuration pour migrer, administrer et servir une application. Dans la démo, `VR_DATABASE_URL` choisit PostgreSQL ; sinon, `VR_SQLITE` choisit le fichier (par défaut `valareborn.db`).
 
-## Migrer les groupes facultatifs (branche non publiée)
+## Migrer les groupes facultatifs
 
 Sauvegardez la base et vérifiez sa restauration. Gardez toutes les migrations
 publiées. Dans une application neuve, par exemple :
@@ -22,6 +22,13 @@ par compte), `vr_admin_group_permissions` et `vr_admin_group_changes`.
 Les détails sont reliés à `vr_admin_audit` par le modèle
 `vr_admin_group_changes` et `record_id`. Appliquez la même rétention
 aux deux tables en supprimant les paires dans une transaction.
+Conservez les lignes `deleted=1` de `vr_admin_groups` pour réserver les
+clés historiques. Sauvegardez ensemble comptes, sessions, permissions,
+groupes, journal et historique des migrations. Sur une copie isolée,
+vérifiez les séquences, l’accès du superutilisateur et les droits effectifs
+avant de reprendre les écritures. Une restauration peut réactiver des
+sessions et des droits révoqués : invalidez les sessions restaurées et
+réconciliez les changements intervenus depuis la sauvegarde.
 
 Déployez les binaires compatibles sur toutes les instances. Dans la démo,
 utilisez `VR_ADMIN_GROUPS=schema` pour migrer sans attribuer de droits,

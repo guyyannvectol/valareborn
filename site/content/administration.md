@@ -23,7 +23,7 @@ Connectez-vous à [http://localhost:8080/admin/](http://localhost:8080/admin/). 
 
 Les permissions sont `<table>.view`, `.create`, `.update` et `.delete`. Pour modifier une ligne, accordez aussi `.view`. La permission `.view` sur la table cible donne accès à ses suggestions, à ses libellés et au filtre et au tri par libellé. Les droits sont relus à la requête suivante ; une reconnexion n’est pas nécessaire.
 
-## Préparation des commandes par équipe (branche non publiée)
+## Préparation des commandes par équipe
 
 Sur une base de démo isolée, exportez `VR_ADMIN_GROUPS=1` avant les
 commandes de comptes et le démarrage. Créez l’administrateur initial et
@@ -53,6 +53,18 @@ Le journal comporte une entrée par changement effectif. Aucun groupe
 imbriqué, refus explicite ou compte public. Dans une application, montez
 la même politique sur chaque accès au modèle et activez les groupes
 dans tous les résolveurs de session, y compris les routes personnalisées.
+
+**Renommer** change le libellé sans toucher aux affectations. Pour
+**Supprimer le groupe**, retapez sa clé. Cette opération retire membres et
+permissions du groupe en une transaction. La clé reste réservée et le
+journal est conservé. Vérifiez ensuite **Origine des droits** : une permission
+directe ou issue d’un autre groupe reste valable. Une requête déjà autorisée
+peut se terminer ; la prochaine résolution après commit relit la base.
+
+`vr_admin_audit.view` donne accès aux métadonnées globales (acteur, action,
+identifiant et corrélation), y compris via `/api/politique/audit/`. Le
+détail des affectations reste réservé au superutilisateur. Dans la démo,
+`tasks.all` étend le périmètre à tous les projets : limitez son attribution.
 
 ## Intégrer l’admin à son application
 
