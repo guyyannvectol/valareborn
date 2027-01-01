@@ -2,6 +2,42 @@
 
 `new Database.sqlite (path)` crée ou ouvre un fichier SQLite ; `new Database.postgres (dsn)` accepte une chaîne libpq. Réutilisez la même configuration pour migrer, administrer et servir une application. Dans la démo, `VR_DATABASE_URL` choisit PostgreSQL ; sinon, `VR_SQLITE` choisit le fichier (par défaut `valareborn.db`).
 
+## Migrer les groupes facultatifs
+
+Sauvegardez la base et vérifiez sa restauration. Gardez toutes les migrations
+publiées. Dans une application neuve, par exemple :
+
+```vala
+db.migrate ({
+    AuthStore.migration (1),
+    AdminAudit.migration (2),
+    AdminGroups.migration (3).depends_on ({ 1, 2 })
+});
+```
+
+Avec un ancien journal, incluez aussi `AdminAudit.correlation_migration`
+avant les groupes. La démo ajoute la migration 13 après les versions 4,
+8 et 11. Elle crée `vr_admin_groups`, `vr_admin_group_members` (index
+par compte), `vr_admin_group_permissions` et `vr_admin_group_changes`.
+Les détails sont reliés à `vr_admin_audit` par le modèle
+`vr_admin_group_changes` et `record_id`. Appliquez la même rétention
+aux deux tables en supprimant les paires dans une transaction.
+Conservez les lignes `deleted=1` de `vr_admin_groups` pour réserver les
+clés historiques. Sauvegardez ensemble comptes, sessions, permissions,
+groupes, journal et historique des migrations. Sur une copie isolée,
+vérifiez les séquences, l’accès du superutilisateur et les droits effectifs
+avant de reprendre les écritures. Une restauration peut réactiver des
+sessions et des droits révoqués : invalidez les sessions restaurées et
+réconciliez les changements intervenus depuis la sauvegarde.
+
+Déployez les binaires compatibles sur toutes les instances. Dans la démo,
+utilisez `VR_ADMIN_GROUPS=schema` pour migrer sans attribuer de droits,
+puis `1` partout avant la première affectation. Pour désactiver, suspendez
+les écritures, sauvegardez les affectations, repassez partout à `schema`.
+Conservez ce réglage pour les commandes `account` également : `0` et les
+anciens binaires ne connaissent pas la migration 13. Aucun droit hérité
+n’est recopié comme droit direct. Vérifiez l’accès de l’administrateur initial.
+
 ## Déclarer et interroger des modèles
 
 L’exemple suivant s’exécute dans une méthode autorisée à lever `DatabaseError`. Il crée les tables sur une base neuve et insère une tâche liée à un projet :

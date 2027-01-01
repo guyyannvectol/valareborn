@@ -13,6 +13,10 @@ output { font-variant-numeric: tabular-nums; }
 label { display: block; }
 td, th { padding: .3rem .65rem; text-align: start; }
 nav a { margin-inline-end: 1rem; }
+.vr-groups { overflow-wrap: anywhere; }
+.vr-groups form { margin-block: 1rem; }
+.vr-groups input { box-sizing: border-box; max-width: 100%; }
+.vr-groups button, .vr-groups a { margin: .25rem .5rem .25rem 0; }
 [data-vr-disconnected]::before {
     content: "Connexion interrompue. Rechargez la page pour reprendre.";
     display: block;

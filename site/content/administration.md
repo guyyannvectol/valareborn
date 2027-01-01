@@ -23,6 +23,49 @@ Connectez-vous à [http://localhost:8080/admin/](http://localhost:8080/admin/). 
 
 Les permissions sont `<table>.view`, `.create`, `.update` et `.delete`. Pour modifier une ligne, accordez aussi `.view`. La permission `.view` sur la table cible donne accès à ses suggestions, à ses libellés et au filtre et au tri par libellé. Les droits sont relus à la requête suivante ; une reconnexion n’est pas nécessaire.
 
+## Préparation des commandes par équipe
+
+Sur une base de démo isolée, exportez `VR_ADMIN_GROUPS=1` avant les
+commandes de comptes et le démarrage. Créez l’administrateur initial et
+un compte `alice` sans droit direct. Connectez-vous comme administrateur,
+créez deux projets `alice` et `bob` et une tâche par projet.
+
+1. Dans **Groupes** (`/admin/groups/`), créez la clé `preparation` et
+   le libellé « Préparation ». Ajoutez `tasks.view` et `tasks.update`,
+   puis `alice` comme membre. Chaque envoi modifie une seule attribution.
+2. Dans un autre navigateur, connectez-vous comme `alice`. La politique
+   limite la liste, la recherche, le CSV, les actions et l’API des tâches
+   au projet portant son identifiant. La suppression reste interdite.
+   Avec cette option, `/admin/` et `/admin/taches-politique/` partagent
+   le filtre. N’accordez pas `tasks.all` : la politique de démonstration
+   donne explicitement à cette permission accès à tous les projets.
+3. Comme superutilisateur, recherchez `alice` dans **Origine des droits**.
+   Retirez le membre et actualisez la liste dans sa session ouverte :
+   accès refusé dès la résolution suivante, sauf autre source du droit.
+   Une opération déjà autorisée peut se terminer. Une page déjà affichée
+   reste visible jusqu’à son renouvellement.
+
+Seul le superutilisateur peut consulter les affectations et les détails du
+journal. Les écritures exigent une session active, l’origine correcte,
+un jeton CSRF et, après création, la révision affichée. Un conflit HTTP 409
+réaffiche les données : relisez-les avant de renvoyer le formulaire.
+Le journal comporte une entrée par changement effectif. Aucun groupe
+imbriqué, refus explicite ou compte public. Dans une application, montez
+la même politique sur chaque accès au modèle et activez les groupes
+dans tous les résolveurs de session, y compris les routes personnalisées.
+
+**Renommer** change le libellé sans toucher aux affectations. Pour
+**Supprimer le groupe**, retapez sa clé. Cette opération retire membres et
+permissions du groupe en une transaction. La clé reste réservée et le
+journal est conservé. Vérifiez ensuite **Origine des droits** : une permission
+directe ou issue d’un autre groupe reste valable. Une requête déjà autorisée
+peut se terminer ; la prochaine résolution après commit relit la base.
+
+`vr_admin_audit.view` donne accès aux métadonnées globales (acteur, action,
+identifiant et corrélation), y compris via `/api/politique/audit/`. Le
+détail des affectations reste réservé au superutilisateur. Dans la démo,
+`tasks.all` étend le périmètre à tous les projets : limitez son attribution.
+
 ## Intégrer l’admin à son application
 
 1. Ajoutez `AuthStore.migration(version)` après vos migrations de schéma.

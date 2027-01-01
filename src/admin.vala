@@ -209,7 +209,7 @@ namespace ValaReborn {
         var input = new AdminListQuery (query);
         if (auth.executor != null && database == auth.database) {
             app.run_database (message, auth.executor, database,
-                admin_csv_work (model, input, token, relation, policy, record_audit),
+                admin_csv_work (model, input, token, relation, policy, record_audit, auth.groups_enabled),
                 (message, result, error) => {
                     if (error != null)
                         admin_error (message, error);
@@ -229,8 +229,8 @@ namespace ValaReborn {
 
     private static DatabaseWork admin_csv_work (Model model, AdminListQuery query, string token,
                                                 ManyToMany? relation, AdminModelPolicy policy,
-                                                bool record_audit) {
-        return db => load_admin_csv (db, model, query, new AuthStore (db).find_session (token),
+                                                bool record_audit, bool groups) {
+        return db => load_admin_csv (db, model, query, AuthStore.configured (db, groups).find_session (token),
             relation, policy, record_audit);
     }
 
@@ -330,7 +330,7 @@ namespace ValaReborn {
         var input = new AdminListQuery (query);
         if (auth.executor != null && database == auth.database) {
             app.run_database (message, auth.executor, database,
-                admin_list_work (path, model, input, auth, token, relation, relation_label, policy),
+                admin_list_work (path, model, input, auth.view (), token, relation, relation_label, policy),
                 (message, result, error) => {
                     if (error != null)
                         admin_error (message, error);
@@ -342,21 +342,21 @@ namespace ValaReborn {
         try {
             var session = auth.session (message);
             reply_admin_model (message, auth,
-                load_admin_list (path, database, model, input, auth, session, relation, relation_label, policy));
+                load_admin_list (path, database, model, input, auth.view (), session, relation, relation_label, policy));
         } catch (DatabaseError error) {
             admin_error (message, error);
         }
     }
 
-    private static DatabaseWork admin_list_work (string path, Model model, AdminListQuery query, AdminAuth auth,
+    private static DatabaseWork admin_list_work (string path, Model model, AdminListQuery query, AdminView auth,
                                                  string token, ManyToMany? relation, string relation_label,
                                                  AdminModelPolicy? policy) {
-        return db => load_admin_list (path, db, model, query, auth, new AuthStore (db).find_session (token),
+        return db => load_admin_list (path, db, model, query, auth, auth.store (db).find_session (token),
             relation, relation_label, policy);
     }
 
     private static AdminModelResult load_admin_list (string path, Database database, Model model,
-                                                      AdminListQuery query, AdminAuth auth, AccountSession? session,
+                                                      AdminListQuery query, AdminView auth, AccountSession? session,
                                                       ManyToMany? relation, string relation_label, AdminModelPolicy? policy)
                                                       throws DatabaseError {
         if (session == null)
@@ -413,7 +413,7 @@ namespace ValaReborn {
             form = read_admin_form (app, message, out form_status);
         if (auth.executor != null && database == auth.database) {
             app.run_database_with_rejection (message, auth.executor, database,
-                admin_change_work (path, model, auth, relation, relation_label, create_schema, token, form, form_status, policy),
+                admin_change_work (path, model, auth.view (), relation, relation_label, create_schema, token, form, form_status, policy),
                 (message, result, error) => {
                     if (error != null)
                         admin_error (message, error);
@@ -425,16 +425,17 @@ namespace ValaReborn {
         }
         try {
             reply_admin_model (message, auth,
-                submit_admin_change (path, database, model, auth, relation, relation_label, create_schema,
+                submit_admin_change (path, database, model, auth.view (), relation, relation_label, create_schema,
                     auth.session (message), form, form_status, policy));
         } catch (DatabaseError error) {
             admin_error (message, error);
         }
     }
 
-    private static string? admin_retry_page (string path, FormData? form, int retry_after) {
+    internal static string? admin_retry_page (string path, FormData? form, int retry_after) {
         var action = form?.lookup ("action");
-        if (action != "create" && action != "update" && action != "delete" && action != "bulk")
+        if (action != "create" && action != "update" && action != "delete" && action != "bulk"
+            && action != "add" && action != "remove" && action != "grant" && action != "revoke" && action != "rename")
             return null;
 
         // This response has no database state. Send the original controls back through the normal POST handler.
@@ -454,14 +455,14 @@ namespace ValaReborn {
         return admin_document (html.str);
     }
 
-    private static DatabaseWork admin_change_work (string path, Model model, AdminAuth auth, ManyToMany? relation,
+    private static DatabaseWork admin_change_work (string path, Model model, AdminView auth, ManyToMany? relation,
                                                     string relation_label, FormSchema create_schema, string token,
                                                     FormData? form, uint form_status, AdminModelPolicy? policy) {
         return db => submit_admin_change (path, db, model, auth, relation, relation_label, create_schema,
-            new AuthStore (db).find_session (token), form, form_status, policy);
+            auth.store (db).find_session (token), form, form_status, policy);
     }
 
-    private static AdminModelResult submit_admin_change (string path, Database database, Model model, AdminAuth auth,
+    private static AdminModelResult submit_admin_change (string path, Database database, Model model, AdminView auth,
                                                           ManyToMany? relation, string relation_label,
                                                           FormSchema create_schema, AccountSession? session,
                                                           FormData? form, uint form_status, AdminModelPolicy? policy)
@@ -655,7 +656,7 @@ namespace ValaReborn {
     }
 
     private static string admin_page (string path, Database database, Model model, int offset,
-                                      AdminListQuery query, AdminAuth auth, AccountSession session,
+                                      AdminListQuery query, AdminView auth, AccountSession session,
                                       ManyToMany? relation, string relation_label, AdminModelPolicy? policy,
                                       Filter[] visible)
                                      throws DatabaseError {
@@ -1055,7 +1056,7 @@ namespace ValaReborn {
         var input = new AdminAuditQuery (query);
         if (auth.executor != null && database == auth.database) {
             app.run_database (message, auth.executor, database,
-                admin_audit_work (path, input, auth, token, permission, wants_csv, enable_csv_export, csv_max_rows),
+                admin_audit_work (path, input, auth.view (), token, permission, wants_csv, enable_csv_export, csv_max_rows),
                 (message, result, error) => {
                     if (error != null)
                         admin_error (message, error);
@@ -1067,22 +1068,22 @@ namespace ValaReborn {
         try {
             var session = auth.session (message);
             reply_admin_model (message, auth,
-                load_admin_audit (path, database, input, auth, session, permission,
+                load_admin_audit (path, database, input, auth.view (), session, permission,
                     wants_csv, enable_csv_export, csv_max_rows));
         } catch (DatabaseError error) {
             admin_error (message, error);
         }
     }
 
-    private static DatabaseWork admin_audit_work (string path, AdminAuditQuery query, AdminAuth auth,
+    private static DatabaseWork admin_audit_work (string path, AdminAuditQuery query, AdminView auth,
                                                   string token, string permission, bool wants_csv,
                                                   bool enable_csv_export, int csv_max_rows) {
-        return db => load_admin_audit (path, db, query, auth, new AuthStore (db).find_session (token),
+        return db => load_admin_audit (path, db, query, auth, auth.store (db).find_session (token),
             permission, wants_csv, enable_csv_export, csv_max_rows);
     }
 
     private static AdminModelResult load_admin_audit (string path, Database database, AdminAuditQuery query,
-                                                      AdminAuth auth, AccountSession? session, string permission,
+                                                      AdminView auth, AccountSession? session, string permission,
                                                       bool wants_csv, bool enable_csv_export, int csv_max_rows)
                                                       throws DatabaseError {
         if (session == null)
@@ -1138,7 +1139,7 @@ namespace ValaReborn {
     }
 
     private static string admin_audit_page (string path, GenericArray<Row> rows, int offset,
-                                            AdminAuditQuery query, AdminAuth auth, AccountSession session,
+                                            AdminAuditQuery query, AdminView auth, AccountSession session,
                                             bool enable_csv_export) {
         var html = new StringBuilder ();
         auth.append_navigation (html, session);
@@ -1228,7 +1229,7 @@ namespace ValaReborn {
         }
         if (auth.executor != null && database == auth.database) {
             app.run_database (message, auth.executor, database,
-                admin_sessions_list_work (path, auth, token),
+                admin_sessions_list_work (path, auth.view (), token),
                 (message, result, error) => {
                     if (error != null)
                         admin_error (message, error);
@@ -1240,27 +1241,27 @@ namespace ValaReborn {
         try {
             var session = auth.session (message);
             reply_admin_sessions (app, message, auth,
-                load_admin_sessions (path, database, auth, session, token));
+                load_admin_sessions (path, database, auth.view (), session, token));
         } catch (DatabaseError error) {
             admin_error (message, error);
         }
     }
 
-    private static DatabaseWork admin_sessions_list_work (string path, AdminAuth auth, string token) {
-        return db => load_admin_sessions (path, db, auth, new AuthStore (db).find_session (token), token);
+    private static DatabaseWork admin_sessions_list_work (string path, AdminView auth, string token) {
+        return db => load_admin_sessions (path, db, auth, auth.store (db).find_session (token), token);
     }
 
-    private static AdminModelResult load_admin_sessions (string path, Database database, AdminAuth auth,
+    private static AdminModelResult load_admin_sessions (string path, Database database, AdminView auth,
                                                          AccountSession? session, string token)
                                                          throws DatabaseError {
         if (session == null)
             return new AdminModelResult (303);
-        var sessions = new AuthStore (database).list_sessions (session.username, token);
+        var sessions = auth.store (database).list_sessions (session.username, token);
         return new AdminModelResult (200, null, admin_sessions_page (path, sessions, auth, session));
     }
 
     private static string admin_sessions_page (string path, GenericArray<SessionInfo> sessions,
-                                               AdminAuth auth, AccountSession session) {
+                                               AdminView auth, AccountSession session) {
         var html = new StringBuilder ();
         auth.append_navigation (html, session);
         html.append ("<h1>Sessions actives</h1>");
@@ -1322,7 +1323,7 @@ namespace ValaReborn {
             form = read_admin_form (app, message, out form_status);
         if (auth.executor != null && database == auth.database) {
             app.run_database (message, auth.executor, database,
-                admin_sessions_change_work (path, token, form, form_status, audit),
+                admin_sessions_change_work (path, token, form, form_status, audit, auth.groups_enabled),
                 (message, result, error) => {
                     if (error != null)
                         admin_error (message, error);
@@ -1333,7 +1334,7 @@ namespace ValaReborn {
         }
         try {
             reply_admin_sessions (app, message, auth,
-                submit_admin_sessions_change (path, database, auth.session (message), token,
+                submit_admin_sessions_change (path, database, auth.view ().store (database), auth.session (message), token,
                     form, form_status, audit));
         } catch (DatabaseError error) {
             admin_error (message, error);
@@ -1341,12 +1342,15 @@ namespace ValaReborn {
     }
 
     private static DatabaseWork admin_sessions_change_work (string path, string token,
-                                                            FormData? form, uint form_status, bool audit) {
-        return db => submit_admin_sessions_change (path, db, new AuthStore (db).find_session (token), token,
-            form, form_status, audit);
+                                                            FormData? form, uint form_status, bool audit, bool groups) {
+        return db => {
+            var store = AuthStore.configured (db, groups);
+            return submit_admin_sessions_change (path, db, store, store.find_session (token), token,
+                form, form_status, audit);
+        };
     }
 
-    private static AdminModelResult submit_admin_sessions_change (string path, Database database,
+    private static AdminModelResult submit_admin_sessions_change (string path, Database database, AuthStore store,
                                                                   AccountSession? session, string token,
                                                                   FormData? form, uint form_status,
                                                                   bool audit) throws DatabaseError {
@@ -1357,7 +1361,6 @@ namespace ValaReborn {
         if (!secure_equal (form.lookup ("csrf"), session.csrf_token))
             return new AdminModelResult (403);
         string? action = form.lookup ("action");
-        var store = new AuthStore (database);
         if (action == "revoke") {
             string? session_id = form.lookup ("session_id");
             if (!valid_session_id (session_id))

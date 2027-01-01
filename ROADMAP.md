@@ -4,6 +4,14 @@ Cette feuille de route décrit les prochaines étapes de ValaReborn.
 Les numéros de version sont indicatifs : une version n’est publiée qu’après
 validation complète et revue de la proposition.
 
+## Jalon 1.11.0 — droits d’équipe et stabilisation
+
+Le [bilan du 1er janvier 2027](https://github.com/guyyannvectol/valareborn/tree/4bea746)
+porte sur `aba191f`. Depuis cet audit, la correction du compteur HTTP et
+les tests numériques rejoignent les groupes facultatifs dans la même mineure.
+Le [pilote](site/content/administration.md) couvre le cycle de vie des groupes,
+la provenance, la révocation et les conflits. Voir les [mesures](GROUPS-VALIDATION.md).
+
 ## État dans la 0.14.0
 
 - Socle disponible : rendu statique, serveur interactif, WebAssembly et Auto ;
@@ -252,11 +260,12 @@ proposés jusqu’à la 1.0.
 
 ## Pistes suivantes (série 1.x)
 
-- **Cours vidéo** : après fusion sur `main`, validation CI complète (Chromium,
-  `.deb` Debian 13 vierge, Compose multi-instance) et publication du tag
-  `v1.0.0`, dégel et mise à jour du cours vidéo (0.10.0 → 1.0.0).
-- **Évolutions rétrocompatibles 1.x** : enrichissements additifs sans rupture
-  d’API ni de schéma obligatoire.
+- Valider les politiques dans une application métier indépendante, avec
+  restauration complète des comptes, du journal et des affectations.
+- Mesurer le retard de la boucle GLib en cas de panne Redis et de contention
+  sur les routes SQL synchrones, puis borner les attentes et les travaux.
+- Éprouver l’idempotence des effets externes après expiration des baux et
+  la restauration conjointe des fichiers et des données SQL.
 
 ## Limites connues
 

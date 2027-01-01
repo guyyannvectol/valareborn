@@ -1,8 +1,8 @@
-# Compatibilité, garanties de reprise et politique de stabilité (v1.10.0)
+# Compatibilité, garanties de reprise et politique de stabilité (v1.11.0)
 
 Ce document fixe la matrice de compatibilité vérifiée, les garanties explicites
 de reprise et de mise à niveau ainsi que la politique de versionnement
-sémantique et de dépréciation en vigueur pour **ValaReborn 1.10.0** et la série
+sémantique et de dépréciation en vigueur pour **ValaReborn 1.11.0** et la série
 `1.x`.
 
 ## Matrice de compatibilité (Debian 13 / Trixie)
@@ -46,6 +46,17 @@ ValaReborn reste utilisable sur des machines à CPU/RAM limités (`x86_64` ou `a
 - **Chaîne WebAssembly / WASI** : non requise pour installer le paquet Debian, compiler une application SSR ou exécuter des circuits serveur interactifs.
 
 ## Garanties explicites de reprise et de mise à niveau
+
+`AuthStore (db)` conserve le schéma et
+les requêtes 1.10. `AuthStore.with_groups (db)` suppose une migration
+additive après les comptes et le journal avec corrélation. Conserver cette
+migration dans l’historique même après désactivation des groupes. Les
+sessions existantes, droits directs, comptes publics et formats d’état
+restent inchangés. Voir [la qualification](GROUPS-VALIDATION.md).
+La démo réserve désormais `/api/politique/audit/` aux titulaires de
+`vr_admin_audit.view`. Contrôlez les clients de supervision avant la bascule.
+Une session résolue après validation SQL voit les nouveaux droits ; un objet
+`AccountSession` conservé par le code applicatif reste un instantané.
 
 | Mécanisme | Comportement garanti en cas de panne ou saturation | Limite explicite |
 | --- | --- | --- |

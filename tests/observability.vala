@@ -69,7 +69,7 @@ int main (string[] args) {
         var demo = new DemoServer (args[1], "vr-observability", "VR_TEST_OBSERVABILITY_POSTGRES", true, true);
         demo.account ({ "bootstrap", "admin" }, true);
         demo.account ({ "create", "alice" }, true);
-        foreach (string perm in new string[] { "tasks.view", "tasks.create", "tasks.update", "tasks.delete" })
+        foreach (string perm in new string[] { "tasks.view", "tasks.create", "tasks.update", "tasks.delete", "vr_admin_audit.view" })
             demo.account ({ "grant", "alice", perm }, false);
 
         demo.start ();
@@ -155,6 +155,14 @@ int main (string[] args) {
             assert_cmpuint (metrics.status, CompareOperator.EQ, 200);
             assert_true (metrics.contains ("# TYPE vr_http_requests_total counter"));
             assert_true (metrics.contains ("vr_http_requests_total{method=\"GET\",status=\"200\"}"));
+            string missing = "vr_http_requests_total{method=\"GET\",status=\"404\"} ";
+            assert_false (metrics.contains (missing));
+            for (int i = 1; i <= 11; i++) {
+                assert (anon.http.get ("/missing-metrics-test").status == 404);
+                if (i == 1 || i == 11)
+                    assert_true (anon.http.get ("/_demo/metrics").contains (missing + i.to_string () + "\n"));
+            }
+            assert_true (anon.http.get ("/_demo/metrics").contains (missing + "11\n"));
             assert_true (metrics.contains ("# TYPE vr_http_request_duration_microseconds histogram"));
             assert_true (metrics.contains ("# TYPE vr_circuits_active gauge"));
             assert_true (metrics.contains ("# TYPE vr_circuits_pending gauge"));

@@ -26,6 +26,7 @@ namespace ValaReborn {
         public string username { get; private set; }
         public string csrf_token { get; private set; }
         private bool superuser;
+        internal bool is_superuser { get { return superuser; } }
         private GenericSet<string> permissions = new GenericSet<string> (str_hash, str_equal);
 
         internal AccountSession (string username, string csrf_token, bool superuser, GenericArray<Row> grants) {
@@ -44,9 +45,19 @@ namespace ValaReborn {
     public class AuthStore : Object {
         public const int SESSION_SECONDS = 8 * 60 * 60;
         internal Database database { get; private set; }
+        internal bool groups_enabled { get; private set; }
 
         public AuthStore (Database database) {
             this.database = database;
+        }
+
+        public AuthStore.with_groups (Database database) {
+            this (database);
+            groups_enabled = true;
+        }
+
+        internal static AuthStore configured (Database db, bool groups) {
+            return groups ? new AuthStore.with_groups (db) : new AuthStore (db);
         }
 
         /** Initial auth schema; keep its SQL stable once published. */
@@ -90,8 +101,7 @@ namespace ValaReborn {
 
         public void set_permission (string username, string permission, bool granted)
                                     throws DatabaseError, AuthError {
-            if (!valid_username (username) || permission.length > 128 ||
-                !Regex.match_simple ("^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)+\\z", permission))
+            if (!valid_username (username) || !valid_permission (permission))
                 throw new AuthError.INVALID_VALUE ("Compte ou permission invalide");
             database.query (granted
                 ? "INSERT INTO vr_permissions (username, permission) VALUES ($1, $2) ON CONFLICT DO NOTHING"
@@ -134,8 +144,11 @@ namespace ValaReborn {
             // allows() already accepts every permission for a superuser.
             if (account.get_boolean (2) == true)
                 return new AccountSession (account.get (0), account.get (1), true, new GenericArray<Row> ());
-            var grants = database.query ("SELECT permission FROM vr_permissions WHERE username = $1",
-                { account.get (0) });
+            const string direct = "SELECT permission FROM vr_permissions WHERE username = $1";
+            const string effective = "SELECT permission FROM vr_permissions WHERE username = $1"
+                + " UNION SELECT p.permission FROM vr_admin_group_members m "
+                + "JOIN vr_admin_group_permissions p ON p.group_key=m.group_key WHERE m.username=$1";
+            var grants = database.query (groups_enabled ? effective : direct, { account.get (0) });
             return new AccountSession (account.get (0), account.get (1), false, grants);
         }
 
@@ -203,7 +216,12 @@ namespace ValaReborn {
             return (int) deleted.length;
         }
 
-        private static bool valid_username (string username) {
+        internal static bool valid_permission (string permission) {
+            return permission.length <= 128 &&
+                Regex.match_simple ("^[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)+\\z", permission);
+        }
+
+        internal static bool valid_username (string username) {
             return Regex.match_simple ("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\\z", username);
         }
 

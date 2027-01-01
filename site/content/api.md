@@ -1,5 +1,33 @@
 Tous ces types appartiennent à l’espace de noms `ValaReborn`. Le build Meson génère les signatures complètes dans `build/valareborn.vapi`, avec les types de retour et les erreurs déclarées.
 
+## Groupes administratifs
+
+Après migration, `new AuthStore.with_groups (db)` active la résolution
+pour `AdminAuth` ou `AdminAuth.with_executor`. `mount_admin_groups (app,
+"/admin/groups/", auth)` utilise leur base et leur exécuteur. `allows`
+teste l’union des sources ; la politique par enregistrement s’applique ensuite.
+
+`new AdminGroups (db, session_token)` vérifie la session administrative
+superutilisateur à chaque appel. Conservez le jeton côté serveur.
+`create (key, label)`, `rename (key, label, revision)`,
+`delete_group (key, confirmation, revision)`,
+`set_member (key, username, present, revision)` et
+`set_permission (key, permission, granted, revision)` acceptent un dernier
+argument `correlation_id` facultatif. Résultat `AdminGroupResult` :
+`CHANGED`, `UNCHANGED`, `INVALID`, `CONFLICT` ou `FORBIDDEN`. Une erreur
+SQL lève `DatabaseError`. Clé au format identifiant de compte, libellé de
+1 à 128 octets, permission au format des droits directs. Révision initiale 1.
+La confirmation doit être égale à la clé. Une clé supprimée reste réservée.
+Une clé absente ou une révision périmée lors d’une modification donne
+`CONFLICT`. Seul `CHANGED` avance la révision et produit une trace.
+
+`list_groups ()` renvoie clé, libellé et révision ; `members (key)` et
+`permissions (key)` donnent une colonne chacun. `sources (username)` renvoie
+une ligne par couple permission/source : chaîne vide pour une source directe,
+clé pour un groupe, permission `*` pour le superutilisateur. Ces lectures
+acceptent `offset` en dernier argument (0 par défaut, 50 lignes maximum)
+et lèvent `DatabaseError.INVALID_VALUE` si l’accès ou la pagination est invalide.
+
 ## Application
 
 | Membre | Rôle |
@@ -142,7 +170,7 @@ l’inscription précédente.
 
 | Type | Membres |
 | --- | --- |
-| `SecurityHeaders` | `SecurityHeaders()`, `SecurityHeaders.strict(allow_wasm = false, hsts_max_age_seconds = 31536000, trust_forwarded_proto = true)`, `SecurityHeaders.default_csp(allow_wasm = false)`, `content_type_options`, `frame_options`, `referrer_policy`, `permissions_policy`, `content_security_policy`, `hsts_max_age_seconds`, `hsts_include_subdomains`, `trust_forwarded_proto`, `trusted_proxies`, `apply(message)`, `middleware() → HttpMiddleware`. Attachable globalement via `Application.security_headers` ou par route ; HSTS n’est émis que sur HTTPS (ou derrière un proxy déclaré dans `trusted_proxies`). |
+| `SecurityHeaders` | `SecurityHeaders()`, `SecurityHeaders.strict(allow_wasm = false, hsts_max_age_seconds = 31536000, trust_forwarded_proto = true)`, `SecurityHeaders.default_csp(allow_wasm = false)`, `content_type_options`, `frame_options`, `referrer_policy`, `permissions_policy`, `content_security_policy`, `hsts_max_age_seconds`, `hsts_include_subdomains`, `trust_forwarded_proto`, `trusted_proxies`, `apply(message)`, `middleware() → HttpMiddleware`. HSTS : HTTPS direct ou transmis. Sans liste explicite, `strict` accepte par défaut `X-Forwarded-Proto` de tout pair ; désactivez cette option en accès direct. Configurez la même liste sur les en-têtes, `Application` (cookie Secure) et `RateLimiter` (IP). Elle prime sur les options historiques, dont `trust_forwarded_for` désactivé par défaut. Réécrivez les en-têtes à la frontière de confiance. |
 | `TrustedProxies` | `TrustedProxies(entries = {})`, `TrustedProxies.loopback()`, `add(cidr_or_ip)`, `is_trusted(remote_host) → bool`, `resolve_client_ip(message) → string`, `is_https(message) → bool`. Liste explicite d’adresses IP et préfixes CIDR IPv4/IPv6 de proxys inverses de confiance (opt-in sur `Application`, `RateLimiter` et `SecurityHeaders`) : remonte `X-Forwarded-For` de droite à gauche et ignore tout `X-Forwarded-*` forgé par un pair non fiable. |
 | `CorsPolicy` | `CorsPolicy(allowed_origins, allowed_methods = ..., allowed_headers = ...)`, `allow_credentials`, `max_age_seconds`, `set_exposed_headers(header_names)`, `is_origin_allowed(origin)`, `middleware() → HttpMiddleware`. Gère les pré-vérifications `OPTIONS`, `Vary: Origin` et refuse le joker `*` avec `allow_credentials = true`. |
 | `RateLimiter` | `RateLimiter(max_requests, window_seconds, redis = null, key_prefix = "vr:ratelimit:")`, `max_requests`, `window_seconds`, `key_prefix`, `max_entries`, `fail_open`, `trust_forwarded_for`, `trusted_proxies`, `logger`, `check(key) → RateLimitDecision`, `reset(key)`, `clear()`, `default_client_key(request)`, `middleware(scope = null, key_func = null) → HttpMiddleware`. Fonctionne en mémoire bornée (mono-instance) ou via compteurs atomiques Redis (multi-instance). |

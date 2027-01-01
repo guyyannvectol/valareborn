@@ -2975,7 +2975,8 @@ private void check_observability (Database db) throws Error {
         registry.set_executor (executor);
         registry.set_job_queue (queue, db);
         string prom = registry.format_prometheus ();
-        assert ("vr_http_requests_total" in prom);
+        assert ("# TYPE vr_http_requests_total counter\n" in prom);
+        assert (!("vr_http_requests_total{" in prom));
         assert ("vr_circuits_active 0" in prom);
         assert ("vr_db_queue_depth 0" in prom);
         assert ("vr_jobs_succeeded_total{worker=\"obs-worker\"} 2" in prom);
