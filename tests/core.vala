@@ -2852,6 +2852,122 @@ private void check_observability (Database db) throws Error {
     }
 }
 
+private void check_rate_limiter () {
+    // 1. Local quota, remaining count, reset, eviction cap and fail-closed/fail-open on dead Redis.
+    var limiter = new RateLimiter (2, 60);
+    limiter.max_entries = 2;
+
+    var d1 = limiter.check ("alice");
+    assert (d1.allowed && d1.limit == 2 && d1.remaining == 1 && d1.retry_after_seconds == 0);
+    var d2 = limiter.check ("alice");
+    assert (d2.allowed && d2.remaining == 0);
+    var d3 = limiter.check ("alice");
+    assert (!d3.allowed && d3.remaining == 0 && d3.retry_after_seconds >= 1);
+
+    // Independent keys do not interfere; reset restores quota.
+    assert (limiter.check ("bob").allowed);
+    limiter.reset ("alice");
+    assert (limiter.check ("alice").allowed);
+
+    // Bounded max_entries evicts oldest entry without growing unbounded.
+    assert (limiter.check ("charlie").allowed);
+    limiter.clear ();
+    assert (limiter.check ("alice").remaining == 1);
+
+    // Unreachable Redis respects fail_open=false (default) vs fail_open=true.
+    var dead_redis = new RedisClient ("127.0.0.1", 1);
+    var closed_rl = new RateLimiter (5, 30, dead_redis);
+    assert (!closed_rl.check ("k").allowed);
+    closed_rl.fail_open = true;
+    assert (closed_rl.check ("k").allowed);
+
+    // 2. End-to-end HTTP middleware via ValaReborn.Testing (429 + Retry-After + X-RateLimit-* + JSON + logger).
+    try {
+        var logs = new GenericArray<string> ();
+        var logger = new StructuredLogger (LogLevel.DEBUG, line => logs.add (line));
+        var app = new ValaReborn.Application ();
+        app.enable_observability (logger, true);
+
+        var http_rl = new RateLimiter (2, 60);
+        http_rl.logger = logger;
+        http_rl.trust_forwarded_for = true;
+
+        var route = app.add_route ("/api/login/", { "POST" }, request => {
+            request.respond (200, "application/json; charset=utf-8", "{\"ok\":true}");
+        });
+        route.use (http_rl.middleware ("login"));
+
+        var server = new ValaReborn.Testing.TestServer (app);
+        try {
+            var client = server.client ();
+            var r1 = client.post_json ("/api/login/", "{}", { "X-Forwarded-For", "198.51.100.10", "Accept", "application/json" });
+            assert_cmpuint (r1.status, CompareOperator.EQ, 200);
+            assert_cmpstr (r1.header ("X-RateLimit-Limit"), CompareOperator.EQ, "2");
+            assert_cmpstr (r1.header ("X-RateLimit-Remaining"), CompareOperator.EQ, "1");
+
+            var r2 = client.post_json ("/api/login/", "{}", { "X-Forwarded-For", "198.51.100.10", "Accept", "application/json" });
+            assert_cmpuint (r2.status, CompareOperator.EQ, 200);
+            assert_cmpstr (r2.header ("X-RateLimit-Remaining"), CompareOperator.EQ, "0");
+
+            var r3 = client.post_json ("/api/login/", "{}", { "X-Forwarded-For", "198.51.100.10", "Accept", "application/json" });
+            assert_cmpuint (r3.status, CompareOperator.EQ, 429);
+            assert_nonnull (r3.header ("Retry-After"));
+            assert_true ("application/json" in (r3.content_type () ?? ""));
+            assert_cmpstr (r3.json_string ("error"), CompareOperator.EQ, "Trop de requêtes");
+
+            // Different client IP still gets 200; plain text Accept gets text/plain 429 on excess.
+            var other1 = client.post_json ("/api/login/", "{}", { "X-Forwarded-For", "198.51.100.11" });
+            assert_cmpuint (other1.status, CompareOperator.EQ, 200);
+            var other2 = client.post_json ("/api/login/", "{}", { "X-Forwarded-For", "198.51.100.11" });
+            assert_cmpuint (other2.status, CompareOperator.EQ, 200);
+            var other3 = client.post_json ("/api/login/", "{}", { "X-Forwarded-For", "198.51.100.11" });
+            assert_cmpuint (other3.status, CompareOperator.EQ, 429);
+            assert_true ("text/plain" in (other3.content_type () ?? ""));
+
+            bool logged_reject = false;
+            for (uint i = 0; i < logs.length; i++) {
+                if ("\"component\":\"rate_limit\"" in logs[i] && "\"event\":\"rejected\"" in logs[i])
+                    logged_reject = true;
+            }
+            assert_true (logged_reject);
+        } finally {
+            server.stop ();
+        }
+    } catch (Error error) {
+        Test.fail_printf ("Échec middleware RateLimiter : %s", error.message);
+    }
+}
+
+private void redis_rate_limit () {
+    string? configured_port = Environment.get_variable ("VR_TEST_REDIS_PORT");
+    int port;
+    if (configured_port == null) {
+        Test.skip ("VR_TEST_REDIS_PORT absent");
+        return;
+    }
+    if (!int.try_parse (configured_port, out port) || port < 1 || port > 65535) {
+        Test.fail_printf ("VR_TEST_REDIS_PORT invalide");
+        return;
+    }
+    var redis = new RedisClient ("127.0.0.1", (uint16) port);
+    var rl_a = new RateLimiter (2, 30, redis, "vr:test-rl:");
+    var rl_b = new RateLimiter (2, 30, redis, "vr:test-rl:");
+    string key = "shared-" + Uuid.string_random ();
+    rl_a.reset (key);
+
+    var d1 = rl_a.check (key);
+    assert (d1.allowed && d1.remaining == 1);
+    // Second instance shares the exact same atomic Redis counter.
+    var d2 = rl_b.check (key);
+    assert (d2.allowed && d2.remaining == 0);
+    var d3 = rl_a.check (key);
+    assert (!d3.allowed && d3.remaining == 0 && d3.retry_after_seconds >= 1);
+
+    rl_b.reset (key);
+    assert (rl_a.check (key).allowed);
+    rl_a.reset (key);
+}
+
 public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/render/modes", render_modes);
@@ -2880,6 +2996,8 @@ public int main (string[] args) {
     Test.add_func ("/database/public-account-migration",
         () => check_database_in_isolation ((db) => public_account_migration (db)));
     Test.add_func ("/database/worker-pool", database_pool);
+    Test.add_func ("/rate-limit/local-and-http-middleware", check_rate_limiter);
     Test.add_func ("/redis/cache-round-trip", redis_cache);
+    Test.add_func ("/redis/rate-limit-round-trip", redis_rate_limit);
     return Test.run ();
 }
