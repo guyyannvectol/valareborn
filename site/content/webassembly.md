@@ -62,12 +62,19 @@ build de cette page n’utilise aucun outil WebAssembly.
   `@if packed > 0`, `@if packed < target`, `@if packed == target`), des
   comparaisons de chaînes contre un littéral simple sûr (`@if priority == "express"`,
   `@if status != "brouillon"`, `@if texte != ""`), ainsi que des combinaisons
-  logiques plates `&&` ou `||` (par exemple `@if packed > 0 && packed < target`
-  ou `@if priority == "express" || ready`, sans mélanger `&&` et `||` dans la
-  même condition) avec `@else` / `@endif`, ainsi que les liaisons `@onclick`,
+  logiques `&&` ou `||`. Groupez explicitement les opérateurs différents :
+  `@if (priority == "express" || ready) && packed < target`. Le mélange au
+  même niveau est refusé. Les blocs acceptent `@else` et se terminent par
+  `@endif`. Les liaisons comprennent `@onclick`,
   `@onsubmit` et `@bind` / `@bind:input` / `@bind:after` (sur `<input>`,
   `<textarea>` — y compris saisies multilignes UTF-8 — et `<select>` vers un
-  champ `string`, ou `<input type="checkbox">` vers un champ `bool`). Avec
+  champ `string`, ou `<input type="checkbox">` vers un champ `bool`).
+  Pour un champ `int`, utilisez par exemple
+  `<input type="number" @bind:input="target" @bind:after="refresh">`.
+  `@bind` valide au changement et `@bind:input` à chaque saisie. Seuls les
+  chiffres décimaux avec signe `-` facultatif sont acceptés, de `-2147483648`
+  à `2147483647`. Une saisie vide, fractionnaire ou hors plage conserve
+  l’état précédent et ne déclenche pas `refresh`. Avec
   plusieurs champs ou des champs `string`, la sérialisation canonique
   (`valareborn-ints:...`, `valareborn-scalars:...` ou `valareborn-fields:...`
   préfixé par longueur en octets UTF-8) lie le format aux noms et types

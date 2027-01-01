@@ -377,6 +377,7 @@ def check_wasm(page, port, log, node):
   <label><input type="checkbox" @bind="urgent"> Urgent</label>
   <label>Priorité <select @bind="priority"><option value="normal">Normal</option><option value="haute">Haute</option></select></label>
   <label>Détails <textarea @bind:input="details"></textarea></label>
+  <input type="number" @bind="limit" @bind:after="bump">
   <button type="submit">Enregistrer</button>
 </form>
 <output>{{ edits.to_string () }} — {{ urgent ? "Urgent" : "Normal" }}</output>
@@ -386,7 +387,7 @@ def check_wasm(page, port, log, node):
 @if edits > 0
 <p class="has-edits">Modifié</p>
 @endif
-@if edits > 0 && edits < limit
+@if (edits > 0 || urgent) && edits < limit
 <p class="under-limit">Sous la limite</p>
 @endif
 @if priority == "haute" || urgent
@@ -470,10 +471,15 @@ def check_wasm(page, port, log, node):
         assert.notEqual(state, 0);
         assert.ok(view(state).includes('<p class="saved">Café, &lt;A &amp; B&gt;</p>'));
         assert.equal(api.vr_text_dispatch(state, 3, put("invalid")), 0);
+        for (const invalid of ["", "-", "3.2", "1e2", "3 ", "2147483648", "-2147483649"])
+            assert.equal(api.vr_text_dispatch(state, 6, put(invalid)), 0);
+        state = api.vr_text_dispatch(state, 6, put("-2147483648"));
+        assert.ok(view(state).includes('value="-2147483648"'));
+        assert.ok(view(state).includes("<output>2 — Urgent</output>"));
     """)
 
     # Strict diagnostics for mismatched @bind field types & invalid @if comparisons in automatic Wasm.
-    page.write_text(bound_wasm.replace('@bind:input="note"', '@bind:input="edits"'), encoding="utf-8")
+    page.write_text(bound_wasm.replace('@bind:input="note"', '@bind:input="urgent"'), encoding="utf-8")
     wait_for(lambda: "@bind sur un champ texte attend un champ string" in log_text(log))
     assert bound_module in request(port, "GET", "/")
     page.write_text(bound_wasm.replace('@bind="urgent"', '@bind="note"'), encoding="utf-8")

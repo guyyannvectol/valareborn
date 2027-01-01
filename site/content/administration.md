@@ -164,9 +164,16 @@ mount_admin_audit (app, "/admin/audit/", database, auth, "vr_admin_audit.view", 
   (`vr_admin_audit.view` par défaut ; les superutilisateurs y ont accès d’office).
 - La vue est strictement **en lecture seule** (`GET`/`HEAD`, `405` sur `POST`),
   compatible avec `AdminAuth.with_executor`, paginée par `offset` (20 entrées
-  par page), filtrable par `model`, `actor` et `correlation_id`, servie avec
+  par page), filtrable par `model`, `actor`, `correlation_id`, `action`,
+  `since` et `until`, servie avec
   `Cache-Control: no-store` et `X-Frame-Options: DENY` et échappe entièrement
   chaque cellule HTML sans exposer de secrets.
+- Exemple : `/admin/audit/?action=export_csv&since=2026-12-01&until=2026-12-31`.
+  L’action est exacte. Chaque borne accepte une date `YYYY-MM-DD` ou des
+  secondes Unix. Les deux bornes sont inclusives : une date commence à
+  00:00:00 UTC pour `since` et se termine à 23:59:59 UTC pour `until`.
+  Une date impossible ou une plage inversée donne HTTP 400. La pagination
+  conserve les filtres ; l’export repart du début de la sélection.
 - En passant `enable_csv_export = true`, les routes `export.csv` et
   `?export=csv` exportent les entrées filtrées en RFC 4180 avec protection
   anti-injection de formules (`AdminModelPolicy.escape_csv_cell`). La démo

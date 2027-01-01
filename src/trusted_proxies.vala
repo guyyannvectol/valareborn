@@ -12,6 +12,21 @@ namespace ValaReborn {
                 add (entry);
         }
 
+        /** Parse a comma-separated IP/CIDR configuration or the loopback preset. */
+        public static TrustedProxies? parse (string? configuration) throws IOError {
+            string value = (configuration ?? "").strip ();
+            if (value == "")
+                return null;
+            if (value == "loopback")
+                return loopback ();
+            string[] entries = value.split (",");
+            foreach (string entry in entries) {
+                if (!("/" in entry) && new InetAddress.from_string (entry.strip ()) == null)
+                    throw new IOError.INVALID_ARGUMENT ("Adresse IP de proxy invalide : " + entry);
+            }
+            return new TrustedProxies (entries);
+        }
+
         /** Preset trusting loopback proxies (127.0.0.0/8 and ::1/128). */
         public static TrustedProxies loopback () {
             try {

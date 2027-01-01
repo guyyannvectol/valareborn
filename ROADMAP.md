@@ -241,6 +241,15 @@ proposés jusqu’à la 1.0.
 - Enrichissement du sous-ensemble WebAssembly `.vr` automatique (`tools/pages.py`, **`ValaReborn Pages 1.4.0`**) : comparaisons de chaînes contre un littéral simple sûr (`@if priority == "express"`, `@if status != "brouillon"`), comparaisons entières entre deux opérandes (`int` / `<state>.length` / constante 32 bits : `@if packed < target`, `@if edits > items.length`) et combinaisons logiques plates `&&` ou `||` (refus explicite du mélange ambigu `&&` + `||`), sans import WASI, avec parité HTML octet pour octet sur `/preparation-parite/` et `/liste-parite/` (`tests/keyed_lines.vala`, `tests/browser.cjs`, `tests/standalone_app.py`, `tests/vr_lsp.py`, `editors/vscodium`).
 - Fiabilité CI sous Ubuntu 24.04 : diagnostic HTTP enrichi et nettoyage de session/contexte dans `TestClient.connect_websocket` / `TestWebSocket.close` (`src/testing.vala`), et attente active de disponibilité des deux upstreams `app`/`app2` derrière Nginx/TLS dans `tests/multi-instance.cjs`.
 
+### 1.10.0 — Observabilité, audit et liaison entière
+
+- `RateLimiter.allowed_total` et `rejected_total`, export Prometheus par portée
+  dans `MetricsRegistry`, `TrustedProxies.parse` et `VR_TRUSTED_PROXIES` dans la démo.
+- `AdminAudit.list` et `/admin/audit/` : action exacte, bornes UTC inclusives,
+  pagination et CSV sur SQLite et PostgreSQL sans migration.
+- Liaison `int` sur `<input>` et conditions groupées en WebAssembly automatique.
+  Pages 1.5.0 embarque le compilateur et gère la fermeture ou l’absence de VLS.
+
 ## Pistes suivantes (série 1.x)
 
 - **Cours vidéo** : après fusion sur `main`, validation CI complète (Chromium,

@@ -11,6 +11,13 @@ meson test -C build --print-errorlogs
 meson test -C build testing-integration --print-errorlogs
 ```
 
+`keyed-lines` compare les vues serveur et WebAssembly sur `/preparation-parite/`
+et `/liste-parite/` et vérifie l’absence d’import WASI. `tests/browser.cjs`
+compare aussi le HTML avec le mode Auto dans Chromium. `core` et `authz-bulk`
+exercent les filtres UTC et CSV ; `observability` contrôle les compteurs
+Prometheus. Utilisez des bases PostgreSQL de test séparées pour `VR_TEST_POSTGRES`
+et `VR_TEST_AUTHZ_POSTGRES`.
+
 ## Mesurer sur matériel cible (`x86_64` ou `ARM64`)
 
 Le script `tools/measure-platform.py` mesure séparément le temps de compilation SSR et complet, le démarrage HTTP, la mémoire RSS, la suite `meson test` et le banc de charge mixte, en enregistrant l’architecture et le mode exact d’exécution (natif `x86_64`, natif `arm64`, ou émulation QEMU — jamais confondus) :
@@ -93,8 +100,8 @@ Pour vérifier uniquement l’archive candidate et l’application qu’elle per
 
 ```sh
 bash tools/package-release.sh dist
-(cd dist && sha256sum -c valareborn-1.9.0.tar.gz.sha256)
-python3 tools/validate-release.py --archive dist/valareborn-1.9.0.tar.gz
+(cd dist && sha256sum -c valareborn-1.10.0.tar.gz.sha256)
+python3 tools/validate-release.py --archive dist/valareborn-1.10.0.tar.gz
 ```
 
 Cette vérification utilise les dépendances serveur et ne requiert ni WebAssembly ni services externes.

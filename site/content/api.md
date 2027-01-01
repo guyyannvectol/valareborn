@@ -66,7 +66,7 @@ Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/do
 | --- | --- |
 | `AdminAuth` | `AdminAuth(app, store, path)`, `AdminAuth.with_executor(...)`, `AdminAuth.session_token(message)`, `login_limiter`. |
 | `mount_admin` | `mount_admin(app, path, database, model, auth)`, `mount_admin_with_relation(...)`, `mount_admin_with_relation_and_policy(...)`, `mount_admin_audit(app, path, database, auth, permission = "vr_admin_audit.view", enable_csv_export = false, csv_max_rows = 10000)`, `mount_admin_sessions(app, path, database, auth, audit = false)` au niveau du namespace. |
-| `mount_admin_with_policy`, `AdminModelPolicy`, `AdminBulkAction`, `AdminAudit` | Monter une administration avec des filtres par action, des actions groupées atomiques vérifiées par enregistrement (`add_bulk_action`, `AdminBulkAction.delete`), la recherche plein texte opt-in (`enable_search(index)`, `search_index`), l’export CSV sécurisé opt-in (`enable_csv_export(max_rows = 10000)`, `csv_export`, `csv_max_rows`, `AdminModelPolicy.escape_csv_cell(value)`), la consultation back-office en lecture seule (`mount_admin_audit`) et le journal `AdminAudit` (`migration(version)`, `correlation_migration(version)`, `record(...)`, `list(..., correlation_id = null)`). |
+| `mount_admin_with_policy`, `AdminModelPolicy`, `AdminBulkAction`, `AdminAudit` | Monter une administration avec des filtres par action, des actions groupées atomiques vérifiées par enregistrement (`add_bulk_action`, `AdminBulkAction.delete`), la recherche plein texte opt-in (`enable_search(index)`, `search_index`), l’export CSV sécurisé opt-in (`enable_csv_export(max_rows = 10000)`, `csv_export`, `csv_max_rows`, `AdminModelPolicy.escape_csv_cell(value)`), la consultation back-office en lecture seule (`mount_admin_audit`) et le journal `AdminAudit` (`migration(version)`, `correlation_migration(version)`, `record(...)`, `list(..., correlation_id = null, action = null, since = null, until = null)`). Bornes inclusives en secondes Unix (`int64?`). |
 | `AccessPolicy`, `AccessPrincipal`, `PrincipalKind` | Politique d’autorisation transversale partagée entre routes HTTP (`guard_route`, `can_access_record`), circuits privés (`add_authorized_private_circuit`) et administration (`for_admin`). |
 | `PublicAccountStore`, `PublicAccountSession`, `PublicAccountHttp` | Comptes publics isolés de l’administration (`register`, `sign_in`, `find_session`, `lock_session`, `sign_out`, `list_sessions(email, current_token = null)`, `revoke_session(email, session_id)`, `revoke_other_sessions(current_token)`, vérification/réinitialisation), aides HTTP/CSRF (`private_response`, `form_token`, `read_form`, `session_token`, `set_session`) et limitation de débit opt-in (`PublicAccountHttp.check_rate_limit(message, limiter, action = "public-account")`). |
 | `PublicAccountMailer` | `PublicAccountMailer(executable, sender)`, `send_verification(email, code)`, `send_reset(email, code)` en asynchrone. |
@@ -127,10 +127,21 @@ Voir [Channels et Redis](/docs/channels/) pour les limites et le cycle de vie du
 | --- | --- |
 | `Observability` | `REQUEST_ID_HEADER`, `is_valid_correlation_id(value)`, `generate_correlation_id()`, `resolve_correlation_id(message, accept_incoming = true)`, `correlation_id_for(message)`, `current_correlation_id()`, `set_current_correlation_id(correlation_id)`, `correlation_middleware(accept_incoming = true)`. |
 | `StructuredLogger`, `LogLevel`, `LogSink` | `StructuredLogger(min_level = INFO, sink = null)`, `StructuredLogger.to_file(path, min_level = INFO)`, `min_level`, `log(level, component, event_name, fields = {}, correlation_id = null)`, `debug(...)`, `info(...)`, `warn(...)`, `error(...)`. Niveaux : `DEBUG`, `INFO`, `WARN`, `ERROR`. |
-| `MetricsRegistry` | `MetricsRegistry(app)`, `set_executor(executor)`, `set_job_queue(queue, db = null)`, `format_prometheus() → string`. Réunit les métriques HTTP, circuits, circuits privés, `DatabaseExecutor` et `JobQueue`. |
+| `MetricsRegistry` | `MetricsRegistry(app)`, `set_executor(executor)`, `set_job_queue(queue, db = null)`, `add_rate_limiter(name, limiter)`, `format_prometheus() → string`. Réunit les métriques HTTP, circuits, circuits privés, `RateLimiter`, `DatabaseExecutor` et `JobQueue`. |
 | `DatabaseExecutor` | `DatabaseExecutor(workers = DEFAULT_WORKERS, queue_capacity = DEFAULT_QUEUE_CAPACITY)`, `logger`, `close()`, `format_metrics()`. |
 
 ## Sécurité HTTP et limitation de débit
+
+`TrustedProxies.parse(configuration)` accepte `loopback` ou une liste d’IP/CIDR
+séparées par des virgules. Une valeur vide ou absente renvoie `null`.
+
+Avant le démarrage, appelez `registry.add_rate_limiter ("login", limiter)`.
+Les propriétés `limiter.allowed_total` et `limiter.rejected_total` comptent
+chaque décision depuis la création du limiteur, même après `clear()` ou
+`reset()`. Les séries `vr_rate_limit_decisions_total` portent les étiquettes
+`scope` (ici `login`) et `decision` (`allowed` ou `rejected`). Les compteurs
+restent locaux au processus même avec Redis. Réutiliser un nom remplace
+l’inscription précédente.
 
 | Type | Membres |
 | --- | --- |

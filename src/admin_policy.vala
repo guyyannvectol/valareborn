@@ -203,8 +203,11 @@ namespace ValaReborn {
         /** Query audit entries ordered from newest to oldest. Column 6 is correlation_id (or null). */
         public static GenericArray<Row> list (Database db, string? model_table = null,
                                               string? actor = null, int limit = 100, int offset = 0,
-                                              string? correlation_id = null)
+                                              string? correlation_id = null, string? action = null,
+                                              int64? since = null, int64? until = null)
                                               throws DatabaseError {
+            if (since != null && until != null && since > until)
+                throw new DatabaseError.INVALID_VALUE ("Plage de dates inversée");
             if (limit < 1 || limit > 1000 || offset < 0)
                 throw new DatabaseError.INVALID_VALUE ("Pagination invalide");
             bool with_cid = has_correlation_column (db);
@@ -225,6 +228,21 @@ namespace ValaReborn {
                 params += correlation_id;
                 where.append (where.len == 0 ? " WHERE " : " AND ");
                 where.append ("correlation_id = $%d".printf (params.length));
+            }
+            if (action != null) {
+                params += action;
+                where.append (where.len == 0 ? " WHERE " : " AND ");
+                where.append ("action = $%d".printf (params.length));
+            }
+            if (since != null) {
+                params += since.to_string ();
+                where.append (where.len == 0 ? " WHERE " : " AND ");
+                where.append ("occurred_at >= $%d".printf (params.length));
+            }
+            if (until != null) {
+                params += until.to_string ();
+                where.append (where.len == 0 ? " WHERE " : " AND ");
+                where.append ("occurred_at <= $%d".printf (params.length));
             }
             params += limit.to_string ();
             int lim_idx = params.length;

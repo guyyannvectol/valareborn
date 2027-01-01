@@ -501,10 +501,23 @@ async function preparationParity(browser) {
             await view.locator("[data-vr-progress]").waitFor();
             await view.locator("[data-vr-remaining]").waitFor();
             await view.locator("[data-vr-dispatch-badge]").waitFor();
+            await view.locator("[data-vr-expedite]").waitFor();
+            await view.locator('input[type="number"]').fill("2");
+            await view.locator("output").getByText("2 / 2 — Prête", { exact: true }).waitFor();
+            await view.locator("[data-vr-expedite]").waitFor({ state: "detached" });
         }
         const [serverHtml, wasmHtml, autoHtml] = await Promise.all(views.map(view => view.innerHTML()));
         assert.equal(wasmHtml, serverHtml);
         assert.equal(autoHtml, serverHtml);
+        assert((await page.goto(at(demo, "/liste-parite/"))).ok());
+        for (const view of views) {
+            await add(view, "Carnet bleu");
+            await view.locator('input[data-vr-focus="vr-bind-filter"]').fill("bleu");
+            await view.locator("[data-vr-filtered]").waitFor();
+        }
+        const lists = await Promise.all(views.map(view => view.innerHTML()));
+        assert.equal(lists[1], lists[0]);
+        assert.equal(lists[2], lists[0]);
     } finally {
         await context.close();
     }

@@ -360,6 +360,12 @@ private void add_i18n_routes (ValaReborn.Application app) throws Error {
 
 private ValaReborn.Application demo (bool development) throws Error {
     var app = new ValaReborn.Application ();
+    var proxies = TrustedProxies.parse (Environment.get_variable ("VR_TRUSTED_PROXIES"));
+    if (proxies != null) {
+        app.trusted_proxies = proxies;
+        app.security_headers = new SecurityHeaders ();
+        app.security_headers.trusted_proxies = proxies;
+    }
     app.render_mode = RenderMode.INTERACTIVE_SERVER;
     app.pwa = !development;
     add_resource (app, "/_vr/counter.wasm", "counter.wasm", "application/wasm");

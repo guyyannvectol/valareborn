@@ -193,6 +193,13 @@ de `compose.multi.yaml`. Si `VR_HTTP_PORT` a changé, adaptez les
 
 ### Déclarer explicitement les proxys de confiance (`TrustedProxies`)
 
+Dans la démo, `VR_TRUSTED_PROXIES=loopback` convient si seul un proxy local
+peut joindre l’application. Sinon, indiquez les pairs TCP réels, par exemple
+`VR_TRUSTED_PROXIES=192.0.2.10,2001:db8:42::/64`. Transmettez la variable au
+processus ou au conteneur. La démo partage cette politique entre `Application`
+et `SecurityHeaders`. Le proxy frontal doit écraser les en-têtes transmis par
+le visiteur (`X-Forwarded-For` et `X-Forwarded-Proto`).
+
 Pour empêcher un client non fiable de forger `X-Forwarded-For` (contournement
 de `RateLimiter`) ou `X-Forwarded-Proto: https` (forçage de HSTS / `Secure`),
 déclarez explicitement vos proxys inverses avec `TrustedProxies` (adresses IP
@@ -336,7 +343,7 @@ Testez régulièrement la procédure de restauration sur un environnement isolé
 
 ## Matrice de compatibilité et garanties de reprise
 
-Plateformes de référence vérifiées en 1.9.0 : **Debian 13 (trixie) `amd64` et `arm64` (`aarch64`)** avec Vala `0.56.18`, Meson `1.7.0`, GLib `2.84.4`, libsoup `3.6.5`, SQLite `3.46.1`, PostgreSQL `17.12`, OpenSSL `3.5.10`, JSON-GLib `1.10.6`, Redis `7` / `8.0.2` et Clang/LLD `19.1.7` (facultatif). `armhf` 32 bits reste hors périmètre.
+Plateformes de référence vérifiées en 1.10.0 : **Debian 13 (trixie) `amd64` et `arm64` (`aarch64`)** avec Vala `0.56.18`, Meson `1.7.0`, GLib `2.84.4`, libsoup `3.6.5`, SQLite `3.46.1`, PostgreSQL `17.12`, OpenSSL `3.5.10`, JSON-GLib `1.10.6`, Redis `7` / `8.0.2` et Clang/LLD `19.1.7` (facultatif). `armhf` 32 bits reste hors périmètre.
 
 - **Circuit serveur ordinaire** : état en mémoire uniquement ; perte d’instance → nouvel état au rechargement ; saturation (256 circuits actifs) → HTTP `503`.
 - **Circuit public résumable Redis (`r.v1.*`)** : instantané ≤ 64 Kio, TTL 30 min renouvelé à chaque mutation ; perte d’instance (`SIGKILL`) → reconnexion transparente sur une autre instance sans rechargement ; perte Redis → `503`/`1011` ; expiration → `1008`.
