@@ -72,6 +72,29 @@ int main () {
         assert (groups.permissions ("second").length == 0);
         assert (db.query ("SELECT id FROM vr_admin_group_changes").length == 8);
         assert (groups.set_permission ("second", "tasks.view", true, 4) == AdminGroupResult.CHANGED);
+        assert (groups.rename ("second", "  Deux ", 5) == AdminGroupResult.UNCHANGED);
+        assert (groups.rename ("second", string.nfill (127, 'a') + "é", 5) == AdminGroupResult.INVALID);
+        assert (groups.rename ("second", "Trois", 5) == AdminGroupResult.CHANGED);
+        assert (groups.delete_group ("second", "second", 5) == AdminGroupResult.CONFLICT);
+        assert (groups.delete_group ("second", "", 6) == AdminGroupResult.INVALID);
+        assert (new AdminGroups (db, token).delete_group ("second", "second", 6) == AdminGroupResult.FORBIDDEN);
+        db.query ("ALTER TABLE vr_admin_audit RENAME TO unavailable_audit");
+        try {
+            groups.delete_group ("second", "second", 6);
+            assert_not_reached ();
+        } catch (DatabaseError.QUERY expected) {}
+        db.query ("ALTER TABLE unavailable_audit RENAME TO vr_admin_audit");
+        assert (resolve (store, token).allows ("tasks.view"));
+        assert (groups.set_member ("team", "alice", true, 4) == AdminGroupResult.CHANGED);
+        legacy.set_permission ("alice", "tasks.view", true);
+        assert (groups.delete_group ("second", "second", 6) == AdminGroupResult.CHANGED);
+        assert (groups.sources ("alice").length == 2);
+        assert (groups.list_groups ().length == 1 && groups.members ("second").length == 0);
+        assert (groups.permissions ("second").length == 0);
+        assert (groups.create ("second", "Réutilisation") == AdminGroupResult.CONFLICT);
+        assert (groups.rename ("second", "Inactif", 7) == AdminGroupResult.CONFLICT);
+        assert (db.query ("SELECT id FROM vr_admin_group_changes WHERE group_key='second'").length == 7);
+        legacy.set_permission ("alice", "tasks.view", false);
         db.transaction (conn => {
             for (int i = 1; i < 100; i++) {
                 string key = "test" + i.to_string ();

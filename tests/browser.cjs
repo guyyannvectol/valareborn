@@ -561,7 +561,7 @@ async function asyncBindingForm(browser) {
 }
 
 async function adminGroups(browser, password) {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 320, height: 640 } });
     try {
         await page.goto(at(demo, "/admin/login/"));
         await page.locator("[name=username]").fill("admin");
@@ -578,6 +578,13 @@ async function adminGroups(browser, password) {
         await page.getByRole("alert").waitFor();
         assert.equal(await page.evaluate(() => document.activeElement.getAttribute("role")), "alert");
         assert.equal(await member.inputValue(), "unknown");
+        await page.getByLabel("Libellé").fill("A".repeat(128));
+        await page.getByRole("button", { name: "Renommer" }).click();
+        await page.getByRole("status").waitFor();
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        await page.getByLabel(/Retapez la clé/).fill("team");
+        await page.getByRole("button", { name: "Supprimer le groupe" }).click();
+        await page.getByRole("button", { name: "Créer" }).waitFor();
     } finally {
         await page.close();
     }

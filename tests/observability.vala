@@ -69,7 +69,7 @@ int main (string[] args) {
         var demo = new DemoServer (args[1], "vr-observability", "VR_TEST_OBSERVABILITY_POSTGRES", true, true);
         demo.account ({ "bootstrap", "admin" }, true);
         demo.account ({ "create", "alice" }, true);
-        foreach (string perm in new string[] { "tasks.view", "tasks.create", "tasks.update", "tasks.delete" })
+        foreach (string perm in new string[] { "tasks.view", "tasks.create", "tasks.update", "tasks.delete", "vr_admin_audit.view" })
             demo.account ({ "grant", "alice", perm }, false);
 
         demo.start ();

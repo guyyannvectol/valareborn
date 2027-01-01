@@ -794,7 +794,10 @@ private void admin (ValaReborn.Application app) throws Error {
         }
     }).use (shared_policy.guard_route (request => resolve_admin_principal (request), "tasks", "view"));
 
+    shared_policy.allow ("vr_admin_audit", "view", (principal, resource, action, id) =>
+        principal.kind == PrincipalKind.ADMIN && principal.allows_permission ("vr_admin_audit.view"));
     app.add_route ("/api/politique/audit/", { "GET" }, request => {
+        request.message.get_response_headers ().replace ("Cache-Control", "no-store");
         try {
             string? cid = request.query_param ("correlation_id");
             string? model_filter = request.query_param ("model");
@@ -815,7 +818,7 @@ private void admin (ValaReborn.Application app) throws Error {
         } catch (DatabaseError error) {
             request.respond (500, "application/json", "{\"error\":\"Erreur SQL\"}");
         }
-    }).use (shared_policy.guard_route (request => resolve_admin_principal (request), "tasks", "view"));
+    }).use (shared_policy.guard_route (request => resolve_admin_principal (request), "vr_admin_audit", "view"));
 
     app.add_route ("/api/politique/justificatifs/", { "GET", "POST" }, request => {
         try {

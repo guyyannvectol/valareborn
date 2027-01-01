@@ -435,7 +435,7 @@ namespace ValaReborn {
     internal static string? admin_retry_page (string path, FormData? form, int retry_after) {
         var action = form?.lookup ("action");
         if (action != "create" && action != "update" && action != "delete" && action != "bulk"
-            && action != "add" && action != "remove" && action != "grant" && action != "revoke")
+            && action != "add" && action != "remove" && action != "grant" && action != "revoke" && action != "rename")
             return null;
 
         // This response has no database state. Send the original controls back through the normal POST handler.

@@ -91,6 +91,11 @@ def run(directory):
         root.request(GROUPS, 403, dict(form, csrf="bad"))
         root.request(GROUPS, 403, form, headers={"Origin": "https://invalid.example"})
         root.request(GROUPS, 303, form)
+        for bad in ("4294967296", "-1", "0x10", "9223372036854775808"):
+            root.request(GROUPS + "?offset=" + bad, 400)
+            # A revision is int64, unlike the bounded pagination offset.
+            root.submit(GROUPS, "rename", 409 if bad == "4294967296" else 400,
+                        key="team", target="Test", revision=bad)
         assert "&lt;Préparation&gt;" in root.request(GROUPS)
         root.submit(GROUPS, "add", key="team", target="alice", revision=1)
         root.submit(GROUPS, "grant", key="team", target="tasks.view", revision=2)
@@ -110,8 +115,12 @@ def run(directory):
                                    (alice_id, "mark_done", 303)]:
             alice.submit(POLICY, "bulk", code, bulk_action=action, **{"selected_" + task: "1"})
         alice.request("/admin/sessions/")
+        audit = "/api/politique/audit/?model=vr_admin_group_changes"
+        alice.request(audit, 403, headers=session_bearer(alice))
         root.submit(GROUPS, "grant", key="team", target="vr_admin_audit.view", revision=4)
         alice.request("/admin/audit/")
+        metadata = alice.request(audit, headers=session_bearer(alice))
+        assert "vr_admin_group_changes" in metadata and "Préparation" not in metadata and "tasks.update" not in metadata
         alice.request(GROUPS, 403)
         fresh = Admin(number)
         fresh.login("alice")
@@ -123,6 +132,21 @@ def run(directory):
         alice.request(API, 403, headers=session_bearer(alice))
         alice.request(POLICY + "export.csv", 403)
         alice.submit(POLICY, "bulk", 403, bulk_action="mark_done", **{"selected_" + alice_id: "1"})
+        root.submit(GROUPS, "create", key="extra", target="Extra")
+        root.submit(GROUPS, "add", key="extra", target="alice", revision=1)
+        root.submit(GROUPS, "grant", key="extra", target="tasks.view", revision=2)
+        root.submit(GROUPS, "rename", key="extra", target="<Équipe>", revision=3)
+        assert "&lt;Équipe&gt;" in root.request(GROUPS + "?key=extra")
+        alice.request(POLICY)
+        deletion = dict(action="delete", key="extra", target="extra", revision=4, csrf=root.token)
+        root.request(GROUPS, 403, dict(deletion, csrf="bad"))
+        root.request(GROUPS, 403, deletion, headers={"Origin": "https://invalid.example"})
+        root.request(GROUPS, 400, dict(deletion, target="team"))
+        root.request(GROUPS, 409, dict(deletion, revision=3))
+        root.request(GROUPS, 303, deletion)
+        alice.request(POLICY, 403)
+        root.request(GROUPS + "?key=extra", 404)
+        root.submit(GROUPS, "create", 409, key="extra", target="Extra")
     with serve(binary, dict(env, VR_ADMIN_SYNC="1"), root):
         alice.origin = root.origin
         root.submit(GROUPS, "add", key="team", target="alice", revision=6)
@@ -132,6 +156,10 @@ def run(directory):
         root.submit(GROUPS, "revoke", key="team", target="tasks.view", revision=7)
         alice.request(POLICY, 403)
         alice.request(API, 403, headers=session_bearer(alice))
+        root.submit(GROUPS, "grant", key="team", target="tasks.view", revision=8)
+    with serve(binary, dict(env, VR_ADMIN_GROUPS="schema"), root):
+        root.request(GROUPS, 404)
+        alice.request(POLICY, 403)
 
 
 with tempfile.TemporaryDirectory() as directory:
