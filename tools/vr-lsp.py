@@ -1272,7 +1272,7 @@ class VrLspServer:
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": {
-                    "serverInfo": {"name": "valareborn-vr-lsp", "version": "1.2.0"},
+                    "serverInfo": {"name": "valareborn-vr-lsp", "version": "1.4.0"},
                     "capabilities": {
                         "textDocumentSync": {
                             "openClose": True,
