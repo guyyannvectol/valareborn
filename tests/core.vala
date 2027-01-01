@@ -3663,6 +3663,7 @@ private void check_private_circuit_hardening_with_db (Database db, bool postgres
     var app = new ValaReborn.Application ();
     string log_path = Path.build_filename (Environment.get_tmp_dir (),
         "vr-priv-hardening-%s-%d.jsonl".printf (postgres ? "pg" : "sqlite", Random.int_range (10000, 99999)));
+    string phase = "configuration";
     try {
         var executor = new DatabaseExecutor (2, 8);
         var logger = new StructuredLogger.to_file (log_path, LogLevel.DEBUG);
@@ -3741,6 +3742,7 @@ private void check_private_circuit_hardening_with_db (Database db, bool postgres
             string ticket = info.fetch (1);
 
             // 1. Connect with custom X-Request-ID and perform normal event + optimistic save-race conflict!
+            phase = "connexion initiale";
             var ws = client.connect_websocket ("/_vr/socket?" + ticket, { "X-Request-ID", "priv-trace-42" });
             try {
                 string f0 = ws.receive_text ();
@@ -3750,6 +3752,7 @@ private void check_private_circuit_hardening_with_db (Database db, bool postgres
                 string challenge = ready0.split ("\n")[1];
 
                 // Event 1: normal mutation (0 -> 1, rev 1 -> 2), inherits priv-trace-42:e1.
+                phase = "mutation";
                 ws.send_text (challenge + ":1:1");
                 string f1 = ws.receive_text ();
                 assert_true ("<output data-vr-val>1</output>" in f1);
@@ -3758,6 +3761,7 @@ private void check_private_circuit_hardening_with_db (Database db, bool postgres
                 challenge = ready1.split ("\n")[1];
 
                 // Event 2: concurrent revision bump between load and save -> clean conflict frame (NOT 1011!).
+                phase = "conflit de révision";
                 simulate_race_bump = true;
                 ws.send_text (challenge + ":1:1");
                 string f2 = ws.receive_text ();
@@ -3767,6 +3771,7 @@ private void check_private_circuit_hardening_with_db (Database db, bool postgres
                 challenge = ready2.split ("\n")[1];
 
                 // Event 3: real non-revision CONSTRAINT error -> closes socket (1011).
+                phase = "contrainte SQL";
                 simulate_hard_constraint = true;
                 ws.send_text (challenge + ":1:1");
                 try {
@@ -3778,6 +3783,7 @@ private void check_private_circuit_hardening_with_db (Database db, bool postgres
             }
 
             // 2. Mid-circuit AccessPolicy revocation -> 1008 close.
+            phase = "révocation de politique";
             var ws_policy = client.connect_websocket ("/_vr/socket?" + ticket);
             try {
                 ws_policy.receive_text ();
@@ -3794,6 +3800,7 @@ private void check_private_circuit_hardening_with_db (Database db, bool postgres
             }
 
             // 3. Stale/malformed challenge -> 1008 close.
+            phase = "défi périmé";
             var ws_bad = client.connect_websocket ("/_vr/socket?" + ticket);
             try {
                 ws_bad.receive_text ();
@@ -3808,6 +3815,7 @@ private void check_private_circuit_hardening_with_db (Database db, bool postgres
             }
 
             // 4. Mid-circuit session revocation -> 1008 close.
+            phase = "révocation de session";
             var ws_rev = client.connect_websocket ("/_vr/socket?" + ticket);
             try {
                 ws_rev.receive_text ();
@@ -3823,6 +3831,7 @@ private void check_private_circuit_hardening_with_db (Database db, bool postgres
             }
 
             // 5. Verify X-Request-ID propagation (connect + derived :e1, :e2) and Prometheus metrics.
+            phase = "métriques et journaux";
             bool saw_connect_cid = false;
             bool saw_event1_cid = false;
             bool saw_event2_cid = false;
@@ -3858,7 +3867,8 @@ private void check_private_circuit_hardening_with_db (Database db, bool postgres
             server.stop ();
         }
     } catch (Error error) {
-        Test.fail_printf ("check_private_circuit_hardening (%s): %s", postgres ? "pg" : "sqlite", error.message);
+        Test.fail_printf ("check_private_circuit_hardening (%s, %s): %s",
+            postgres ? "pg" : "sqlite", phase, error.message);
     } finally {
         FileUtils.unlink (log_path);
     }
