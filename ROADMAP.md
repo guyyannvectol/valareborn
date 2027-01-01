@@ -207,6 +207,10 @@ proposés jusqu’à la 1.0.
 - Résolution automatique multi-fichiers du projet dans **`tools/vr-lsp.py`** (`*.vala` et autres `pages/*.vr` du projet, désactivable avec `--no-project-sources`).
 - Migration en pur Vala de **`async-binding`** et **`keyed-lines`** (`tests/async_binding.vala`, `tests/keyed_lines.vala`).
 
+### 1.4.0 — Limitation de débit (`RateLimiter`) et complétion/`gd` multi-fichiers dans `vr-lsp`
+- Limitation de débit applicative **`RateLimiter`** (`RateLimitDecision`, `RateLimitKeyFunc`) avec stockage en mémoire borné (mono-instance) ou compteurs atomiques **Redis** (multi-instance), middleware HTTP (`X-RateLimit-*`, `429` + `Retry-After`) et journalisation structurée (`tests/core.vala`, `tools/validate-release.py`).
+- Projection multi-fichiers dans **`tools/vr-lsp.py`** vers `vala-language-server` : la complétion (y compris pendant la saisie incomplète), le survol (`K`) et l’aller à la définition (`gd`) résolvent les symboles définis dans `main.vala`, les fichiers `.vala` compagnons et les autres pages `pages/*.vr` (`tests/vr_lsp.py`).
+
 ## Pistes suivantes (série 1.x)
 
 - **Cours vidéo** : après fusion sur `main`, validation CI complète (Chromium,
@@ -224,8 +228,7 @@ proposés jusqu’à la 1.0.
   est réservée aux tables qui correspondent au schéma de modèle déclaré.
 - WebAssembly automatique reste un sous-ensemble portable, sans accès
   direct à GObject, au réseau ou au DOM.
-- La production s’appuie sur Nginx pour TLS et les limites de débit. Les
-  métriques SQL exposées sont celles de la démonstration.
+- La production s’appuie sur Nginx pour TLS (en complément de `RateLimiter` côté application pour les quotas par route, utilisateur ou IP). Les métriques SQL exposées sont celles de la démonstration.
 - Le rechargement automatique est prévu pour Linux et WSL 2 ; le code natif
   n’est pas remplacé à chaud.
 - Absents du périmètre actuel : recherche plein texte, conteneur d’injection
