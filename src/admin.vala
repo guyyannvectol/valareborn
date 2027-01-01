@@ -1005,6 +1005,9 @@ namespace ValaReborn {
     }
 
     internal class AdminAuditQuery : Object {
+        public string action = "";
+        public string since = "";
+        public string until = "";
         public string? offset;
         public string model = "";
         public string actor = "";
@@ -1013,11 +1016,31 @@ namespace ValaReborn {
         public AdminAuditQuery (HashTable<string, string>? query) {
             if (query == null)
                 return;
+            action = query.lookup ("action") ?? "";
+            since = query.lookup ("since") ?? "";
+            until = query.lookup ("until") ?? "";
             offset = query.lookup ("offset");
             model = (query.lookup ("model") ?? "").strip ();
             actor = (query.lookup ("actor") ?? "").strip ();
             correlation_id = (query.lookup ("correlation_id") ?? "").strip ();
         }
+    }
+
+    private static int64? audit_bound (string text, bool end_of_day) throws DatabaseError {
+        if (text == "")
+            return null;
+        if (text.validate () && text.length <= 20) {
+            int64 seconds = 0;
+            if (Regex.match_simple ("^-?[0-9]+\\z", text) && parse_decimal (text, out seconds)
+                && new DateTime.from_unix_utc (seconds) != null)
+                return seconds;
+            if (Regex.match_simple ("^[0-9]{4}-[0-9]{2}-[0-9]{2}\\z", text)) {
+                var midnight = new DateTime.from_iso8601 (text + "T00:00:00Z", null);
+                if (midnight != null)
+                    return midnight.to_unix () + (end_of_day ? 86399 : 0);
+            }
+        }
+        throw new DatabaseError.INVALID_VALUE ("Date UTC invalide (AAAA-MM-JJ ou secondes Unix)");
     }
 
     private static void handle_admin_audit (Application app, Soup.ServerMessage message, string path,
@@ -1067,6 +1090,7 @@ namespace ValaReborn {
         if (!session.allows (permission))
             return new AdminModelResult (403, session);
         if (!query.model.validate () || query.model.length > 256
+            || !query.action.validate () || query.action.length > 256
             || !query.actor.validate () || query.actor.length > 256
             || !query.correlation_id.validate () || query.correlation_id.length > 256)
             throw new DatabaseError.INVALID_VALUE ("Filtre d’audit invalide");
@@ -1074,6 +1098,9 @@ namespace ValaReborn {
         string? model_filter = query.model != "" ? query.model : null;
         string? actor_filter = query.actor != "" ? query.actor : null;
         string? cid_filter = query.correlation_id != "" ? query.correlation_id : null;
+        string? action = query.action != "" ? query.action : null;
+        int64? since = audit_bound (query.since, false);
+        int64? until = audit_bound (query.until, true);
 
         if (wants_csv) {
             var csv = new StringBuilder ("id,actor,model,action,record_id,occurred_at,correlation_id\r\n");
@@ -1081,7 +1108,8 @@ namespace ValaReborn {
             int remaining = csv_max_rows;
             while (remaining > 0) {
                 int batch_size = int.min (1000, remaining);
-                var batch = AdminAudit.list (database, model_filter, actor_filter, batch_size, exported, cid_filter);
+                var batch = AdminAudit.list (database, model_filter, actor_filter, batch_size, exported,
+                    cid_filter, action, since, until);
                 for (uint r = 0; r < batch.length; r++) {
                     var row = batch[r];
                     for (int c = 0; c < 7; c++) {
@@ -1104,7 +1132,7 @@ namespace ValaReborn {
             || offset > int.MAX - 20))
             return new AdminModelResult (400);
 
-        var rows = AdminAudit.list (database, model_filter, actor_filter, 21, offset, cid_filter);
+        var rows = AdminAudit.list (database, model_filter, actor_filter, 21, offset, cid_filter, action, since, until);
         return new AdminModelResult (200, null,
             admin_audit_page (path, rows, offset, query, auth, session, enable_csv_export));
     }
@@ -1122,20 +1150,21 @@ namespace ValaReborn {
             Markup.escape_text (query.actor));
         html.append_printf ("<label>Corrélation (X-Request-ID) <input name=\"correlation_id\" value=\"%s\"></label>",
             Markup.escape_text (query.correlation_id));
+        html.append_printf ("<label>Action <input name=\"action\" value=\"%s\"></label>", Markup.escape_text (query.action));
+        html.append_printf ("<label>Depuis (UTC) <input name=\"since\" value=\"%s\"></label>", Markup.escape_text (query.since));
+        html.append_printf ("<label>Jusqu’au (UTC) <input name=\"until\" value=\"%s\"></label>", Markup.escape_text (query.until));
+        html.append ("<small>AAAA-MM-JJ ou secondes Unix, bornes incluses.</small>");
         html.append_printf ("<button>Filtrer</button> <a href=\"%s\">Effacer</a></form>", path);
 
         var filter_query = new StringBuilder ();
-        if (query.model != "")
-            filter_query.append ("model=" + Uri.escape_string (query.model, null, false));
-        if (query.actor != "") {
+        string[] names = { "model", "actor", "correlation_id", "action", "since", "until" };
+        string[] values = { query.model, query.actor, query.correlation_id, query.action, query.since, query.until };
+        for (int i = 0; i < names.length; i++) {
+            if (values[i] == "")
+                continue;
             if (filter_query.len > 0)
                 filter_query.append ("&amp;");
-            filter_query.append ("actor=" + Uri.escape_string (query.actor, null, false));
-        }
-        if (query.correlation_id != "") {
-            if (filter_query.len > 0)
-                filter_query.append ("&amp;");
-            filter_query.append ("correlation_id=" + Uri.escape_string (query.correlation_id, null, false));
+            filter_query.append (names[i] + "=" + Uri.escape_string (values[i], null, false));
         }
         if (enable_csv_export) {
             string suffix = filter_query.len > 0 ? ("?" + filter_query.str) : "";

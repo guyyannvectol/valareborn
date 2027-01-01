@@ -4061,6 +4061,9 @@ private void check_admin_audit_viewer_with_db (Database db) throws Error {
             "update", i, "cid-%d".printf (i));
     }
     AdminAudit.record (db, "=EVIL<b>", "tasks", "bulk:<script>x</script>", 99, "cid-xss");
+    db.query ("UPDATE vr_admin_audit SET occurred_at = 86399 WHERE action = 'update'");
+    assert (AdminAudit.list (db, null, null, 100, 0, null, "update", 86399, 86399).length == 22);
+    assert (AdminAudit.list (db, null, null, 100, 0, null, "update", 86400).length == 0);
 
     var app = new ValaReborn.Application ();
     var executor = new DatabaseExecutor (2, 8);
@@ -4120,6 +4123,15 @@ private void check_admin_audit_viewer_with_db (Database db) throws Error {
 
         // Invalid offset -> 400.
         assert_cmpuint (auditor.get ("/admin/audit/?offset=-5").status, CompareOperator.EQ, 400);
+        string filters = "action=update&since=0&until=1970-01-01";
+        var dated = auditor.get ("/admin/audit/?" + filters);
+        assert_true (dated.contains ("offset=20&amp;action=update&amp;since=0&amp;until=1970-01-01"));
+        assert_true (dated.contains ("export.csv?action=update&amp;since=0&amp;until=1970-01-01"));
+        assert_true (auditor.get ("/admin/audit/?offset=20&" + filters).contains ("cid-1"));
+        assert_false (auditor.get ("/admin/audit/?export=csv&" + filters).contains ("cid-xss"));
+        assert_true (auditor.get ("/admin/audit/?action=%22%3Cx%3E").contains ("&quot;&lt;x&gt;"));
+        foreach (string invalid in new string[] { "2025-02-29", "2024-2-01", "1x", "99999999999999999999", "2&until=1" })
+            assert_cmpuint (auditor.get ("/admin/audit/?since=" + invalid).status, CompareOperator.EQ, 400);
 
         // Filters by model, actor, correlation_id.
         var by_cid = auditor.get ("/admin/audit/?correlation_id=cid-xss");
