@@ -245,6 +245,53 @@ class PageTests(unittest.TestCase):
         self.assertIn("this.tit = payload;", result["generated"])
         self.assertIn("this.val ();", result["generated"])
 
+    def test_wasm_string_bind_and_strict_diagnostics(self):
+        source = """@component WasmNote
+@page "/wasm-note/"
+@rendermode InteractiveWebAssembly
+
+<form @onsubmit="save">
+  <input type="text" @bind:input="note" @bind:after="touch">
+  <input type="checkbox" @bind="done">
+</form>
+@if note != ""
+<p>{{ note }}</p>
+@endif
+<output>{{ count.to_string () }}</output>
+
+@code {
+    private int count = 0;
+    private bool done = false;
+    private string note = "";
+
+    private void touch () { count++; }
+    private void save (string payload) { note = payload; }
+}
+"""
+        generated, mappings = generate_page(source, "wasm_note.vr")
+        self.assertIn('if ((note != "")) {', generated)
+        self.assertIn("this.note = payload;", generated)
+        self.assertIn("this.touch ();", generated)
+        self.assertEqual(analyze(source, vala_options())["diagnostics"], [])
+
+        # Strict Wasm diagnostics when build_browser=True
+        from pages import PageError
+        with self.assertRaises(PageError) as wrong_bind:
+            generate_page(source.replace('@bind:input="note"', '@bind:input="count"'), "wasm_note.vr", build_browser=True)
+        self.assertIn("attend un champ string", str(wrong_bind.exception))
+        with self.assertRaises(PageError) as wrong_check:
+            generate_page(source.replace('@bind="done"', '@bind="note"'), "wasm_note.vr", build_browser=True)
+        self.assertIn("attend un champ bool", str(wrong_check.exception))
+        with self.assertRaises(PageError) as wrong_if:
+            generate_page(source.replace('@if note != ""', '@if count > 0'), "wasm_note.vr", build_browser=True)
+        self.assertIn("@if attend un champ booléen", str(wrong_if.exception))
+
+        # Completion recovery during incomplete typing in a Wasm page with string + @bind:input
+        partial = source.replace("{{ note }}", "{{ no").replace('@if note != ""', '@if note !=')
+        result = analyze(partial, [])
+        self.assertIn("this.note = payload;", result["generated"])
+        self.assertIn(" no", [partial[start:start + size] for start, _, size in result["mappings"]])
+
     @unittest.skipUnless(vala_options(), "requires installed ValaReborn VAPI")
     def test_project_diagnostics(self):
         source = '@component Exemple\n\n<p>{{ helper (new Companion ()) + absent }}</p>\n'

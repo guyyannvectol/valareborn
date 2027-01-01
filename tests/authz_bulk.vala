@@ -8,7 +8,7 @@ private const string POLICY_API = "/api/politique/taches/";
 private GenericArray<Row> fetch_audit (DemoServer demo, string actor) throws DatabaseError {
     var db = demo.open_database ();
     return db.query (
-        "SELECT actor, model, action, record_id FROM vr_admin_audit WHERE actor = '%s' ORDER BY id ASC".printf (actor)
+        "SELECT actor, model, action, record_id, correlation_id FROM vr_admin_audit WHERE actor = '%s' ORDER BY id ASC".printf (actor)
     );
 }
 
@@ -22,6 +22,7 @@ int main (string[] args) {
         demo.account ({ "bootstrap", "admin" }, true);
         demo.account ({ "create", "alice" }, true);
         demo.account ({ "create", "bob" }, true);
+        demo.account ({ "create", "charlie" }, true);
         foreach (string perm in new string[] { "tasks.view", "tasks.update", "tasks.delete" })
             demo.account ({ "grant", "alice", perm }, false);
         foreach (string perm in new string[] { "tasks.view", "tasks.update" })
@@ -158,6 +159,60 @@ int main (string[] args) {
             assert_cmpuint (final_audit.length, CompareOperator.EQ, 3);
             assert_cmpstr (final_audit[2].get (2), CompareOperator.EQ, "bulk:bulk_delete");
             assert_cmpstr (final_audit[2].get (3), CompareOperator.EQ, alice_task_1);
+
+            // 8. Opt-in secure CSV export: 404 when not enabled, 303 anon, 403 without permission,
+            //    scoped rows, active filter, RFC 4180 + formula neutralization, AdminAudit + X-Request-ID.
+            assert_cmpuint (admin.http.get (TASKS + "export.csv").status, CompareOperator.EQ, 404);
+            assert_cmpuint (admin.http.get (TASKS + "?export=csv").status, CompareOperator.EQ, 404);
+            assert_cmpuint (anon.http.get (POLICY_ADMIN + "export.csv").status, CompareOperator.EQ, 303);
+
+            var charlie = new AdminClient (demo.port);
+            var charlie_login = charlie.http.get (LOGIN);
+            assert_cmpuint (charlie_login.status, CompareOperator.EQ, 200);
+            assert_cmpuint (charlie.http.post_form (LOGIN, {
+                "username", "charlie",
+                "password", PASSWORD,
+                "csrf", extract_csrf (charlie_login.body)
+            }).status, CompareOperator.EQ, 303);
+            assert_cmpuint (charlie.http.get (POLICY_ADMIN + "export.csv").status, CompareOperator.EQ, 403);
+            assert_cmpuint (alice.http.post_form (POLICY_ADMIN + "export.csv", {}).status, CompareOperator.EQ, 405);
+
+            // Add a task with formula injection + CSV metacharacters for Alice.
+            admin.submit (TASKS, "create", {
+                "field_title", "=CMD|' /C calc'!A0,\"quoted\"",
+                "field_done", "0",
+                "field_project_id", proj_alice
+            }, 303);
+            assert_true (alice.http.get (POLICY_ADMIN).contains ("export.csv?"));
+
+            var csv_resp = alice.http.get (POLICY_ADMIN + "export.csv?order=id&direction=asc");
+            assert_cmpuint (csv_resp.status, CompareOperator.EQ, 200);
+            assert_cmpstr (csv_resp.header ("Content-Type"), CompareOperator.EQ, "text/csv; charset=utf-8");
+            assert_cmpstr (csv_resp.header ("Content-Disposition"), CompareOperator.EQ,
+                "attachment; filename=\"tasks.csv\"");
+            assert_cmpstr (csv_resp.header ("Cache-Control"), CompareOperator.EQ, "no-store");
+            assert_cmpstr (csv_resp.header ("X-Content-Type-Options"), CompareOperator.EQ, "nosniff");
+            string? csv_req_id = csv_resp.header ("X-Request-ID");
+            assert_nonnull (csv_req_id);
+            assert_true (csv_resp.body.has_prefix ("id,title,done,project_id\r\n"));
+            assert_true ("Alice 2" in csv_resp.body);
+            assert_true ("\"'=CMD|' /C calc'!A0,\"\"quoted\"\"\"" in csv_resp.body);
+            assert_false ("Bob 1" in csv_resp.body);
+
+            // Filtered CSV via ?export=csv returns only matching scoped rows.
+            var filtered_csv = alice.http.get (POLICY_ADMIN + "?export=csv&column=done&value=0");
+            assert_cmpuint (filtered_csv.status, CompareOperator.EQ, 200);
+            assert_false ("Alice 2" in filtered_csv.body);
+            assert_true ("\"'=CMD|' /C calc'!A0,\"\"quoted\"\"\"" in filtered_csv.body);
+
+            // Audit entries logged with export_csv action, row count, and X-Request-ID correlation.
+            var export_audit = fetch_audit (demo, "alice");
+            assert_cmpuint (export_audit.length, CompareOperator.EQ, 5);
+            assert_cmpstr (export_audit[3].get (2), CompareOperator.EQ, "export_csv");
+            assert_cmpstr (export_audit[3].get (3), CompareOperator.EQ, "2");
+            assert_cmpstr (export_audit[3].get (4), CompareOperator.EQ, csv_req_id);
+            assert_cmpstr (export_audit[4].get (2), CompareOperator.EQ, "export_csv");
+            assert_cmpstr (export_audit[4].get (3), CompareOperator.EQ, "1");
         } finally {
             demo.stop ();
         }

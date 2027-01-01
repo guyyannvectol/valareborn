@@ -3075,6 +3075,242 @@ private void check_security_headers_cors_and_admin_limiter () {
     }
 }
 
+private void check_full_text_search (Database db, bool postgres) throws DatabaseError {
+    var authors = new Model ("fts_authors", "Auteurs", { new TextField ("name", "Nom") });
+    var articles = new Model.with_fields ("fts_articles", "Articles", {
+        new TextField ("title", "Titre"),
+        new TextField.optional ("body", "Contenu", 2000),
+        new TextField ("owner", "Propriétaire"),
+        new BooleanField ("published", "Publié"),
+        new ForeignKey ("author_id", "Auteur", authors, true)
+    });
+
+    // Validation of index definition.
+    try {
+        new FullTextIndex (articles, "bad-name", { "title" });
+        assert_not_reached ();
+    } catch (DatabaseError.INVALID_MODEL expected) {}
+    try {
+        new FullTextIndex (articles, "fts_articles", { "title" });
+        assert_not_reached ();
+    } catch (DatabaseError.INVALID_MODEL expected) {}
+    try {
+        new FullTextIndex (articles, "fts_articles_idx", {});
+        assert_not_reached ();
+    } catch (DatabaseError.INVALID_MODEL expected) {}
+    try {
+        new FullTextIndex (articles, "fts_articles_idx", { "published" });
+        assert_not_reached ();
+    } catch (DatabaseError.INVALID_MODEL expected) {}
+    try {
+        new FullTextIndex (articles, "fts_articles_idx", { "title", "title" });
+        assert_not_reached ();
+    } catch (DatabaseError.INVALID_MODEL expected) {}
+
+    var fts = new FullTextIndex (articles, "fts_articles_idx", { "title", "body" });
+    assert_cmpint (fts.get_columns ().length, CompareOperator.EQ, 2);
+    assert_cmpstr (fts.get_columns ()[0], CompareOperator.EQ, "title");
+    assert_cmpstr (fts.get_columns ()[1], CompareOperator.EQ, "body");
+
+    // Pre-populate before applying FTS migration to verify automatic backfill/rebuild.
+    Migration[] base_migrations = {
+        authors.create_table (1),
+        articles.create_table (2)
+    };
+    db.migrate (base_migrations);
+
+    int64 alice_author = authors.insert (db, { "Alice" });
+    int64 bob_author = authors.insert (db, { "Bob" });
+
+    int64 id_low = articles.insert (db, {
+        "Guide web", "Introduction à vala et au serveur HTTP.", "alice", "1", alice_author.to_string ()
+    });
+    int64 id_high = articles.insert (db, {
+        "Vala rapide avec vala", "Vala compile vers C avec vala et GTK.", "alice", "1", alice_author.to_string ()
+    });
+    int64 id_null_body = articles.insert (db, {
+        "Notes vala minimalistes", null, "alice", "0", alice_author.to_string ()
+    });
+    int64 id_bob = articles.insert (db, {
+        "Atelier café OR vala", "Recette café et serveur vala pour Bob.", "bob", "1", bob_author.to_string ()
+    });
+
+    Migration[] all_migrations = {
+        base_migrations[0],
+        base_migrations[1],
+        fts.migration (3).with_name ("add_articles_fts")
+    };
+    var plan = db.plan_migrations (all_migrations);
+    assert_cmpint (plan.pending_steps ().length, CompareOperator.EQ, 1);
+    string plan_sql = plan.format_sql ();
+    if (postgres)
+        assert_true ("USING GIN" in plan_sql && "to_tsvector('simple'" in plan_sql);
+    else
+        assert_true ("USING fts5" in plan_sql && "CREATE TRIGGER" in plan_sql);
+    db.migrate (all_migrations);
+
+    // 1. Relevance ordering: id_high mentions "vala" 4 times vs once for others.
+    var by_rel = articles.query ().search (fts, "vala").list (db);
+    assert_cmpuint (by_rel.length, CompareOperator.EQ, 4);
+    assert_cmpint ((int) (by_rel[0].get_integer (0) ?? 0), CompareOperator.EQ, (int) id_high);
+    assert_cmpint ((int) articles.query ().search (fts, "vala").count (db), CompareOperator.EQ, 4);
+    assert_true (articles.query ().search (fts, "vala").exists (db));
+    assert_false (articles.query ().search (fts, "inexistant").exists (db));
+
+    // 2. Pagination and explicit ordering override.
+    var p1 = articles.query ().search (fts, "vala").order ("id", false).page (1, 2).list (db);
+    var p2 = articles.query ().search (fts, "vala").order ("id", false).page (2, 2).list (db);
+    assert_cmpuint (p1.length, CompareOperator.EQ, 2);
+    assert_cmpuint (p2.length, CompareOperator.EQ, 2);
+    assert_cmpint ((int) (p1[0].get_integer (0) ?? 0), CompareOperator.EQ, (int) id_low);
+    assert_cmpint ((int) (p1[1].get_integer (0) ?? 0), CompareOperator.EQ, (int) id_high);
+    assert_cmpint ((int) (p2[0].get_integer (0) ?? 0), CompareOperator.EQ, (int) id_null_body);
+    assert_cmpint ((int) (p2[1].get_integer (0) ?? 0), CompareOperator.EQ, (int) id_bob);
+
+    // 3. Special characters, FTS5 operators, accents, empty/punctuation queries, SQL injection attempts.
+    assert_cmpstr (FullTextIndex.sanitize_query ("\"vala\"* -http:foo (OR)"),
+        CompareOperator.EQ, "\"vala\" \"http\" \"foo\" \"OR\"");
+    assert_cmpstr (FullTextIndex.sanitize_query ("   *** --- \"\" () :  "), CompareOperator.EQ, "");
+
+    assert_cmpuint (fts.search (db, "").length, CompareOperator.EQ, 0);
+    assert_cmpuint (fts.search (db, "\"\" * - : ( )").length, CompareOperator.EQ, 0);
+    assert_cmpuint (fts.search (db, "'; DROP TABLE fts_articles; --").length, CompareOperator.EQ, 0);
+    assert_cmpint ((int) articles.query ().count (db), CompareOperator.EQ, 4);
+
+    // Literal "OR" is treated as a normal word (ANDed with other tokens), NOT a boolean OR.
+    var literal_or = fts.search (db, "café OR (vala)* -\"\"");
+    assert_cmpuint (literal_or.length, CompareOperator.EQ, 1);
+    assert_cmpint ((int) (literal_or[0].get_integer (0) ?? 0), CompareOperator.EQ, (int) id_bob);
+
+    // Multi-word AND across title + body columns.
+    var cross_col = fts.search (db, "guide serveur");
+    assert_cmpuint (cross_col.length, CompareOperator.EQ, 1);
+    assert_cmpint ((int) (cross_col[0].get_integer (0) ?? 0), CompareOperator.EQ, (int) id_low);
+
+    // 4. Combination with Filter (including dotted FK path) and AccessPolicy.
+    var published_alice = articles.query ()
+        .search (fts, "vala")
+        .filter (new Filter ("published", "1"))
+        .filter (new Filter ("author_id.name", "Alice"))
+        .list (db);
+    assert_cmpuint (published_alice.length, CompareOperator.EQ, 2);
+    assert_cmpint ((int) (published_alice[0].get_integer (0) ?? 0), CompareOperator.EQ, (int) id_high);
+    assert_cmpint ((int) (published_alice[1].get_integer (0) ?? 0), CompareOperator.EQ, (int) id_low);
+
+    var policy = new AccessPolicy ();
+    policy.allow_scope ("fts_articles", (principal, resource, action) => {
+        if (principal.identifier == "alice")
+            return new Filter[] { new Filter ("owner", "alice"), new Filter ("published", "1") };
+        if (principal.identifier == "bob")
+            return new Filter[] { new Filter ("owner", "bob") };
+        return null;
+    });
+    var auth_store = new AuthStore (db);
+    db.migrate ({
+        all_migrations[0], all_migrations[1], all_migrations[2],
+        AuthStore.migration (4)
+    });
+    try {
+        auth_store.bootstrap_admin ("alice", "MotDePasseAlice123!");
+        auth_store.create_account ("bob", "MotDePasseBob123!");
+        var alice_session = auth_store.find_session (auth_store.sign_in ("alice", "MotDePasseAlice123!"));
+        var bob_session = auth_store.find_session (auth_store.sign_in ("bob", "MotDePasseBob123!"));
+        assert_nonnull (alice_session);
+        assert_nonnull (bob_session);
+
+        Filter[]? alice_scope = policy.scope_for (new AccessPrincipal.from_admin (alice_session), "fts_articles", "view");
+        Filter[]? bob_scope = policy.scope_for (new AccessPrincipal.from_admin (bob_session), "fts_articles", "view");
+        assert_nonnull (alice_scope);
+        assert_nonnull (bob_scope);
+
+        var alice_hits = fts.search (db, "vala", 20, 0, alice_scope);
+        assert_cmpuint (alice_hits.length, CompareOperator.EQ, 2);
+        var bob_hits = fts.search (db, "vala", 20, 0, bob_scope);
+        assert_cmpuint (bob_hits.length, CompareOperator.EQ, 1);
+        assert_cmpint ((int) (bob_hits[0].get_integer (0) ?? 0), CompareOperator.EQ, (int) id_bob);
+    } catch (AuthError error) {
+        Test.fail_printf ("%s", error.message);
+    }
+
+    // 5. Synchronized UPDATE and DELETE (including NULL -> text and text -> NULL).
+    assert_true (articles.update (db, id_null_body, {
+        "Notes rust minimalistes", "Contenu mis à jour sans le mot précédent.", "alice", "1", alice_author.to_string ()
+    }));
+    assert_cmpint ((int) articles.query ().search (fts, "vala").count (db), CompareOperator.EQ, 3);
+    var rust_hits = fts.search (db, "rust");
+    assert_cmpuint (rust_hits.length, CompareOperator.EQ, 1);
+    assert_cmpint ((int) (rust_hits[0].get_integer (0) ?? 0), CompareOperator.EQ, (int) id_null_body);
+
+    assert_true (articles.update (db, id_high, {
+        "Sans mention", null, "alice", "1", alice_author.to_string ()
+    }));
+    assert_cmpint ((int) articles.query ().search (fts, "vala").count (db), CompareOperator.EQ, 2);
+
+    assert_true (articles.remove (db, id_low));
+    assert_cmpint ((int) articles.query ().search (fts, "vala").count (db), CompareOperator.EQ, 1);
+    assert_cmpint ((int) (fts.search (db, "vala")[0].get_integer (0) ?? 0), CompareOperator.EQ, (int) id_bob);
+
+    // Rebuild and integrity check.
+    fts.rebuild (db);
+    if (!postgres)
+        db.query ("INSERT INTO \"fts_articles_idx\"(\"fts_articles_idx\") VALUES ('integrity-check')");
+
+    // Model mismatch rejected.
+    try {
+        authors.query ().search (fts, "alice").list (db);
+        assert_not_reached ();
+    } catch (DatabaseError.INVALID_MODEL expected) {}
+
+    // Reversible rollback cleanly removes FTS5 virtual table + triggers / PG GIN index.
+    db.rollback_to ({
+        all_migrations[0], all_migrations[1], all_migrations[2],
+        AuthStore.migration (4).with_rollback ({
+            "DROP TABLE IF EXISTS vr_sessions",
+            "DROP TABLE IF EXISTS vr_permissions",
+            "DROP TABLE IF EXISTS vr_accounts"
+        })
+    }, 2);
+    assert_cmpint ((int) articles.query ().count (db), CompareOperator.EQ, 3);
+    try {
+        fts.rebuild (db);
+        assert_not_reached ();
+    } catch (DatabaseError.QUERY expected) {}
+}
+
+private void check_admin_csv_export () {
+    // Direct unit checks for RFC 4180 + formula neutralization on all dangerous leading chars.
+    assert_cmpstr (AdminModelPolicy.escape_csv_cell (null), CompareOperator.EQ, "");
+    assert_cmpstr (AdminModelPolicy.escape_csv_cell ("hello"), CompareOperator.EQ, "hello");
+    assert_cmpstr (AdminModelPolicy.escape_csv_cell ("a,b"), CompareOperator.EQ, "\"a,b\"");
+    assert_cmpstr (AdminModelPolicy.escape_csv_cell ("say \"hi\""), CompareOperator.EQ, "\"say \"\"hi\"\"\"");
+    assert_cmpstr (AdminModelPolicy.escape_csv_cell ("line1\nline2"), CompareOperator.EQ, "\"line1\nline2\"");
+    assert_cmpstr (AdminModelPolicy.escape_csv_cell ("=1+1"), CompareOperator.EQ, "'=1+1");
+    assert_cmpstr (AdminModelPolicy.escape_csv_cell ("+SUM(A1)"), CompareOperator.EQ, "'+SUM(A1)");
+    assert_cmpstr (AdminModelPolicy.escape_csv_cell ("-2+3"), CompareOperator.EQ, "'-2+3");
+    assert_cmpstr (AdminModelPolicy.escape_csv_cell ("@HYPERLINK(\"x\")"), CompareOperator.EQ, "\"'@HYPERLINK(\"\"x\"\")\"");
+    assert_cmpstr (AdminModelPolicy.escape_csv_cell ("\t=1+1"), CompareOperator.EQ, "'\t=1+1");
+    assert_cmpstr (AdminModelPolicy.escape_csv_cell ("\r=1+1"), CompareOperator.EQ, "\"'\r=1+1\"");
+    assert_cmpstr (AdminModelPolicy.escape_csv_cell ("café €"), CompareOperator.EQ, "café €");
+
+    try {
+        var policy = new AdminModelPolicy (null, false);
+        assert_false (policy.csv_export);
+        try {
+            policy.enable_csv_export (0);
+            assert_not_reached ();
+        } catch (DatabaseError.INVALID_VALUE expected) {}
+        try {
+            policy.enable_csv_export (100001);
+            assert_not_reached ();
+        } catch (DatabaseError.INVALID_VALUE expected) {}
+        policy.enable_csv_export (500);
+        assert_true (policy.csv_export);
+        assert_cmpint (policy.csv_max_rows, CompareOperator.EQ, 500);
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
+}
+
 public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/render/modes", render_modes);
@@ -3085,6 +3321,7 @@ public int main (string[] args) {
     Test.add_func ("/http/router", http_router);
     Test.add_func ("/database/crud-and-migrations", database);
     Test.add_func ("/database/composable-orm", () => check_database_in_isolation (check_composable_orm));
+    Test.add_func ("/database/full-text-search", () => check_database_in_isolation (check_full_text_search));
     Test.add_func ("/database/migration-plans-and-backup",
         () => check_database_in_isolation (check_migration_plans_and_backup));
     Test.add_func ("/authorization/transversal-policy", transversal_authz);
@@ -3105,6 +3342,7 @@ public int main (string[] args) {
     Test.add_func ("/database/worker-pool", database_pool);
     Test.add_func ("/rate-limit/local-and-http-middleware", check_rate_limiter);
     Test.add_func ("/security/headers-cors-admin-limiter", check_security_headers_cors_and_admin_limiter);
+    Test.add_func ("/admin/csv-export-escaping", check_admin_csv_export);
     Test.add_func ("/redis/cache-round-trip", redis_cache);
     Test.add_func ("/redis/rate-limit-round-trip", redis_rate_limit);
     return Test.run ();

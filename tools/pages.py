@@ -415,13 +415,21 @@ def scalar_condition(text, fields, offset):
     if match and fields.get(match[2]) == "bool":
         negated = "!" if match[1] else ""
         return f"if ({negated}this.{match[2]}) {{"
-    raise PageError("en WebAssembly automatique, @if attend un champ booléen : @if champ ou @if !champ",
+    cmp_empty = re.fullmatch(rf'(?:this\s*\.\s*)?({IDENTIFIER})\s*([=!]=)\s*""', text)
+    if cmp_empty and fields.get(cmp_empty[1]) == "string":
+        return f'if (this.{cmp_empty[1]} {cmp_empty[2]} "") {{'
+    raise PageError('en WebAssembly automatique, @if attend un champ booléen (@if champ / @if !champ) '
+                    'ou une comparaison de texte vide (@if champ != "" / @if champ == "")',
                     offset, offset + len(text))
 
 
 def scalar_expression(text, fields, offset):
+    plain = re.fullmatch(rf"(?:this\s*\.\s*)?({IDENTIFIER})", text)
+    if plain and fields.get(plain[1]) == "string":
+        return f"vr_escape (this.{plain[1]})"
+
     field = re.fullmatch(rf"(?:this\s*\.\s*)?({IDENTIFIER})\s*\.\s*to_string\s*\(\s*\)", text)
-    if field and field[1] in fields:
+    if field and field[1] in fields and fields[field[1]] in ("int", "bool"):
         name = field[1]
         if fields[name] == "int":
             return f"vr_decimal (this.{name})"
@@ -435,7 +443,7 @@ def scalar_expression(text, fields, offset):
         yes, no = (vala_string(html.escape(s).replace("&#x27;", "&apos;")) for s in label.group(2, 3))
         return f"(this.{label[1]} ? {yes} : {no})"
     raise PageError("le WebAssembly automatique attend une interpolation de type "
-                    '{{ champ.to_string () }} (int ou bool) ou {{ booléen ? "oui" : "non" }}',
+                    '{{ texte }} (string), {{ champ.to_string () }} (int ou bool) ou {{ booléen ? "oui" : "non" }}',
                     offset, offset + len(text))
 
 
@@ -644,8 +652,8 @@ internal class {name} : ValaReborn.Component {{
 
 VALA_LITERAL = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
 WASM_FIELD = re.compile(
-    r"(?:(?:private|public)\s+)?(int|bool)\s+([a-zA-Z_]\w*)"
-    r"\s*(?:=\s*(?:-?\s*[0-9]+|true|false))?\s*;"
+    r'(?:(?:private|public)\s+)?(int|bool|string)\s+([a-zA-Z_]\w*)'
+    r'\s*(?:=\s*(?:-?\s*[0-9]+|true|false|"[^"\\\x00-\x1f\x7f-\x9f]*"))?\s*;'
 )
 WASM_METHOD = re.compile(r"(?:(?:private|public)\s+)?[\w?]+\s+[a-zA-Z_]\w*\s*\([^{};]*\)\s*\{")
 
@@ -666,7 +674,7 @@ def portable_members(code, offset, name, state_field):
     cursor = 0
     while match := re.search(r"\S", masked[cursor:]):
         cursor += match.start()
-        declaration = WASM_FIELD.match(masked, cursor)
+        declaration = WASM_FIELD.match(code, cursor)
         if declaration and not state_field:
             field_type, field = declaration.groups()
             if field in fields:
@@ -692,7 +700,7 @@ def portable_members(code, offset, name, state_field):
                 raise PageError(message, offset + cursor, offset + callable_member.end())
             continue
         message = ("avec @state, utilisez des méthodes Vala portables et aucun autre champ"
-                   if state_field else "utilisez des champs int ou bool et des méthodes Vala portables")
+                   if state_field else "utilisez des champs int, bool ou string et des méthodes Vala portables")
         raise PageError("cette déclaration ne peut pas être compilée automatiquement en WebAssembly : " + message,
                         offset + cursor, offset + cursor + 1)
     return fields, members
@@ -883,29 +891,125 @@ private bool vr_list_decode (string state, out VrListItem[] items) {
 """
 
 
-def integer_state(fields):
-    # Keep the original format for a single integer. The names identify the
-    # multi-field layout so a reordered or renamed field cannot restore stale state.
-    if "bool" in fields.values():
+WASM_TEXT_SUPPORT = r"""
+private const int VR_SCALAR_MAX_TEXT_BYTES = 4096;
+
+[CCode (cname = "strndup", cheader_filename = "string.h")]
+private static extern string vr_copy_bytes (string text, size_t count);
+[CCode (cname = "strcspn", cheader_filename = "string.h")]
+private static extern size_t vr_span_until (string text, string delimiters);
+
+private static unowned string vr_tail (string text, int offset) {
+    return (string) ((char*) text + offset);
+}
+
+private static bool vr_valid_utf8 (string text, int max_bytes) {
+    int length = text.length;
+    if (length > max_bytes)
+        return false;
+    uint8* bytes = (uint8*) text;
+    for (int i = 0; i < length;) {
+        uint first = bytes[i++];
+        if (first < 0x80)
+            continue;
+        if (first < 0xc2 || first > 0xf4)
+            return false;
+        int extra;
+        uint value, minimum;
+        if (first < 0xe0) {
+            extra = 1;
+            value = first & 0x1f;
+            minimum = 0x80;
+        } else if (first < 0xf0) {
+            extra = 2;
+            value = first & 0x0f;
+            minimum = 0x800;
+        } else {
+            extra = 3;
+            value = first & 0x07;
+            minimum = 0x10000;
+        }
+        if (length - i < extra)
+            return false;
+        for (; extra > 0; extra--) {
+            uint byte = bytes[i++];
+            if ((byte & 0xc0) != 0x80)
+                return false;
+            value = (value << 6) | (byte & 0x3f);
+        }
+        if (value < minimum || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff))
+            return false;
+    }
+    return true;
+}
+
+private static string vr_escape (string text) {
+    string escaped = "";
+    for (;;) {
+        int size = (int) vr_span_until (text, "&<>\"'");
+        escaped += vr_copy_bytes (text, size);
+        text = vr_tail (text, size);
+        switch (((char*) text)[0]) {
+            case '&': escaped += "&amp;"; break;
+            case '<': escaped += "&lt;"; break;
+            case '>': escaped += "&gt;"; break;
+            case '"': escaped += "&quot;"; break;
+            case '\'': escaped += "&apos;"; break;
+            default: return escaped;
+        }
+        text = vr_tail (text, 1);
+    }
+}
+"""
+
+
+def scalar_state(fields):
+    has_string = "string" in fields.values()
+    # Keep the original format for single/multiple int and int+bool components.
+    # The field names and types identify the layout so stale state cannot be restored.
+    if has_string:
+        prefix = "valareborn-fields:" + ",".join(f"{name}={kind}" for name, kind in fields.items()) + ":"
+    elif "bool" in fields.values():
         prefix = "valareborn-scalars:" + ",".join(f"{name}={kind}" for name, kind in fields.items()) + ":"
     else:
         prefix = "valareborn-ints:" + ",".join(fields) + ":" if len(fields) > 1 else ""
     quoted_prefix = vala_string(prefix)
-    browser = ' + "," + '.join(
-        f"vr_decimal (this.{field})" if kind == "int" else f'(this.{field} ? "1" : "0")'
-        for field, kind in fields.items()
-    )
-    native = ' + "," + '.join(
-        f"this.{field}.to_string ()" if kind == "int" else f'(this.{field} ? "1" : "0")'
-        for field, kind in fields.items()
-    )
+
+    def browser_expr(field, kind):
+        if kind == "int":
+            return f"vr_decimal (this.{field})"
+        if kind == "bool":
+            return f'(this.{field} ? "1" : "0")'
+        return f'vr_decimal (this.{field}.length) + ":" + this.{field}'
+
+    def native_expr(field, kind):
+        if kind == "int":
+            return f"this.{field}.to_string ()"
+        if kind == "bool":
+            return f'(this.{field} ? "1" : "0")'
+        return f'(this.{field} ?? "").length.to_string () + ":" + (this.{field} ?? "")'
+
+    browser = ' + "," + '.join(browser_expr(field, kind) for field, kind in fields.items())
+    native = ' + "," + '.join(native_expr(field, kind) for field, kind in fields.items())
     if prefix:
         browser = f"{quoted_prefix} + {browser}"
         native = f"{quoted_prefix} + {native}"
 
+    if has_string:
+        checks = "".join(
+            f"    if (this.{field} == null || !vr_valid_utf8 (this.{field}, VR_SCALAR_MAX_TEXT_BYTES))\n"
+            f"        return null;\n"
+            for field, kind in fields.items() if kind == "string"
+        )
+        serialize_method = f"public string? vr_serialize () {{\n{checks}    return {browser};\n}}"
+        max_len = len(prefix) + sum(4102 if kind == "string" else 12 for kind in fields.values()) + len(fields)
+    else:
+        serialize_method = f"public string vr_serialize () {{ return {browser}; }}"
+        max_len = len(prefix) + 12 * len(fields) - 1
+
     decode = ["private bool vr_decode_ints (string state, out VrPage page) {",
               "    page = { 0 };",
-              f"    if (state.length > {len(prefix) + 12 * len(fields) - 1})",
+              f"    if (state.length > {max_len})",
               "        return false;",
               "    unowned string cursor = state;"]
     if prefix:
@@ -916,20 +1020,44 @@ def integer_state(fields):
         ))
     decode.append("    int value;")
     for index, (field, kind) in enumerate(fields.items()):
-        decode.extend((
-            "    if (!vr_parse_int (ref cursor, out value))",
-            "        return false;",
-        ))
-        if kind == "bool":
-            decode.extend(("    if (value != 0 && value != 1)", "        return false;",
-                           f"    page.{field} = value != 0;"))
+        if kind == "string":
+            decode.extend((
+                "    if (!vr_parse_int (ref cursor, out value) || value < 0 || value > VR_SCALAR_MAX_TEXT_BYTES)",
+                "        return false;",
+                "    if (((char*) cursor)[0] != ':')",
+                "        return false;",
+                "    cursor = (string) ((char*) cursor + 1);",
+                "    if (cursor.length < value)",
+                "        return false;",
+                f"    page.{field} = vr_copy_bytes (cursor, (size_t) value);",
+                f"    if (!vr_valid_utf8 (page.{field}, VR_SCALAR_MAX_TEXT_BYTES))",
+                "        return false;",
+                "    cursor = (string) ((char*) cursor + value);",
+            ))
         else:
-            decode.append(f"    page.{field} = value;")
+            decode.extend((
+                "    if (!vr_parse_int (ref cursor, out value))",
+                "        return false;",
+            ))
+            if kind == "bool":
+                decode.extend(("    if (value != 0 && value != 1)", "        return false;",
+                               f"    page.{field} = value != 0;"))
+            else:
+                decode.append(f"    page.{field} = value;")
         if index < len(fields) - 1:
             decode.extend(("    if (((char*) cursor)[0] != ',')", "        return false;",
                            "    cursor = (string) ((char*) cursor + 1);"))
-    decode.extend(("    return state == page.vr_serialize ();", "}"))
-    return browser, native, "\n".join(decode)
+    if has_string:
+        decode.extend((
+            "    if (((char*) cursor)[0] != '\\0')",
+            "        return false;",
+            "    string? canonical = page.vr_serialize ();",
+            "    return canonical != null && state == canonical;",
+            "}",
+        ))
+    else:
+        decode.extend(("    return state == page.vr_serialize ();", "}"))
+    return serialize_method, native, "\n".join(decode)
 
 
 def build_wasm_page(source, filename, name, mode_span, parts, bindings, code, code_start,
@@ -938,6 +1066,7 @@ def build_wasm_page(source, filename, name, mode_span, parts, bindings, code, co
     if portable is None:
         return "", ""
     fields, methods = portable
+    has_string = (not state_field) and ("string" in fields.values())
     browser_source = []
     source_lines = {}
     next_line = 1
@@ -958,6 +1087,8 @@ def build_wasm_page(source, filename, name, mode_span, parts, bindings, code, co
         emit(LIST_ENCODE)
         emit(LIST_SUPPORT)
         emit(WASM_LIST_DECODE)
+    elif has_string:
+        emit(WASM_TEXT_SUPPORT)
     emit("private struct VrPage {")
     if state_field:
         emit(f"""private VrListItem[] {state_field};
@@ -975,17 +1106,22 @@ public string? vr_serialize () {{
         if not fields:
             emit("int unused;")
         else:
-            browser_state, native_int_state, decode = integer_state(fields)
-            emit(f"public string vr_serialize () {{ return {browser_state}; }}")
+            serialize_method, native_int_state, decode = scalar_state(fields)
+            emit(serialize_method)
     for method, offset in methods:
         emit(method, offset)
     emit("public bool vr_handle (int vr_event, string payload) {\nswitch (vr_event) {")
     for binding in bindings:
-        if binding.kind != "event":
-            raise PageError("@bind est réservé aux composants serveur dans cette version",
-                            binding.handler_start, binding.handler_start + len(binding.handler))
-        if binding.has_payload and not state_field:
-            raise PageError("seul @onclick est pris en charge en WebAssembly automatique",
+        if binding.kind == "bind_text":
+            if fields.get(binding.handler) != "string":
+                raise PageError("en WebAssembly automatique, @bind sur un champ texte attend un champ string",
+                                binding.handler_start, binding.handler_start + len(binding.handler))
+        elif binding.kind == "bind_checkbox":
+            if fields.get(binding.handler) != "bool":
+                raise PageError("en WebAssembly automatique, @bind sur une case à cocher attend un champ bool",
+                                binding.handler_start, binding.handler_start + len(binding.handler))
+        elif binding.kind != "event":
+            raise PageError("liaison non prise en charge en WebAssembly automatique",
                             binding.handler_start, binding.handler_start + len(binding.handler))
     for before, offset, text, after in dispatch_cases(bindings, list_state=bool(state_field)):
         emit(before.rstrip())
