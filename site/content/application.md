@@ -5,14 +5,14 @@
 Téléchargez le paquet `.deb` pour Debian 13 (`amd64` ou `arm64`) depuis la
 [page des versions GitHub](https://github.com/guyyannvectol/valareborn/releases) :
 
-- [ValaReborn 1.4.0 pour Debian 13 `amd64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.4.0/valareborn_1.4.0_amd64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.4.0/valareborn_1.4.0_amd64.deb.sha256))
-- [ValaReborn 1.4.0 pour Debian 13 `arm64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.4.0/valareborn_1.4.0_arm64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.4.0/valareborn_1.4.0_arm64.deb.sha256))
+- [ValaReborn 1.5.0 pour Debian 13 `amd64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.5.0/valareborn_1.5.0_amd64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.5.0/valareborn_1.5.0_amd64.deb.sha256))
+- [ValaReborn 1.5.0 pour Debian 13 `arm64` (`.deb`)](https://github.com/guyyannvectol/valareborn/releases/download/v1.5.0/valareborn_1.5.0_arm64.deb) ([SHA-256](https://github.com/guyyannvectol/valareborn/releases/download/v1.5.0/valareborn_1.5.0_arm64.deb.sha256))
 
 Dans le dossier qui contient le paquet téléchargé :
 
 ```sh
 sudo apt update
-sudo apt install "./valareborn_1.4.0_$(dpkg --print-architecture).deb"
+sudo apt install "./valareborn_1.5.0_$(dpkg --print-architecture).deb"
 ```
 
 La même commande met à niveau les paquets 0.15.0, 1.0.0, 1.1.0 et 1.2.0. Les projets existants

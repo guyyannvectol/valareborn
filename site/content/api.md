@@ -16,7 +16,7 @@ Tous ces types appartiennent à l’espace de noms `ValaReborn`. Le build Meson 
 | `listen_ephemeral(public_origin = null) → uint`, `stop()`, `bound_port`, `local_url` | Écoute sur `127.0.0.1` avec un port éphémère attribué par le système, expose le port/URL réel et arrête proprement le serveur (circuits et tickets libérés). |
 | `export_static(directory)` | Produit les pages et assets exportables. |
 | `respond(message, status, type, body)`, `respond_bytes(message, status, type, body)` | Méthodes statiques de réponse textuelle ou binaire HTTP. |
-| `render_mode`, `enhanced_navigation`, `pwa`, `default_language`, `logger`, `accept_incoming_request_id` | Mode global (statique), navigation assistée (`true`), PWA (désactivée par défaut), langue par défaut du document (`"fr"`), journal structuré facultatif et acceptation d’un `X-Request-ID` entrant (`true`). |
+| `render_mode`, `enhanced_navigation`, `pwa`, `default_language`, `logger`, `security_headers`, `accept_incoming_request_id` | Mode global (statique), navigation assistée (`true`), PWA (désactivée par défaut), langue par défaut du document (`"fr"`), journal structuré facultatif, en-têtes HTTP de sécurité (`SecurityHeaders`) et acceptation d’un `X-Request-ID` entrant (`true`). |
 | `enable_observability(logger = null, accept_incoming_request_id = true)`, `format_http_metrics()`, `format_metrics(executor = null, queue = null, db = null)` | Active la journalisation structurée et la corrélation `X-Request-ID` ; exporte les métriques HTTP/circuits ou l’ensemble Prometheus unifié. |
 | `HttpRequest` | `message`, `principal`, `locale`, `correlation_id`, `param(name)`, `query_param(name)`, `respond(...)`, `respond_bytes(...)`. |
 | `development_revision` | Active le comportement de révision et de cache propre au développement. |
@@ -63,7 +63,7 @@ Voir [composants](/docs/composants/), [rendu](/docs/rendu/) et [WebAssembly](/do
 
 | Type ou fonction | Membres |
 | --- | --- |
-| `AdminAuth` | `AdminAuth(app, store, path)`, `AdminAuth.with_executor(...)`, `AdminAuth.session_token(message)`. |
+| `AdminAuth` | `AdminAuth(app, store, path)`, `AdminAuth.with_executor(...)`, `AdminAuth.session_token(message)`, `login_limiter`. |
 | `mount_admin` | `mount_admin(app, path, database, model, auth)`, `mount_admin_with_relation(...)`, `mount_admin_with_relation_and_policy(...)` au niveau du namespace. |
 | `mount_admin_with_policy`, `AdminModelPolicy`, `AdminBulkAction`, `AdminAudit` | Monter une administration avec des filtres par action, des actions groupées atomiques vérifiées par enregistrement (`add_bulk_action`, `AdminBulkAction.delete`) et le journal `AdminAudit` (`migration(version)`, `correlation_migration(version)`, `record(...)`, `list(..., correlation_id = null)`). |
 | `AccessPolicy`, `AccessPrincipal`, `PrincipalKind` | Politique d’autorisation transversale partagée entre routes HTTP (`guard_route`, `can_access_record`), circuits privés (`add_authorized_private_circuit`) et administration (`for_admin`). |
@@ -125,10 +125,12 @@ Voir [Channels et Redis](/docs/channels/) pour les limites et le cycle de vie du
 | `MetricsRegistry` | `MetricsRegistry(app)`, `set_executor(executor)`, `set_job_queue(queue, db = null)`, `format_prometheus() → string`. Réunit les métriques HTTP, circuits, circuits privés, `DatabaseExecutor` et `JobQueue`. |
 | `DatabaseExecutor` | `DatabaseExecutor(workers = DEFAULT_WORKERS, queue_capacity = DEFAULT_QUEUE_CAPACITY)`, `logger`, `close()`, `format_metrics()`. |
 
-## Limitation de débit
+## Sécurité HTTP et limitation de débit
 
 | Type | Membres |
 | --- | --- |
+| `SecurityHeaders` | `SecurityHeaders()`, `SecurityHeaders.strict(allow_wasm = false, hsts_max_age_seconds = 31536000, trust_forwarded_proto = true)`, `SecurityHeaders.default_csp(allow_wasm = false)`, `content_type_options`, `frame_options`, `referrer_policy`, `permissions_policy`, `content_security_policy`, `hsts_max_age_seconds`, `hsts_include_subdomains`, `trust_forwarded_proto`, `apply(message)`, `middleware() → HttpMiddleware`. Attachable globalement via `Application.security_headers` ou par route ; HSTS n’est émis que sur HTTPS. |
+| `CorsPolicy` | `CorsPolicy(allowed_origins, allowed_methods = ..., allowed_headers = ...)`, `allow_credentials`, `max_age_seconds`, `set_exposed_headers(header_names)`, `is_origin_allowed(origin)`, `middleware() → HttpMiddleware`. Gère les pré-vérifications `OPTIONS`, `Vary: Origin` et refuse le joker `*` avec `allow_credentials = true`. |
 | `RateLimiter` | `RateLimiter(max_requests, window_seconds, redis = null, key_prefix = "vr:ratelimit:")`, `max_requests`, `window_seconds`, `key_prefix`, `max_entries`, `fail_open`, `trust_forwarded_for`, `logger`, `check(key) → RateLimitDecision`, `reset(key)`, `clear()`, `default_client_key(request)`, `middleware(scope = null, key_func = null) → HttpMiddleware`. Fonctionne en mémoire bornée (mono-instance) ou via compteurs atomiques Redis (multi-instance). |
 | `RateLimitDecision` | `allowed`, `limit`, `remaining`, `retry_after_seconds`, `reset_after_seconds`. |
 | `RateLimitKeyFunc` | Délégué `(HttpRequest request) → string` permettant de définir une clé de quota personnalisée. |

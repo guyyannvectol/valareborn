@@ -251,7 +251,8 @@ class PageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "helper.vala").write_text(
-                'string helper (Companion companion) { return ""; }\n', encoding="utf-8")
+                'string helper (Companion companion) { return ""; }\n'
+                '#if !VR_TEST_BUILD\nint main () { return 0; }\n#endif\n', encoding="utf-8")
             (root / "companion.vr").write_text("@component Companion\n\n<p>Companion</p>\n", encoding="utf-8")
             (root / "active.vr").write_text(source, encoding="utf-8")
             sources = project_sources(root, root / "active.vr",
@@ -260,6 +261,12 @@ class PageTests(unittest.TestCase):
             (problem,) = page_diagnostics(source, vala_options(), sources)
             self.assertIn("absent", problem["message"])
             self.assertEqual(problem["start"], source.index("absent"))
+            analyzed = analyze(source, vala_options(), sources)
+            self.assertIn("-D", analyzed["valaOptions"])
+            self.assertIn("VR_TEST_BUILD", analyzed["valaOptions"])
+            self.assertEqual([c["kind"] for c in analyzed["companionSources"]], ["vala", "vr"])
+            self.assertEqual(analyzed["companionSources"][0]["path"], str(root / "helper.vala"))
+            self.assertIn("class Companion", analyzed["companionSources"][1]["generated"])
 
     @unittest.skipUnless(vala_options(), "requires installed ValaReborn VAPI")
     def test_valac_on_original_ranges(self):

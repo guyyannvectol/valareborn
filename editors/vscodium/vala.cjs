@@ -1,5 +1,5 @@
 const { spawn } = require('node:child_process');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -45,10 +45,23 @@ class ValaCompletion {
         if (!mapping || !analysis.valaOptions.length || !(await this.ready) || token.isCancellationRequested) {
             return [];
         }
+        const seq = ++this.sequence;
+        const companionArgs = [];
+        const tempFiles = [];
+        for (const [index, entry] of (analysis.companionSources ?? []).entries()) {
+            if (entry?.kind === 'vala' && typeof entry.path === 'string') {
+                companionArgs.push(entry.path);
+            } else if (entry?.kind === 'vr' && typeof entry.generated === 'string') {
+                const file = join(this.directory, `companion-${seq}-${index}.vala`);
+                writeFileSync(file, entry.generated, 'utf-8');
+                companionArgs.push(file);
+                tempFiles.push(file);
+            }
+        }
         // VLS accepts valac flags from the first line of a standalone Vala document.
-        const options = analysis.valaOptions.map(arg => `'${arg.replace(/'/g, "'\\''")}'`);
+        const options = [...analysis.valaOptions, ...companionArgs].map(arg => `'${arg.replace(/'/g, "'\\''")}'`);
         const preamble = `// valac ${options.join(' ')}\n`;
-        const uri = pathToFileURL(join(this.directory, `page-${++this.sequence}.vala`)).href;
+        const uri = pathToFileURL(join(this.directory, `page-${seq}.vala`)).href;
         const projected = TextDocument.create(uri, 'vala', 1, preamble + analysis.generated);
         const [start, generated, length] = mapping;
         const segment = preamble.length + generated;
@@ -92,6 +105,9 @@ class ValaCompletion {
         } finally {
             if (!this.disposed) {
                 await this.connection.sendNotification('textDocument/didClose', { textDocument });
+            }
+            for (const file of tempFiles) {
+                rmSync(file, { force: true });
             }
         }
     }

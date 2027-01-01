@@ -92,15 +92,19 @@ namespace ValaReborn {
         public string default_client_key (HttpRequest request) {
             if (request.principal != null && request.principal.identifier != "")
                 return "actor:" + request.principal.identifier;
+            return client_key_for_message (request.message);
+        }
+
+        internal string client_key_for_message (Soup.ServerMessage message) {
             if (trust_forwarded_for) {
-                string? forwarded = request.message.get_request_headers ().get_one ("X-Forwarded-For");
+                string? forwarded = message.get_request_headers ().get_one ("X-Forwarded-For");
                 if (forwarded != null) {
                     string first = forwarded.split (",", 2)[0].strip ();
                     if (first != "" && first.length <= 64)
                         return "ip:" + first;
                 }
             }
-            string? host = request.message.get_remote_host ();
+            string? host = message.get_remote_host ();
             return "ip:" + (host != null && host != "" ? host : "unknown");
         }
 
