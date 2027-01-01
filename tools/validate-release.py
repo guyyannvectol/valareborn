@@ -170,6 +170,8 @@ def validate_deb(package, work):
     assert Path("/usr/share/valareborn/vr-lsp.py").is_file(), "vr-lsp.py manquant dans le .deb"
     assert not (vim_dir / "test_vim_plugin.py").exists()
     assert not list(vim_dir.rglob("__pycache__"))
+    doctor_report = json.loads(output("valareborn", "doctor", "--json"))
+    assert doctor_report["ssr_ready"] is True and doctor_report["wasm_ready"] is False, doctor_report
 
     run("valareborn", "new", "mon-app", cwd=work)
     app = work / "mon-app"

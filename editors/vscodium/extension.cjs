@@ -84,7 +84,7 @@ function analyze(document, snapshot, mode) {
             packages: strings('valaPackages'),
             root: project ? folder.uri.fsPath : undefined,
             active: project ? document.uri.fsPath : undefined,
-            sources: mode === '--diagnostics' && project ? strings('diagnosticSources') : [],
+            sources: project ? strings('diagnosticSources') : [],
         }));
     });
 }
@@ -324,10 +324,11 @@ function activate(context) {
             }
             const folder = vscode.workspace.getWorkspaceFolder(saved.uri);
             if (folder) {
-                for (const document of states.keys()) {
+                for (const [document, state] of states) {
                     const documentFolder = vscode.workspace.getWorkspaceFolder(document.uri);
                     if (document !== saved && documentFolder?.uri.toString() === folder.uri.toString() &&
                         vscode.workspace.getConfiguration('valaReborn', document).get('diagnosticSources')?.length) {
+                        state.projection = undefined;
                         schedule(document, 0);
                     }
                 }

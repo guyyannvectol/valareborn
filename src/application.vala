@@ -50,6 +50,7 @@ namespace ValaReborn {
         public bool document_main_landmark { get; set; default = true; }
         public string default_language { get; set; default = "fr"; }
         public StructuredLogger? logger { get; set; }
+        public SecurityHeaders? security_headers { get; set; }
         public bool accept_incoming_request_id { get; set; default = true; }
         public uint bound_port { get { return listening_port; } }
         public string? local_url {
@@ -345,6 +346,8 @@ namespace ValaReborn {
         private void on_request_read (Soup.ServerMessage message) {
             message.set_data<RequestTiming> ("vr-request-timing", new RequestTiming (get_monotonic_time ()));
             Observability.resolve_correlation_id (message, accept_incoming_request_id);
+            if (security_headers != null)
+                security_headers.apply (message);
         }
 
         private void on_request_done (Soup.ServerMessage message, bool aborted) {

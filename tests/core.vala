@@ -2968,6 +2968,113 @@ private void redis_rate_limit () {
     rl_a.reset (key);
 }
 
+private void check_security_headers_cors_and_admin_limiter () {
+    try {
+        // 1. SecurityHeaders preset + HSTS conditional on HTTPS + CorsPolicy
+        var app = new ValaReborn.Application ();
+        var sec = new SecurityHeaders.strict (true, 31536000, true);
+        sec.hsts_include_subdomains = true;
+        app.security_headers = sec;
+
+        var cors = new CorsPolicy ({ "https://app.example.com" }, { "GET", "POST", "OPTIONS" }, { "Content-Type", "X-Request-ID" });
+        cors.allow_credentials = true;
+        cors.set_exposed_headers ({ "X-Request-ID" });
+
+        // Wildcard + credentials must never allow origins.
+        var unsafe_cors = new CorsPolicy ({ "*" });
+        assert_true (unsafe_cors.is_origin_allowed ("https://any.example"));
+        unsafe_cors.allow_credentials = true;
+        assert_false (unsafe_cors.is_origin_allowed ("https://any.example"));
+
+        var api = app.add_route ("/api/ping/", { "GET", "POST", "OPTIONS" }, request => {
+            request.respond (200, "application/json; charset=utf-8", "{\"pong\":true}");
+        });
+        api.use (cors.middleware ());
+
+        // AdminAuth with login_limiter
+        var tmp_db = new ValaReborn.Testing.TempSqliteDatabase ("vr-sec-admin");
+        try {
+            tmp_db.migrate ({ AuthStore.migration (1) });
+            var auth_store = new AuthStore (tmp_db.database);
+            auth_store.bootstrap_admin ("admin", "MotDePasseValide123!");
+            var admin_auth = new AdminAuth (app, auth_store, "/admin/");
+            admin_auth.login_limiter = new RateLimiter (2, 60);
+
+            var server = new ValaReborn.Testing.TestServer (app);
+            try {
+                var client = server.client ();
+                // Plain HTTP: security headers present, HSTS absent.
+                var r_plain = client.get ("/api/ping/", { "Origin", "https://app.example.com" });
+                assert_cmpuint (r_plain.status, CompareOperator.EQ, 200);
+                assert_cmpstr (r_plain.header ("X-Content-Type-Options"), CompareOperator.EQ, "nosniff");
+                assert_cmpstr (r_plain.header ("X-Frame-Options"), CompareOperator.EQ, "DENY");
+                assert_true ("'wasm-unsafe-eval'" in (r_plain.header ("Content-Security-Policy") ?? ""));
+                assert_null (r_plain.header ("Strict-Transport-Security"));
+                assert_cmpstr (r_plain.header ("Access-Control-Allow-Origin"), CompareOperator.EQ, "https://app.example.com");
+                assert_cmpstr (r_plain.header ("Access-Control-Allow-Credentials"), CompareOperator.EQ, "true");
+                assert_cmpstr (r_plain.header ("Access-Control-Expose-Headers"), CompareOperator.EQ, "X-Request-ID");
+                assert_true ("Origin" in (r_plain.header ("Vary") ?? ""));
+
+                // Forwarded HTTPS: HSTS emitted.
+                var r_https = client.get ("/api/ping/", { "X-Forwarded-Proto", "https" });
+                assert_cmpuint (r_https.status, CompareOperator.EQ, 200);
+                assert_cmpstr (r_https.header ("Strict-Transport-Security"), CompareOperator.EQ,
+                    "max-age=31536000; includeSubDomains");
+
+                // CORS preflight allowed -> 204
+                var pre_ok = client.request ("OPTIONS", "/api/ping/", null, null, {
+                    "Origin", "https://app.example.com",
+                    "Access-Control-Request-Method", "POST",
+                    "Access-Control-Request-Headers", "Content-Type"
+                });
+                assert_cmpuint (pre_ok.status, CompareOperator.EQ, 204);
+                assert_cmpstr (pre_ok.header ("Access-Control-Allow-Origin"), CompareOperator.EQ, "https://app.example.com");
+                assert_true ("POST" in (pre_ok.header ("Access-Control-Allow-Methods") ?? ""));
+
+                // CORS preflight forbidden origin -> 403
+                var pre_bad_origin = client.request ("OPTIONS", "/api/ping/", null, null, {
+                    "Origin", "https://evil.example",
+                    "Access-Control-Request-Method", "POST"
+                });
+                assert_cmpuint (pre_bad_origin.status, CompareOperator.EQ, 403);
+
+                // CORS preflight forbidden method -> 403
+                var pre_bad_method = client.request ("OPTIONS", "/api/ping/", null, null, {
+                    "Origin", "https://app.example.com",
+                    "Access-Control-Request-Method", "DELETE"
+                });
+                assert_cmpuint (pre_bad_method.status, CompareOperator.EQ, 403);
+
+                // AdminAuth login_limiter: 2 failed attempts (401), then 429 with Retry-After
+                var login_get = client.get ("/admin/login/");
+                assert_cmpuint (login_get.status, CompareOperator.EQ, 200);
+                string csrf = client.get_cookie ("vr_login_csrf") ?? "";
+                assert_true (csrf != "");
+
+                var a1 = client.post_form ("/admin/login/", { "csrf", csrf, "username", "admin", "password", "mauvais1" });
+                assert_cmpuint (a1.status, CompareOperator.EQ, 401);
+                assert_cmpstr (a1.header ("X-RateLimit-Limit"), CompareOperator.EQ, "2");
+                assert_cmpstr (a1.header ("X-RateLimit-Remaining"), CompareOperator.EQ, "1");
+
+                var a2 = client.post_form ("/admin/login/", { "csrf", csrf, "username", "admin", "password", "mauvais2" });
+                assert_cmpuint (a2.status, CompareOperator.EQ, 401);
+                assert_cmpstr (a2.header ("X-RateLimit-Remaining"), CompareOperator.EQ, "0");
+
+                var a3 = client.post_form ("/admin/login/", { "csrf", csrf, "username", "admin", "password", "MotDePasseValide123!" });
+                assert_cmpuint (a3.status, CompareOperator.EQ, 429);
+                assert_nonnull (a3.header ("Retry-After"));
+                assert_true (a3.contains ("Trop de tentatives"));
+            } finally {
+                server.stop ();
+            }
+        } finally {
+            tmp_db.cleanup ();
+        }
+    } catch (Error error) {
+        Test.fail_printf ("Échec SecurityHeaders/CORS/AdminLimiter : %s", error.message);
+    }
+}
+
 public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/render/modes", render_modes);
@@ -2997,6 +3104,7 @@ public int main (string[] args) {
         () => check_database_in_isolation ((db) => public_account_migration (db)));
     Test.add_func ("/database/worker-pool", database_pool);
     Test.add_func ("/rate-limit/local-and-http-middleware", check_rate_limiter);
+    Test.add_func ("/security/headers-cors-admin-limiter", check_security_headers_cors_and_admin_limiter);
     Test.add_func ("/redis/cache-round-trip", redis_cache);
     Test.add_func ("/redis/rate-limit-round-trip", redis_rate_limit);
     return Test.run ();

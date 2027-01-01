@@ -11,6 +11,7 @@ La CLI installée par le paquet Debian (ou exécutée via `tools/valareborn`) pi
 | `valareborn add-page NOM [--route /chemin/] [--mode MODE] [--title "Titre"]` | Crée un squelette `pages/NOM.vr`, met à jour `meson.build` et indique la ligne `register (app);` pour `main.vala`. |
 | `valareborn makemigrations PREVIOUS CURRENT [OPTIONS]` | Propose, vérifie (`--check`) ou prévisualise (`--plan`, `--reversible`) une migration SQL à partir de deux instantanés de modèles. |
 | `valareborn vim-path` | Affiche le chemin du plugin Vim/Neovim installé (`/usr/share/valareborn/vim` sur Debian 13). |
+| `valareborn doctor [--json]` | Vérifie l’environnement local (socle SSR requis, éditeurs Vim/Neovim/LSP, chaîne WebAssembly et services PostgreSQL/Redis facultatifs). |
 
 ## Commandes de la démonstration
 

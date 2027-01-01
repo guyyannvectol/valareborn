@@ -3,6 +3,7 @@
 from base64 import b64decode
 from contextlib import closing
 from http.client import HTTPConnection, RemoteDisconnected
+import json
 import os
 from pathlib import Path
 import re
@@ -455,6 +456,13 @@ def run(source, meson, directory, node=None):
     cli = source / "tools" / "valareborn"
     vim_path = subprocess.run([cli, "vim-path"], capture_output=True, text=True, check=True).stdout.strip()
     assert Path(vim_path).resolve() == (source / "editors" / "vim").resolve(), vim_path
+
+    # valareborn doctor verifies SSR toolchain & emits structured JSON with --json.
+    doc_proc = subprocess.run([cli, "doctor", "--json"], cwd=app, capture_output=True, text=True, check=True)
+    doc = json.loads(doc_proc.stdout)
+    assert doc["ssr_ready"] is True, doc
+    assert "sections" in doc and "ssr" in doc["sections"] and "editors" in doc["sections"], doc
+    subprocess.run([cli, "doctor"], cwd=app, capture_output=True, text=True, check=True)
 
     # valareborn check validates all .vr pages without building; add-page generates & registers a page in meson.build.
     subprocess.run([cli, "check"], cwd=app, check=True)
