@@ -87,7 +87,7 @@ Pour fabriquer le `.vsix` depuis les sources, avec Node.js 22+ et Python 3 :
 cd editors/vscodium
 npm ci
 mkdir -p ../../dist
-npm run package -- --out ../../dist/valareborn-pages-1.1.0.vsix
+npm run package -- --out ../../dist/valareborn-pages-1.2.0.vsix
 ```
 
 ### Fichiers Vala (`.vala`)
