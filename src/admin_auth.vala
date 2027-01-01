@@ -7,6 +7,7 @@ namespace ValaReborn {
         private string login;
         private string logout;
         private AuthStore store;
+        public RateLimiter? login_limiter { get; set; }
         internal DatabaseExecutor? executor { get; private set; }
         internal Database database { get { return store.database; } }
 
@@ -88,6 +89,29 @@ namespace ValaReborn {
             string? csrf = read_cookie (message, LOGIN_COOKIE);
             var input = new LoginInput ();
             if (method == "POST") {
+                if (login_limiter != null) {
+                    var decision = login_limiter.check ("admin-login:" + login_limiter.client_key_for_message (message));
+                    var resp_headers = message.get_response_headers ();
+                    resp_headers.replace ("X-RateLimit-Limit", decision.limit.to_string ());
+                    resp_headers.replace ("X-RateLimit-Remaining", decision.remaining.to_string ());
+                    resp_headers.replace ("X-RateLimit-Reset", decision.reset_after_seconds.to_string ());
+                    if (!decision.allowed) {
+                        resp_headers.replace ("Retry-After", decision.retry_after_seconds.to_string ());
+                        if (login_limiter.logger != null) {
+                            login_limiter.logger.warn ("admin_auth", "login_rate_limited", {
+                                "limit", decision.limit.to_string (),
+                                "retry_after", decision.retry_after_seconds.to_string ()
+                            }, Observability.correlation_id_for (message));
+                        }
+                        Application.respond (message, 429, "text/html; charset=utf-8",
+                            admin_document (
+                                "<nav><a href=\"/\">Accueil</a></nav><h1>Trop de tentatives</h1>"
+                                + "<p role=\"alert\">Trop de tentatives de connexion. Réessayez dans %u s.</p>"
+                                .printf (decision.retry_after_seconds)
+                            ));
+                        return;
+                    }
+                }
                 var form = read_admin_form (app, message, out input.status);
                 if (form != null) {
                     if (!valid_token (csrf) || !secure_equal (form.lookup ("csrf"), csrf)) {

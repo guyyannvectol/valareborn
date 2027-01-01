@@ -28,6 +28,16 @@
   modifications du paquet, avec le `.deb` dans une Debian 13 vierge sans
   sources disponibles. Ne documenter comme publié que ce qui est
   effectivement téléchargeable ; ne pas déplacer les tags existants.
+- Respecter strictement SemVer 2.0.0 et éviter l’inflation de versions mineures :
+  - `PATCH` (`1.x.y`) : uniquement corrections de bogues/sécurité, refactors
+    internes, migrations de tests ou documentation, **sans aucun ajout d’API
+    publique (`valareborn.vapi`), de syntaxe `.vr` ni de sous-commande CLI**.
+  - `MINOR` (`1.y.0`) : ajouts rétrocompatibles d’API publique, de syntaxe `.vr`
+    ou de sous-commandes CLI. **Regrouper** les ajouts liés dans un jalon
+    cohérent et substantiel sur `main` avant de tagger une nouvelle mineure, au
+    lieu de publier une version `1.y.0` pour chaque petite évolution isolée.
+  - `MAJOR` (`2.0.0`) : uniquement pour une rupture de compatibilité. Ne jamais
+    réécrire ni déplacer un tag déjà publié.
 - Pour toute modification prête à livrer, vérifier le changement, commiter
   les fichiers concernés et pousser sur `origin`. Si la livraison nécessite
   une publication ou un déploiement, exécuter le processus prévu par le dépôt,
