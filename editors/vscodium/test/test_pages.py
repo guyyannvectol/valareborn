@@ -295,6 +295,14 @@ class PageTests(unittest.TestCase):
         # Strict Wasm diagnostics when build_browser=True
         from pages import PageError, scalar_condition
         fields = {"count": "int", "limit": "int", "done": "bool", "note": "string", "priority": "string"}
+        numeric = source.replace('@bind:input="note"', '@bind:input="limit"')
+        self.assertEqual(analyze(numeric, vala_options())["diagnostics"], [])
+        self.assertIn("this.limit.to_string ()", generate_page(numeric, "numeric.vr")[0])
+        self.assertEqual(scalar_condition('(done || (count > 0 && done)) && count < limit', fields, 0),
+                         'if ((this.done || (this.count > 0 && this.done)) && this.count < this.limit) {')
+        for invalid in ("()", "(done", "done)", "(done || done && done)", "done && ()"):
+            with self.assertRaises(PageError):
+                scalar_condition(invalid, fields, 0)
         self.assertEqual(
             scalar_condition('priority == "express" || done', fields, 0),
             'if (this.priority == "express" || this.done) {',
@@ -322,7 +330,7 @@ class PageTests(unittest.TestCase):
             scalar_condition('count > 0 &&', fields, 0)
         self.assertIn("opérande autour de &&", str(trailing_op.exception))
         with self.assertRaises(PageError) as wrong_bind:
-            generate_page(source.replace('@bind:input="note"', '@bind:input="count"'), "wasm_note.vr", build_browser=True)
+            generate_page(source.replace('@bind:input="note"', '@bind:input="done"'), "wasm_note.vr", build_browser=True)
         self.assertIn("attend un champ string", str(wrong_bind.exception))
         with self.assertRaises(PageError) as wrong_select:
             generate_page(source.replace('@bind="priority"', '@bind="count"'), "wasm_note.vr", build_browser=True)
@@ -396,7 +404,7 @@ class PageTests(unittest.TestCase):
             "collection @state items",
         )
         with self.assertRaises(PageError) as wrong_bind:
-            generate_page(source.replace('@bind:input="filter"', '@bind:input="edits"'),
+            generate_page(source.replace('@bind:input="filter"', '@bind:input="only_long"'),
                           "filtered_wasm.vr", build_browser=True)
         self.assertIn("attend un champ string", str(wrong_bind.exception))
         with self.assertRaises(PageError) as wrong_if:
