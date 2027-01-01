@@ -1639,6 +1639,140 @@ private void forms_memory_and_field_validation () {
     assert (result.integer ("qty") == 3);
     assert (result.boolean ("urgent") == true);
     assert (result.value ("note") == null);
+    assert_cmpint (result.get_form_errors ().length, CompareOperator.EQ, 0);
+}
+
+private void forms_cross_field_rules () {
+    var schema = new FormSchema ();
+    schema.add_text ("secret", "Mot de passe", 80);
+    schema.add_text ("secret_confirm", "Confirmation", 80);
+    schema.add_integer ("min_price", "Prix minimum");
+    schema.add_integer ("max_price", "Prix maximum");
+    schema.add_boolean ("notify", "Notification");
+    schema.add_text ("email", "Adresse", 120, true);
+
+    // 1. Confirmation rule targeting a specific field.
+    schema.add_rule (res => {
+        string? s = res.value ("secret");
+        string? c = res.value ("secret_confirm");
+        if (s != null && c != null && s != c)
+            res.set_field_error ("secret_confirm", "Les deux valeurs ne correspondent pas.");
+    });
+    // 2. Bounds comparison rule adding a global form error.
+    schema.add_rule (res => {
+        int64? lo = res.integer ("min_price");
+        int64? hi = res.integer ("max_price");
+        if (lo != null && hi != null && lo > hi)
+            res.add_form_error ("Le prix minimum dépasse le prix maximum.");
+    });
+    // 3. Mutually dependent fields rule adding a second global form error.
+    schema.add_rule (res => {
+        if (res.boolean ("notify") == true && res.value ("email") == null && res.field_error ("email") == null)
+            res.add_form_error ("Renseignez une adresse lorsque la notification est activée.");
+    });
+
+    // In-memory FormData: multiple rules trigger together (targeted + 2 global errors).
+    var mem_bad = new FormData.memory ();
+    mem_bad.set_value ("secret", "alpha123");
+    mem_bad.set_value ("secret_confirm", "beta123");
+    mem_bad.set_value ("min_price", "50");
+    mem_bad.set_value ("max_price", "20");
+    mem_bad.set_value ("notify", "1");
+    mem_bad.set_value ("email", "");
+    var r_bad = schema.bind (mem_bad);
+    assert_false (r_bad.valid);
+    assert_cmpstr (r_bad.field_error ("secret_confirm"), CompareOperator.EQ,
+        "Les deux valeurs ne correspondent pas.");
+    assert_null (r_bad.value ("secret_confirm"));
+    assert_cmpstr (r_bad.form_error, CompareOperator.EQ, "Le prix minimum dépasse le prix maximum.");
+    string[] globals = r_bad.get_form_errors ();
+    assert_cmpint (globals.length, CompareOperator.EQ, 2);
+    assert_cmpstr (globals[0], CompareOperator.EQ, "Le prix minimum dépasse le prix maximum.");
+    assert_cmpstr (globals[1], CompareOperator.EQ,
+        "Renseignez une adresse lorsque la notification est activée.");
+
+    // Backwards-compatible form_error setter replaces global errors; null clears them.
+    r_bad.form_error = "Remplacement";
+    assert_cmpint (r_bad.get_form_errors ().length, CompareOperator.EQ, 1);
+    assert_cmpstr (r_bad.form_error, CompareOperator.EQ, "Remplacement");
+    r_bad.form_error = null;
+    assert_cmpint (r_bad.get_form_errors ().length, CompareOperator.EQ, 0);
+    assert_null (r_bad.form_error);
+    assert_false (r_bad.valid); // secret_confirm field error still present.
+
+    // Valid in-memory submission passes all cross-field rules.
+    var mem_ok = new FormData.memory ();
+    mem_ok.set_value ("secret", "alpha123");
+    mem_ok.set_value ("secret_confirm", "alpha123");
+    mem_ok.set_value ("min_price", "20");
+    mem_ok.set_value ("max_price", "50");
+    mem_ok.set_value ("notify", "1");
+    mem_ok.set_value ("email", "alice@example.test");
+    var r_ok = schema.bind (mem_ok);
+    assert_true (r_ok.valid);
+    assert_cmpint (r_ok.get_form_errors ().length, CompareOperator.EQ, 0);
+
+    // Identical behavior across URL_ENCODED, JSON and MULTIPART over HTTP.
+    var app = new ValaReborn.Application ();
+    try {
+        app.add_route ("/check-form/", { "POST" }, request => {
+            uint status;
+            var data = FormData.read_with_encodings (request.message,
+                FormEncoding.URL_ENCODED | FormEncoding.JSON | FormEncoding.MULTIPART, out status);
+            if (data == null) {
+                request.message.set_status (status, null);
+                return;
+            }
+            var res = schema.bind (data);
+            if (res.valid) {
+                request.respond (200, "text/plain; charset=utf-8", "OK");
+                return;
+            }
+            var summary = new StringBuilder ();
+            if (res.field_error ("secret_confirm") != null)
+                summary.append ("field:" + res.field_error ("secret_confirm") + "\n");
+            foreach (string err in res.get_form_errors ())
+                summary.append ("global:" + err + "\n");
+            request.respond (422, "text/plain; charset=utf-8", summary.str);
+        });
+        var server = new ValaReborn.Testing.TestServer (app);
+        try {
+            var client = server.client ();
+            var url_bad = client.post_form ("/check-form/", {
+                "secret", "abc", "secret_confirm", "xyz",
+                "min_price", "90", "max_price", "10",
+                "notify", "1", "email", ""
+            });
+            assert_cmpuint (url_bad.status, CompareOperator.EQ, 422);
+            assert_true ("field:Les deux valeurs ne correspondent pas." in url_bad.body);
+            assert_true ("global:Le prix minimum dépasse le prix maximum." in url_bad.body);
+            assert_true ("global:Renseignez une adresse lorsque la notification est activée." in url_bad.body);
+
+            var json_bad = client.post_text ("/check-form/",
+                "{\"secret\":\"abc\",\"secret_confirm\":\"xyz\",\"min_price\":90,\"max_price\":10,\"notify\":true}",
+                "application/json");
+            assert_cmpuint (json_bad.status, CompareOperator.EQ, 422);
+            assert_cmpstr (json_bad.body, CompareOperator.EQ, url_bad.body);
+
+            var mp_bad = client.post_multipart ("/check-form/", {
+                "secret", "abc", "secret_confirm", "xyz",
+                "min_price", "90", "max_price", "10",
+                "notify", "1"
+            }, {});
+            assert_cmpuint (mp_bad.status, CompareOperator.EQ, 422);
+            assert_cmpstr (mp_bad.body, CompareOperator.EQ, url_bad.body);
+
+            var json_ok = client.post_text ("/check-form/",
+                "{\"secret\":\"abc\",\"secret_confirm\":\"abc\",\"min_price\":10,\"max_price\":90,\"notify\":false}",
+                "application/json");
+            assert_cmpuint (json_ok.status, CompareOperator.EQ, 200);
+            assert_cmpstr (json_ok.body, CompareOperator.EQ, "OK");
+        } finally {
+            server.stop ();
+        }
+    } catch (Error error) {
+        Test.fail_printf ("%s", error.message);
+    }
 }
 
 private void check_composable_orm (Database db, bool postgres) throws DatabaseError {
@@ -3311,12 +3445,453 @@ private void check_admin_csv_export () {
     }
 }
 
+private void check_admin_full_text_search (Database db, bool postgres) throws DatabaseError {
+    var docs = new Model.with_fields ("adm_fts_docs", "Documents", {
+        new TextField ("title", "Titre"),
+        new TextField ("owner", "Propriétaire"),
+        new BooleanField ("published", "Publié")
+    });
+    var tags = new Model ("adm_fts_tags", "Étiquettes", { new TextField ("name", "Nom") });
+    var doc_tags = new ManyToMany ("adm_fts_doc_tags", docs, tags);
+    var docs_fts = new FullTextIndex (docs, "adm_fts_docs_idx", { "title" });
+    var tags_fts = new FullTextIndex (tags, "adm_fts_tags_idx", { "name" });
+
+    db.migrate ({
+        AuthStore.migration (1),
+        AdminAudit.migration (2),
+        new Migration (3,
+            { "CREATE TABLE adm_fts_docs (id INTEGER PRIMARY KEY, title TEXT NOT NULL, owner TEXT NOT NULL, published SMALLINT NOT NULL DEFAULT 0)" },
+            { "CREATE TABLE adm_fts_docs (id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, title TEXT NOT NULL, owner TEXT NOT NULL, published SMALLINT NOT NULL DEFAULT 0)" }),
+        new Migration (4,
+            { "CREATE TABLE adm_fts_tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL)" },
+            { "CREATE TABLE adm_fts_tags (id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, name TEXT NOT NULL)" }),
+        new Migration (5, {
+            "CREATE TABLE adm_fts_doc_tags (source_id BIGINT NOT NULL REFERENCES adm_fts_docs (id) ON DELETE CASCADE, target_id BIGINT NOT NULL REFERENCES adm_fts_tags (id) ON DELETE CASCADE, PRIMARY KEY (source_id, target_id))"
+        }),
+        docs_fts.migration (6)
+    });
+
+    int64 tag_core = tags.insert (db, { "core" });
+    int64 tag_other = tags.insert (db, { "other" });
+
+    int64 d_low = docs.insert (db, { "Introduction vala", "alice", "1" });
+    int64 d_high = docs.insert (db, { "Vala vala vala guide complet", "alice", "1" });
+    int64 d_draft = docs.insert (db, { "Brouillon vala", "alice", "0" });
+    int64 d_bob = docs.insert (db, { "Vala vala bob prive", "bob", "1" });
+    doc_tags.replace (db, d_low, { tag_core });
+    doc_tags.replace (db, d_high, { tag_core });
+    doc_tags.replace (db, d_draft, { tag_other });
+    doc_tags.replace (db, d_bob, { tag_core });
+
+    // Add 20 extra matching docs for pagination check (offset=0 vs offset=20).
+    for (int i = 0; i < 20; i++) {
+        int64 extra_id = docs.insert (db, { "Note pagination alpha %d".printf (i), "alice", "1" });
+        doc_tags.replace (db, extra_id, { tag_other });
+    }
+
+    var access = new AccessPolicy ();
+    access.allow_scope ("adm_fts_docs", (principal, resource, action) => {
+        if (principal.kind != PrincipalKind.ADMIN || principal.admin_session == null)
+            return null;
+        if (!principal.allows_permission ("adm_fts_docs." + action))
+            return null;
+        if (principal.allows_permission ("adm_fts_docs.all"))
+            return new Filter[0];
+        return new Filter[] { new Filter ("owner", principal.identifier) };
+    });
+
+    var policy = access.for_admin (docs, true);
+    // Reject index belonging to a different model.
+    try {
+        policy.enable_search (tags_fts);
+        assert_not_reached ();
+    } catch (DatabaseError.INVALID_MODEL expected) {}
+    assert_null (policy.search_index);
+
+    policy.enable_search (docs_fts);
+    policy.enable_csv_export ();
+    assert_true (policy.search_index == docs_fts);
+
+    var auth_store = new AuthStore (db);
+    try {
+        auth_store.bootstrap_admin ("admin", "MotDePasseAdmin123!");
+        auth_store.create_account ("alice", "MotDePasseAlice123!");
+        auth_store.create_account ("charlie", "MotDePasseCharlie123!");
+        auth_store.set_permission ("alice", "adm_fts_docs.view", true);
+        auth_store.set_permission ("alice", "adm_fts_tags.view", true);
+    } catch (AuthError error) {
+        Test.fail_printf ("%s", error.message);
+    }
+
+    var app = new ValaReborn.Application ();
+    try {
+        var auth = new AdminAuth (app, auth_store, "/admin/");
+        mount_admin_with_relation_and_policy (app, "/admin/docs/", db, doc_tags, "Étiquettes", auth, policy);
+        var server = new ValaReborn.Testing.TestServer (app);
+        try {
+            var alice = server.client ();
+            var login_get = alice.get ("/admin/login/");
+            assert_cmpuint (login_get.status, CompareOperator.EQ, 200);
+            string csrf = alice.get_cookie ("vr_login_csrf") ?? "";
+            assert_cmpuint (alice.post_form ("/admin/login/", {
+                "csrf", csrf, "username", "alice", "password", "MotDePasseAlice123!"
+            }).status, CompareOperator.EQ, 303);
+
+            // Relevance ranking + scope isolation (Bob excluded).
+            var rel = alice.get ("/admin/docs/?q=vala");
+            assert_cmpuint (rel.status, CompareOperator.EQ, 200);
+            assert_true (rel.body.contains ("name=\"q\""));
+            assert_true (rel.body.contains ("Vala vala vala guide complet"));
+            assert_true (rel.body.contains ("Introduction vala"));
+            assert_true (rel.body.contains ("Brouillon vala"));
+            assert_false (rel.body.contains ("bob prive"));
+            assert_true (rel.body.index_of ("Vala vala vala guide complet")
+                < rel.body.index_of ("Introduction vala"));
+
+            // Combine q + column/value + related_id.
+            var combo = alice.get ("/admin/docs/?q=vala&column=published&value=1&related_id=" + tag_core.to_string ());
+            assert_cmpuint (combo.status, CompareOperator.EQ, 200);
+            assert_true (combo.body.contains ("Vala vala vala guide complet"));
+            assert_true (combo.body.contains ("Introduction vala"));
+            assert_false (combo.body.contains ("Brouillon vala"));
+            assert_false (combo.body.contains ("bob prive"));
+
+            // Explicit sort order overrides relevance.
+            var asc = alice.get ("/admin/docs/?q=vala&column=published&value=1&order=id&direction=asc");
+            assert_cmpuint (asc.status, CompareOperator.EQ, 200);
+            assert_true (asc.body.index_of ("Introduction vala")
+                < asc.body.index_of ("Vala vala vala guide complet"));
+
+            // Pagination with q (20 rows -> wait: 20 rows fit on 1 page; add 1 more for 21 total).
+            docs.insert (db, { "Note pagination alpha 20", "alice", "1" });
+            var page1 = alice.get ("/admin/docs/?q=alpha");
+            assert_cmpuint (page1.status, CompareOperator.EQ, 200);
+            assert_true (page1.body.contains ("?offset=20&amp;q=alpha\""));
+            var page2 = alice.get ("/admin/docs/?offset=20&q=alpha");
+            assert_cmpuint (page2.status, CompareOperator.EQ, 200);
+            assert_true (page2.body.contains ("?offset=0&amp;q=alpha\""));
+
+            // CSV export with q + related_id + column/value.
+            var csv = alice.get ("/admin/docs/export.csv?q=vala&column=published&value=1&related_id=" + tag_core.to_string ());
+            assert_cmpuint (csv.status, CompareOperator.EQ, 200);
+            assert_true (csv.body.index_of ("Vala vala vala guide complet")
+                < csv.body.index_of ("Introduction vala"));
+            assert_false ("Brouillon vala" in csv.body);
+            assert_false ("bob prive" in csv.body);
+
+            // Special FTS5 punctuation & SQL injection safety on both SQLite and PostgreSQL.
+            var special = alice.get ("/admin/docs/?q="
+                + Uri.escape_string ("\"vala\"* -guide: (OR) '; DROP TABLE adm_fts_docs; --", null, false));
+            assert_cmpuint (special.status, CompareOperator.EQ, 200);
+            assert_cmpint ((int) docs.query ().count (db), CompareOperator.EQ, 25);
+
+            // Charlie without adm_fts_docs.view gets 403.
+            var charlie = server.client ();
+            assert_cmpuint (charlie.get ("/admin/login/").status, CompareOperator.EQ, 200);
+            assert_cmpuint (charlie.post_form ("/admin/login/", {
+                "csrf", charlie.get_cookie ("vr_login_csrf") ?? "",
+                "username", "charlie", "password", "MotDePasseCharlie123!"
+            }).status, CompareOperator.EQ, 303);
+            assert_cmpuint (charlie.get ("/admin/docs/?q=vala").status, CompareOperator.EQ, 403);
+            assert_cmpuint (charlie.get ("/admin/docs/export.csv?q=vala").status, CompareOperator.EQ, 403);
+        } finally {
+            server.stop ();
+        }
+    } catch (Error error) {
+        Test.fail_printf ("check_admin_full_text_search (%s): %s", postgres ? "pg" : "sqlite", error.message);
+    }
+}
+
+private class PrivateCounterComponent : Component {
+    public int value;
+
+    public PrivateCounterComponent (int value) {
+        this.value = value;
+    }
+
+    public override string render () {
+        return "<output data-vr-val>%d</output><button data-vr-event=\"1\">+1</button>".printf (value);
+    }
+
+    public override bool dispatch (int event_id) {
+        if (event_id != 1)
+            return false;
+        value++;
+        return true;
+    }
+}
+
+private void check_private_circuit_hardening_with_db (Database db, bool postgres) throws DatabaseError {
+    db.migrate ({
+        PublicAccountStore.migration (1),
+        new Migration (2, {
+            "CREATE TABLE priv_counters (owner_email TEXT PRIMARY KEY NOT NULL REFERENCES vr_public_accounts (email) ON DELETE CASCADE, "
+                + "val INTEGER NOT NULL, revision BIGINT NOT NULL)"
+        })
+    });
+
+    var store = new PublicAccountStore (db);
+    string? token = null;
+    try {
+        store.register ("alice@example.test", "MotDePasseAlice123!");
+        token = store.sign_in ("alice@example.test", "MotDePasseAlice123!");
+        assert_nonnull (token);
+        string? code = store.issue_verification (token);
+        assert_nonnull (code);
+        assert_true (store.verify_email (token, code));
+    } catch (AuthError error) {
+        Test.fail_printf ("%s", error.message);
+    }
+    db.query ("INSERT INTO priv_counters (owner_email, val, revision) VALUES ($1, 0, 1)", { "alice@example.test" });
+
+    bool allow_events = true;
+    bool simulate_race_bump = false;
+    bool post_rollback_bump = false;
+    bool simulate_hard_constraint = false;
+    var observed_cids = new GenericArray<string> ();
+    Mutex cid_mutex = Mutex ();
+
+    var policy = new AccessPolicy ();
+    policy.allow ("priv_counter", "view", (principal, resource, action, target_id) => {
+        return principal.kind == PrincipalKind.PUBLIC && principal.identifier == "alice@example.test";
+    });
+    policy.allow ("priv_counter", "mutate", (principal, resource, action, target_id) => {
+        return principal.kind == PrincipalKind.PUBLIC && principal.identifier == "alice@example.test" && allow_events;
+    });
+
+    var app = new ValaReborn.Application ();
+    string log_path = Path.build_filename (Environment.get_tmp_dir (),
+        "vr-priv-hardening-%s-%d.jsonl".printf (postgres ? "pg" : "sqlite", Random.int_range (10000, 99999)));
+    try {
+        var executor = new DatabaseExecutor (2, 8);
+        var logger = new StructuredLogger.to_file (log_path, LogLevel.DEBUG);
+        app.enable_observability (logger, true);
+        executor.logger = logger;
+
+        app.add_authorized_private_circuit ("priv-v1", db, executor, policy, "priv_counter", "view", "mutate",
+            (conn, account) => {
+                string? active_cid = Observability.current_correlation_id ();
+                if (active_cid != null) {
+                    cid_mutex.lock ();
+                    observed_cids.add (active_cid);
+                    cid_mutex.unlock ();
+                }
+                if (post_rollback_bump) {
+                    post_rollback_bump = false;
+                    conn.query ("UPDATE priv_counters SET val = val + 10, revision = revision + 1 WHERE owner_email = $1",
+                        { account.email });
+                }
+                var rows = conn.query ("SELECT val, revision FROM priv_counters WHERE owner_email = $1",
+                    { account.email });
+                int val = (int) (rows[0].get_integer (0) ?? 0);
+                string rev = rows[0].get (1);
+                var comp = new PrivateCounterComponent (val);
+                var mount = new ValaReborn.Mount (comp, RenderMode.INTERACTIVE_SERVER);
+                return new PrivateView (mount, rev, () => {
+                    if (simulate_hard_constraint) {
+                        simulate_hard_constraint = false;
+                        throw new DatabaseError.CONSTRAINT ("Contrainte métier violée");
+                    }
+                    if (simulate_race_bump) {
+                        simulate_race_bump = false;
+                        // Simulate another session committing a revision bump right before our UPDATE.
+                        post_rollback_bump = true;
+                        throw new DatabaseError.CONSTRAINT ("Révision obsolète");
+                    }
+                    var updated = conn.query (
+                        "UPDATE priv_counters SET val = $1, revision = revision + 1 "
+                        + "WHERE owner_email = $2 AND revision = $3 RETURNING revision",
+                        { comp.value.to_string (), account.email, rev });
+                    if (updated.length != 1)
+                        throw new DatabaseError.CONSTRAINT ("Révision obsolète");
+                });
+            });
+
+        app.add_route ("/priv/", { "GET" }, request => {
+            try {
+                var rows = db.query ("SELECT val FROM priv_counters WHERE owner_email = $1", { "alice@example.test" });
+                int val = (int) (rows[0].get_integer (0) ?? 0);
+                app.respond_private_page (request.message, "Compteur privé",
+                    new ValaReborn.Mount (new PrivateCounterComponent (val), RenderMode.INTERACTIVE_SERVER), "priv-v1");
+            } catch (Error error) {
+                request.respond (500, "text/plain; charset=utf-8", error.message);
+            }
+        });
+
+        app.add_route ("/priv-metrics/", { "GET" }, request => {
+            try {
+                request.respond (200, "text/plain; version=0.0.4; charset=utf-8",
+                    app.format_metrics (executor));
+            } catch (DatabaseError error) {
+                request.respond (500, "text/plain; charset=utf-8", error.message);
+            }
+        });
+
+        var server = new ValaReborn.Testing.TestServer (app);
+        try {
+            var client = server.client ();
+            client.set_cookie ("vr_public_session", token);
+
+            var page = client.get ("/priv/");
+            assert_cmpuint (page.status, CompareOperator.EQ, 200);
+            MatchInfo info;
+            var re = new Regex ("data-vr-ticket=\"(p\\.v1\\.priv-v1\\.[^\"]+)\"");
+            assert_true (re.match (page.body, 0, out info));
+            string ticket = info.fetch (1);
+
+            // 1. Connect with custom X-Request-ID and perform normal event + optimistic save-race conflict!
+            var ws = client.connect_websocket ("/_vr/socket?" + ticket, { "X-Request-ID", "priv-trace-42" });
+            try {
+                string f0 = ws.receive_text ();
+                assert_true ("<output data-vr-val>0</output>" in f0);
+                string ready0 = ws.receive_text ();
+                assert_true (ready0.has_prefix ("ready\n"));
+                string challenge = ready0.split ("\n")[1];
+
+                // Event 1: normal mutation (0 -> 1, rev 1 -> 2), inherits priv-trace-42:e1.
+                ws.send_text (challenge + ":1:1");
+                string f1 = ws.receive_text ();
+                assert_true ("<output data-vr-val>1</output>" in f1);
+                string ready1 = ws.receive_text ();
+                assert_false ("conflict" in ready1);
+                challenge = ready1.split ("\n")[1];
+
+                // Event 2: concurrent revision bump between load and save -> clean conflict frame (NOT 1011!).
+                simulate_race_bump = true;
+                ws.send_text (challenge + ":1:1");
+                string f2 = ws.receive_text ();
+                assert_true ("<output data-vr-val>11</output>" in f2);
+                string ready2 = ws.receive_text ();
+                assert_true (ready2.has_suffix ("\nconflict"));
+                challenge = ready2.split ("\n")[1];
+
+                // Event 3: real non-revision CONSTRAINT error -> closes socket (1011).
+                simulate_hard_constraint = true;
+                ws.send_text (challenge + ":1:1");
+                try {
+                    ws.receive_text (3);
+                    assert_not_reached ();
+                } catch (ValaReborn.Testing.TestError.WEBSOCKET_CLOSED expected) {}
+            } finally {
+                ws.close ();
+            }
+
+            // 2. Mid-circuit AccessPolicy revocation -> 1008 close.
+            var ws_policy = client.connect_websocket ("/_vr/socket?" + ticket);
+            try {
+                ws_policy.receive_text ();
+                string challenge = ws_policy.receive_text ().split ("\n")[1];
+                allow_events = false;
+                ws_policy.send_text (challenge + ":1:1");
+                try {
+                    ws_policy.receive_text (3);
+                    assert_not_reached ();
+                } catch (ValaReborn.Testing.TestError.WEBSOCKET_CLOSED expected) {}
+            } finally {
+                allow_events = true;
+                ws_policy.close ();
+            }
+
+            // 3. Stale/malformed challenge -> 1008 close.
+            var ws_bad = client.connect_websocket ("/_vr/socket?" + ticket);
+            try {
+                ws_bad.receive_text ();
+                ws_bad.receive_text ();
+                ws_bad.send_text (string.nfill (64, 'a') + ":1:1");
+                try {
+                    ws_bad.receive_text (3);
+                    assert_not_reached ();
+                } catch (ValaReborn.Testing.TestError.WEBSOCKET_CLOSED expected) {}
+            } finally {
+                ws_bad.close ();
+            }
+
+            // 4. Mid-circuit session revocation -> 1008 close.
+            var ws_rev = client.connect_websocket ("/_vr/socket?" + ticket);
+            try {
+                ws_rev.receive_text ();
+                string challenge = ws_rev.receive_text ().split ("\n")[1];
+                store.sign_out (token);
+                ws_rev.send_text (challenge + ":1:1");
+                try {
+                    ws_rev.receive_text (3);
+                    assert_not_reached ();
+                } catch (ValaReborn.Testing.TestError.WEBSOCKET_CLOSED expected) {}
+            } finally {
+                ws_rev.close ();
+            }
+
+            // 5. Verify X-Request-ID propagation (connect + derived :e1, :e2) and Prometheus metrics.
+            bool saw_connect_cid = false;
+            bool saw_event1_cid = false;
+            bool saw_event2_cid = false;
+            cid_mutex.lock ();
+            for (uint i = 0; i < observed_cids.length; i++) {
+                if (observed_cids[i] == "priv-trace-42")
+                    saw_connect_cid = true;
+                else if (observed_cids[i] == "priv-trace-42:e1")
+                    saw_event1_cid = true;
+                else if (observed_cids[i] == "priv-trace-42:e2")
+                    saw_event2_cid = true;
+            }
+            cid_mutex.unlock ();
+            assert_true (saw_connect_cid);
+            assert_true (saw_event1_cid);
+            assert_true (saw_event2_cid);
+
+            var metrics_resp = client.get ("/priv-metrics/");
+            assert_cmpuint (metrics_resp.status, CompareOperator.EQ, 200);
+            string metrics = metrics_resp.body;
+            assert_true ("vr_private_connects_total{scope=\"priv-v1\"} 4\n" in metrics);
+            assert_true ("vr_private_events_total{scope=\"priv-v1\"} 2\n" in metrics);
+            assert_true ("vr_private_conflicts_total{scope=\"priv-v1\"} 1\n" in metrics);
+            assert_true ("vr_private_rejected_total{scope=\"priv-v1\"} 0\n" in metrics);
+            assert_true ("vr_private_transaction_microseconds_count{scope=\"priv-v1\"} 6\n" in metrics);
+
+            string log_text = "";
+            FileUtils.get_contents (log_path, out log_text);
+            assert_true ("\"correlation_id\":\"priv-trace-42\"" in log_text);
+            assert_true ("\"correlation_id\":\"priv-trace-42:e1\"" in log_text);
+            assert_true ("\"event\":\"stale_or_invalid\"" in log_text);
+        } finally {
+            server.stop ();
+        }
+    } catch (Error error) {
+        Test.fail_printf ("check_private_circuit_hardening (%s): %s", postgres ? "pg" : "sqlite", error.message);
+    } finally {
+        FileUtils.unlink (log_path);
+    }
+}
+
+private void check_private_circuit_hardening () {
+    try {
+        if (ValaReborn.Testing.TestPostgresDatabase.is_configured ("VR_TEST_POSTGRES")) {
+            var pg = ValaReborn.Testing.TestPostgresDatabase.from_environment ("VR_TEST_POSTGRES");
+            try {
+                check_private_circuit_hardening_with_db (pg.database, true);
+            } finally {
+                pg.cleanup ();
+            }
+        } else {
+            var tmp = new ValaReborn.Testing.TempSqliteDatabase ("vr-priv-hardening");
+            try {
+                check_private_circuit_hardening_with_db (tmp.database, false);
+            } finally {
+                tmp.cleanup ();
+            }
+        }
+    } catch (Error error) {
+        Test.fail_printf ("check_private_circuit_hardening: %s", error.message);
+    }
+}
+
 public int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/render/modes", render_modes);
     Test.add_func ("/render/keyed-reconciliation", keyed_reconciliation);
     Test.add_func ("/render/async-mount", async_mount);
     Test.add_func ("/forms/memory-and-field-validation", forms_memory_and_field_validation);
+    Test.add_func ("/forms/cross-field-rules", forms_cross_field_rules);
     Test.add_func ("/render/local-list", local_list);
     Test.add_func ("/http/router", http_router);
     Test.add_func ("/database/crud-and-migrations", database);
@@ -3343,6 +3918,8 @@ public int main (string[] args) {
     Test.add_func ("/rate-limit/local-and-http-middleware", check_rate_limiter);
     Test.add_func ("/security/headers-cors-admin-limiter", check_security_headers_cors_and_admin_limiter);
     Test.add_func ("/admin/csv-export-escaping", check_admin_csv_export);
+    Test.add_func ("/admin/full-text-search", () => check_database_in_isolation (check_admin_full_text_search));
+    Test.add_func ("/private-circuits/hardening-and-correlation", check_private_circuit_hardening);
     Test.add_func ("/redis/cache-round-trip", redis_cache);
     Test.add_func ("/redis/rate-limit-round-trip", redis_rate_limit);
     return Test.run ();

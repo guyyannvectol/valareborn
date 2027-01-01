@@ -223,13 +223,17 @@ proposés jusqu’à la 1.0.
 - Build 100 % propre (0 avertissement `valac` dans `src/`, `examples/` et `tests/`).
 - Enrichissement du sous-ensemble WebAssembly `.vr` automatique (`tools/pages.py`) : prise en charge des champs **`string`** (état canonique préfixé par longueur `valareborn-fields:...`), des interpolations `{{ texte }}`, des conditions `@if champ != ""` / `@if champ == ""`, ainsi que de **`@bind` / `@bind:input` / `@bind:after`** et **`@onsubmit`** avec parité HTML octet pour octet entre `InteractiveServer`, `InteractiveWebAssembly` et `InteractiveAuto` (`/preparation-parite/`, `tests/keyed_lines.vala`, `tests/standalone_app.py`, `tests/browser.cjs`, `tests/vr_lsp.py`, `editors/vscodium`).
 
+### 1.7.0 — Recherche plein texte admin, validation croisée `FormSchema`, `@state` + scalaires WebAssembly et stabilisation des circuits privés SQL
+- Recherche plein texte `FullTextIndex` intégrée dans l’administration (**`AdminModelPolicy.enable_search`**, `search_index`) : champ de recherche `q`, tri par pertinence par défaut (ou tri explicite `order`/`direction`), combinaison avec `column`/`value`, `related_id`, périmètre par enregistrement, pagination et export CSV (`export.csv?q=...` et `?export=csv&q=...`), protection FTS5/SQLi et contrôle `<table_name>.view` ; activée sur `/admin/taches-politique/` (migration additive `12`, `tests/core.vala`, `tests/authz_bulk.vala`).
+- Validation croisée multi-champs dans **`FormSchema`** (**`FormRule`**, **`FormSchema.add_rule`**, **`FormResult.add_form_error`**, **`FormResult.get_form_errors`**) : règles composables évaluées après normalisation par champ, erreurs ciblées ou globales multiples, comportement identique sur `URL_ENCODED`, `JSON`, `MULTIPART` et `FormData.memory()` (`@bind`), utilisées dans `examples/form_demo.vala` et `examples/interactive_form.vr` (`tests/core.vala`, `tests/forms_http.vala`, `tests/async_binding.vala`).
+- Combinaison **`@state <collection> <version>` + champs scalaires (`int`, `bool`, `string`)** en WebAssembly `.vr` automatique (`tools/pages.py`, **`ValaReborn Pages 1.2.0`**) : `@bind`/`@bind:input`/`@bind:after`, `@onclick`, `@onsubmit`, prédicats `@if` et `{{ collection.length.to_string () }}` sur ABI texte `vr_text_*` sans import WASI, format canonique versionné `valareborn-state:<version>:<champs>:...` préservant le format `valareborn-list:<version>\n` des composants `@state` purs, parité HTML octet pour octet sur `/liste-parite/` (`examples/filtered_list_parity.vr`, `tests/keyed_lines.vala`, `tests/standalone_app.py`, `tests/vr_lsp.py`, `editors/vscodium`).
+- Durcissement et **promotion au statut stable** des **circuits privés SQL** (`add_private_circuit`, `add_authorized_private_circuit`, `respond_private_page`) : comparaison en temps constant du défi, gestion propre de la course optimiste pendant `save` (`conflict` + vue SQL rafraîchie au lieu de `1011`), comptage des rejets de saturation dans `vr_private_rejected_total`, journalisation des événements périmés, propagation `X-Request-ID` et couverture complète SQLite + PostgreSQL (`tests/core.vala`, `tests/public_accounts.py`, `tests/pilot_metrics.py`, `tests/multi_instance_hardening.py`, `tests/accounts.cjs`).
+
 ## Pistes suivantes (série 1.x)
 
 - **Cours vidéo** : après fusion sur `main`, validation CI complète (Chromium,
   `.deb` Debian 13 vierge, Compose multi-instance) et publication du tag
   `v1.0.0`, dégel et mise à jour du cours vidéo (0.10.0 → 1.0.0).
-- **Stabilisation en production des circuits privés SQL** : passage du statut
-  expérimental au statut stable après retour d’exploitation.
 - **Évolutions rétrocompatibles 1.x** : enrichissements additifs sans rupture
   d’API ni de schéma obligatoire.
 

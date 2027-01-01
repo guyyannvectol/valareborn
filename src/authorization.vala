@@ -138,9 +138,11 @@ namespace ValaReborn {
         /** Adapt this shared policy for mount_admin_with_policy() on a Model. */
         public AdminModelPolicy for_admin (Model model, bool audit = false) {
             string resource = model.table_name;
-            return new AdminModelPolicy ((session, action) => {
+            var policy = new AdminModelPolicy ((session, action) => {
                 return scope_for (new AccessPrincipal.from_admin (session), resource, action);
             }, audit);
+            policy.bound_model = model;
+            return policy;
         }
 
         /** Create an HttpMiddleware enforcing this policy on an HttpRoute. */

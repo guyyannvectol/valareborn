@@ -291,7 +291,7 @@ Plateformes de référence vérifiées en 1.6.0 : **Debian 13 (trixie) `amd64` e
 
 - **Circuit serveur ordinaire** : état en mémoire uniquement ; perte d’instance → nouvel état au rechargement ; saturation (256 circuits actifs) → HTTP `503`.
 - **Circuit public résumable Redis (`r.v1.*`)** : instantané ≤ 64 Kio, TTL 30 min renouvelé à chaque mutation ; perte d’instance (`SIGKILL`) → reconnexion transparente sur une autre instance sans rechargement ; perte Redis → `503`/`1011` ; expiration → `1008`.
-- **Circuit privé SQL (`p.v1.*`, expérimental)** : session vérifiée et révision optimiste SQL ; perte d’instance → relecture SQL sur une autre instance ; conflit concurrent → notification `conflict` sans écrasement silencieux ; saturation → `1011`.
+- **Circuit privé SQL (`p.v1.*`, stable)** : session vérifiée et révision optimiste SQL ; perte d’instance → relecture SQL sur une autre instance ; conflit concurrent (avant ou pendant `save`) → notification `conflict` sans écrasement silencieux ; révocation de session ou de politique → `1008` ; saturation → `1011`.
 - **File `JobQueue` (`vr_jobs`)** : durabilité transactionnelle après commit, idempotence par clé, verrouillage `FOR UPDATE SKIP LOCKED` (PostgreSQL) / `BEGIN IMMEDIATE` (SQLite), reprise automatique des baux expirés et passage en `dead` après épuisement des tentatives.
 
 Pour les détails complets de versionnement SemVer 2.0.0 et de dépréciation en série `1.x`, consultez `COMPATIBILITY.md` à la racine du dépôt.

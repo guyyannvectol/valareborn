@@ -1,0 +1,109 @@
+@component FilteredListParity
+@page "/liste-parite/auto/"
+@title "Parité liste filtrée"
+@rendermode InteractiveAuto
+@state items v1
+
+<form @onsubmit="add_item">
+  <label>Élément <input type="text" name="vr-payload" data-vr-focus="item-entry" maxlength="120" required></label>
+  <button type="submit">Ajouter</button>
+</form>
+<label>Filtre <input type="text" @bind:input="filter" @bind:after="bump"></label>
+<label><input type="checkbox" @bind="only_long"> Longs uniquement</label>
+<button type="button" @onclick="clear_filter">Effacer filtre</button>
+<output>{{ edits.to_string () }} — {{ items.length.to_string () }} — {{ only_long ? "Longs" : "Tous" }}</output>
+@if filter != ""
+<p data-vr-filter>{{ filter }}</p>
+@endif
+<ul>
+@foreach item in items
+  @if matches (item.text)
+  <li><span>{{ item.text }}</span> <button type="button" @onclick="remove_item" data-vr-payload="{{ item.id }}">Retirer</button></li>
+  @endif
+@endforeach
+</ul>
+
+@code {
+    private int edits = 0;
+    private bool only_long = false;
+    private string filter = "";
+
+    private void bump () {
+        edits++;
+    }
+
+    private void clear_filter () {
+        filter = "";
+        only_long = false;
+    }
+
+    private bool matches (string text) {
+        if (only_long && text.length < 8)
+            return false;
+        int needle_len = filter.length;
+        if (needle_len == 0)
+            return true;
+        int hay_len = text.length;
+        if (needle_len > hay_len)
+            return false;
+        uint8* hay = (uint8*) text;
+        uint8* needle = (uint8*) filter;
+        for (int i = 0; i <= hay_len - needle_len; i++) {
+            bool ok = true;
+            for (int j = 0; j < needle_len; j++) {
+                if (hay[i + j] != needle[j]) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok)
+                return true;
+        }
+        return false;
+    }
+
+    private bool add_item (string text) {
+        if (items.length >= 16 || text.length == 0 || text.length > 256)
+            return false;
+        bool has_content = false;
+        for (int i = 0; i < text.length; i++) {
+            uint8 byte = ((uint8*) text)[i];
+            if (byte < 32 || byte == 127)
+                return false;
+            has_content = has_content || byte != ' ';
+        }
+        if (!has_content)
+            return false;
+        string[] ids = { "0", "1", "2", "3", "4", "5", "6", "7",
+                         "8", "9", "a", "b", "c", "d", "e", "f" };
+        foreach (var id in ids) {
+            if (!has_item (id)) {
+                items += VrListItem () { id = id, text = text };
+                edits++;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool has_item (string id) {
+        foreach (var item in items) {
+            if (item.id == id)
+                return true;
+        }
+        return false;
+    }
+
+    private bool remove_item (string id) {
+        if (!has_item (id))
+            return false;
+        VrListItem[] remaining = {};
+        foreach (var item in items) {
+            if (item.id != id)
+                remaining += item;
+        }
+        items = (owned) remaining;
+        edits++;
+        return true;
+    }
+}

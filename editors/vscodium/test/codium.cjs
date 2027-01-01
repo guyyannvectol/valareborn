@@ -194,6 +194,8 @@ async function run() {
     await suggest(at('@fore', true), '@foreach');
     await setSource('@component Items\n@state items v1\n\n<ul>\n    @foreach item in\n    <li><sec\n</ul>\n');
     await suggest(at('<sec', true), 'section');
+    await setSource('@component FilteredItems\n@state items v1\n\n<input type="text" @bind:input="filter">\n<ul>\n@foreach item in items\n    <li>{{ item.text }}</li>\n@endforeach\n</ul>\n@code {\n    private string filter = "";\n}\n');
+    await diagnostics();
     await setSource(original.replace('<h1>Compteur</h1>', '<p>&am</p>'));
     await suggest(at('&am', true), '&amp;', '&');
     await setSource(original.replace('<h1>Compteur</h1>', '<input type="">'));

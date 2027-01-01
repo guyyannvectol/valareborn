@@ -153,10 +153,22 @@ namespace ValaReborn {
         private void receive (Soup.WebsocketConnection socket, int type, Bytes data) {
             int id = 0, event_id = 0;
             string payload = "";
-            if (challenge == null || type != Soup.WebsocketDataType.TEXT || data.get_size () <= 65
-                || !((string) data.get_data ()).has_prefix (challenge + ":")
-                || !Application.parse_event (new Bytes.from_bytes (data, 65, data.get_size () - 65),
+            unowned uint8[] raw = data.get_data ();
+            bool valid_prefix = false;
+            if (challenge != null && type == Soup.WebsocketDataType.TEXT && raw.length > 65 && raw[64] == ':') {
+                var candidate = new uint8[65];
+                Memory.copy (candidate, raw, 64);
+                candidate[64] = 0;
+                valid_prefix = secure_equal ((string) candidate, challenge);
+            }
+            if (!valid_prefix
+                || !Application.parse_event (new Bytes.from_bytes (data, 65, raw.length - 65),
                     out id, out event_id, out payload) || id <= 0 || event_id <= 0) {
+                if (logger != null) {
+                    logger.warn ("private_circuit", "stale_or_invalid", {
+                        "scope", page.scope
+                    }, socket_correlation_id);
+                }
                 socket.close (1008, "Événement périmé");
                 return;
             }
@@ -165,6 +177,79 @@ namespace ValaReborn {
         }
 
         private PrivateReply? execute (Database db, int id, int event_id, string payload) throws DatabaseError {
+            bool save_constraint = false;
+            PrivateReply? reply = null;
+            int64 render_us = 0;
+            int64 tx_started = get_monotonic_time ();
+            try {
+                db.transaction (connection => {
+                    var account = new PublicAccountStore (connection).lock_session (token);
+                    if (account == null || !account.email_verified)
+                        return;
+                    if (page.policy != null) {
+                        var principal = new AccessPrincipal.from_public (account);
+                        string action = id == 0 ? page.view_action : page.event_action;
+                        if (!page.policy.can (principal, page.resource, action))
+                            return;
+                    }
+                    var view = page.load (connection, account);
+                    int64 render_start = get_monotonic_time ();
+                    var tree = PrivateReply.render (view.root);
+                    render_us += get_monotonic_time () - render_start;
+                    try {
+                        reply = new PrivateReply ();
+                        if (id != 0) {
+                            if (revision != view.revision) {
+                                reply.conflict = true;
+                            } else {
+                                if (tree.dispatch_event (id, event_id, payload).length == 0) {
+                                    reply = null;
+                                    return;
+                                }
+                                try {
+                                    view.save ();
+                                } catch (DatabaseError.CONSTRAINT err) {
+                                    save_constraint = true;
+                                    throw err;
+                                }
+                                tree.dispose_page ();
+                                // Only return values read back from the database.
+                                view = page.load (connection, account);
+                                render_start = get_monotonic_time ();
+                                tree = PrivateReply.render (view.root);
+                                render_us += get_monotonic_time () - render_start;
+                            }
+                        }
+                        reply.revision = view.revision;
+                        render_start = get_monotonic_time ();
+                        foreach (int key in tree.server_components.get_keys ()) {
+                            string? rendered = tree.initial_views.lookup (key);
+                            reply.frames += "%d\n%s".printf (key,
+                                rendered ?? tree.server_components.lookup (key).render ());
+                        }
+                        render_us += get_monotonic_time () - render_start;
+                    } finally {
+                        tree.dispose_page ();
+                    }
+                });
+            } catch (DatabaseError.CONSTRAINT err) {
+                if (save_constraint && id != 0) {
+                    bool same_revision = false;
+                    var conflict_reply = execute_conflict_reload (db, out same_revision);
+                    if (!same_revision)
+                        return conflict_reply;
+                }
+                throw err;
+            }
+            if (reply != null) {
+                reply.transaction_us = get_monotonic_time () - tx_started;
+                reply.render_us = render_us;
+            }
+            return reply;
+        }
+
+        private PrivateReply? execute_conflict_reload (Database db, out bool same_revision) throws DatabaseError {
+            bool unchanged = false;
             PrivateReply? reply = null;
             int64 render_us = 0;
             int64 tx_started = get_monotonic_time ();
@@ -174,33 +259,20 @@ namespace ValaReborn {
                     return;
                 if (page.policy != null) {
                     var principal = new AccessPrincipal.from_public (account);
-                    string action = id == 0 ? page.view_action : page.event_action;
-                    if (!page.policy.can (principal, page.resource, action))
+                    if (!page.policy.can (principal, page.resource, page.event_action))
                         return;
                 }
                 var view = page.load (connection, account);
+                if (revision == view.revision) {
+                    unchanged = true;
+                    return;
+                }
                 int64 render_start = get_monotonic_time ();
                 var tree = PrivateReply.render (view.root);
                 render_us += get_monotonic_time () - render_start;
                 try {
                     reply = new PrivateReply ();
-                    if (id != 0) {
-                        if (revision != view.revision) {
-                            reply.conflict = true;
-                        } else {
-                            if (tree.dispatch_event (id, event_id, payload).length == 0) {
-                                reply = null;
-                                return;
-                            }
-                            view.save ();
-                            tree.dispose_page ();
-                            // Only return values read back from the database.
-                            view = page.load (connection, account);
-                            render_start = get_monotonic_time ();
-                            tree = PrivateReply.render (view.root);
-                            render_us += get_monotonic_time () - render_start;
-                        }
-                    }
+                    reply.conflict = true;
                     reply.revision = view.revision;
                     render_start = get_monotonic_time ();
                     foreach (int key in tree.server_components.get_keys ()) {
@@ -213,6 +285,7 @@ namespace ValaReborn {
                     tree.dispose_page ();
                 }
             });
+            same_revision = unchanged;
             if (reply != null) {
                 reply.transaction_us = get_monotonic_time () - tx_started;
                 reply.render_us = render_us;

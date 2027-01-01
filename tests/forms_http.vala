@@ -79,6 +79,16 @@ private void exercise_demo_forms (TestClient client) throws Error {
     assert_true (json_ok.contains ("<dd>JSON</dd>"));
     assert_true (json_ok.contains ("<dd>4</dd>"));
 
+    // Cross-field FormSchema rules apply identically to JSON and MULTIPART.
+    var json_rule = client.post_text (DEMO_FORM, "{\"titre\":\"JSON\",\"quantite\":4,\"suivi\":true}", "application/json");
+    assert_cmpuint (json_rule.status, CompareOperator.EQ, 422);
+    assert_true (json_rule.contains ("Ajoutez une note si vous demandez un suivi."));
+
+    var mp_rule = client.post_multipart (DEMO_FORM,
+        { "titre", "Multipart", "quantite", "2", "suivi", "1" }, {});
+    assert_cmpuint (mp_rule.status, CompareOperator.EQ, 422);
+    assert_true (mp_rule.contains ("Ajoutez une note si vous demandez un suivi."));
+
     string[] bad_jsons = {
         "x=1", "{\"a\":1,\"a\":2}", "{\"a\":{}}", "{\"a\":\"nul\\u0000\"}",
         "{\"a\":1} {\"b\":2}", "{'a':1}", "{/*comment*/\"a\":1}", "{\"a\":01}", "{\"a\":1,}"

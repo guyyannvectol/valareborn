@@ -367,6 +367,7 @@ private ValaReborn.Application demo (bool development) throws Error {
     app.add_asset ("/_demo/element.txt", "text/plain; charset=utf-8", new Bytes ("Exemple chargé".data));
     DeclarativeList.register (app);
     PreparationParity.register (app);
+    FilteredListParity.register (app);
     InteractiveForm.register (app);
     app.add_page ("/preparation/", "Préparation de commande — ValaReborn", () =>
         new PackingOrder (0, 0, "Commande 1042").mount_order ());
@@ -380,6 +381,16 @@ private ValaReborn.Application demo (bool development) throws Error {
             component_section ("WebAssembly interactif", "parity-wasm", new PreparationParity (),
                 RenderMode.INTERACTIVE_WEBASSEMBLY),
             component_section ("Auto interactif", "parity-auto", new PreparationParity (),
+                RenderMode.INTERACTIVE_AUTO)
+        }));
+    app.add_page ("/liste-parite/", "Parité liste filtrée — ValaReborn", () => new ValaReborn.Mount (
+        new Html ("<h1>Parité liste filtrée</h1><p>Combinaison @state + champs scalaires sur Serveur, WebAssembly et Auto.</p>"),
+        RenderMode.STATIC, null, {
+            component_section ("Serveur interactif", "list-parity-server", new FilteredListParity (),
+                RenderMode.INTERACTIVE_SERVER),
+            component_section ("WebAssembly interactif", "list-parity-wasm", new FilteredListParity (),
+                RenderMode.INTERACTIVE_WEBASSEMBLY),
+            component_section ("Auto interactif", "list-parity-auto", new FilteredListParity (),
                 RenderMode.INTERACTIVE_AUTO)
         }));
     if (!development) {
@@ -490,7 +501,13 @@ private Database open_database () throws DatabaseError {
         : new Database.postgres (connection);
 }
 
+private FullTextIndex create_tasks_search_index (Model tasks) throws DatabaseError {
+    return new FullTextIndex (tasks, "tasks_fts", { "title" });
+}
+
 private void migrate_database (Database database) throws DatabaseError {
+    var tasks_for_index = new Model ("tasks", "Tâches", { new TextField ("title", "Titre") });
+    var tasks_fts = create_tasks_search_index (tasks_for_index);
     // Keep published migrations independent from later edits to the models.
     database.migrate ({
         new Migration (1,
@@ -529,7 +546,8 @@ private void migrate_database (Database database) throws DatabaseError {
                 + "model TEXT NOT NULL, action TEXT NOT NULL, record_id BIGINT NOT NULL, occurred_at BIGINT NOT NULL)" }),
         JobQueue.migration (9),
         MediaStore.migration (10),
-        AdminAudit.correlation_migration (11)
+        AdminAudit.correlation_migration (11),
+        tasks_fts.migration (12)
     });
 }
 
@@ -586,6 +604,7 @@ private void admin (ValaReborn.Application app) throws Error {
     });
     var tasks_policy = shared_policy.for_admin (tasks, true);
     tasks_policy.enable_csv_export ();
+    tasks_policy.enable_search (create_tasks_search_index (tasks));
     tasks_policy.add_bulk_action (new AdminBulkAction ("mark_done", "Marquer comme terminées", "update",
         (db, model, id, session) => {
             return db.query ("UPDATE tasks SET done = 1 WHERE id = $1 AND done = 0 RETURNING id",
