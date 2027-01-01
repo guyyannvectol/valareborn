@@ -130,7 +130,7 @@ Avec l’archive et son fichier `.sha256` dans le dossier courant (ajustez le
 nom du fichier au besoin) :
 
 ```sh
-archive=valareborn-0.1.0.tar.gz
+archive=valareborn-1.11.0.tar.gz
 sha256sum -c "$archive.sha256"
 work=$(mktemp -d)
 tar -xzf "$archive" -C "$work"
@@ -1097,7 +1097,7 @@ circuit sur l’instance disponible ; l’état interactif en mémoire est perdu
 Le [guide de déploiement](site/content/deploiement.md#vérifier-les-deux-instances)
 détaille le test d’affinité, d’Auto, de diffusion Redis et de panne.
 
-## Périmètre de ValaReborn 1.10.0
+## Périmètre de ValaReborn 1.11.0
 
 - **Rendu et composants `.vr`** : quatre modes (`Static`, `InteractiveServer`,
   `InteractiveWebAssembly`, `InteractiveAuto`), layouts à slots, enfants
@@ -1114,7 +1114,8 @@ détaille le test d’affinité, d’Auto, de diffusion Redis et de panne.
   (`SortOrder`, `HavingFilter`, sous-requêtes), plans de migration lecture seule
   (`plan_migrations`, `plan_rollback`), retour arrière (`rollback_to`),
   sauvegardes (`DatabaseBackup`, `backup_sqlite`), autorisation transversale
-  `AccessPolicy` et actions groupées atomiques `AdminBulkAction` / `AdminAudit`.
+  `AccessPolicy`, groupes facultatifs `AdminGroups` et actions groupées atomiques
+  `AdminBulkAction` / `AdminAudit`.
 - **Services applicatifs et observabilité** : file durable `JobQueue`
   (`FOR UPDATE SKIP LOCKED` / `BEGIN IMMEDIATE`), médias privés `MediaStore` /
   `LocalMediaBackend`, internationalisation `I18n` / `MessageCatalog`,
